@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Record a short rear-camera MP4 with the A52's default microphone."""
+"""Record a short camera MP4 with the A52's default microphone."""
 import argparse
 from pathlib import Path
 
-from recorder import record
+from recorder import CAMERAS, record
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--camera', choices=CAMERAS, default='main')
     parser.add_argument('--height', type=int, choices=(1080, 2160), default=1080)
     parser.add_argument('--seconds', type=int, default=10)
     args = parser.parse_args()
-    record(args.output, args.height, args.seconds)
+    if args.camera != 'main' and args.height != 1080:
+        parser.error('4K requires the main camera')
+    record(args.output, args.height, args.seconds, camera=args.camera)

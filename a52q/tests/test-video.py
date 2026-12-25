@@ -1,4 +1,5 @@
 """Drive the actual GTK controls. Explicit --device permits one private capture."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +9,12 @@ import time
 focus = sys.argv[1:] == ['--installed-focus']
 hide = sys.argv[1:] == ['--installed-hide']
 wb = sys.argv[1:] == ['--installed-wb']
-installed = wb or hide or focus or sys.argv[1:] == ['--installed-1080']
+lens = None
+if sys.argv[1:2] in (['--installed-lens'], ['--simulate-lens']):
+    if len(sys.argv) != 3 or sys.argv[2] not in ('front', 'wide', 'macro'):
+        raise SystemExit('Choose front, wide or macro')
+    lens = sys.argv[2]
+installed = sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
 base = Path.home() / '.local/lib/a52-video' if installed else Path(__file__).resolve().parents[1] / 'recording'
 sys.path.insert(0, str(base))
 from a52_video import Video, GLib, Gtk
@@ -16,19 +22,22 @@ import gst_run
 import recorder
 
 device = installed or sys.argv[1:] == ['--device']
-assert device or len(sys.argv) == 1
+if not __debug__ or not (device or lens or len(sys.argv) == 1):
+    raise SystemExit('Unexpected arguments or disabled assertions')
 started = time.monotonic()
 steps = []
 
 
-def mock_source(height, point=None):
+def mock_source(height, point=None, *, camera='main'):
+    if camera != 'main':
+        assert point is None and height == 1080
     return 'videotestsrc is-live=true ! video/x-raw,format=NV12,width=640,height=360,framerate=30/1 ! '
 
 
-def mock_record(output, height, seconds, *, on_frame, stop, point=None):
-    assert height == 2160 and seconds == 60
-    assert point == app.presets[-1]
-    gst_run.run(mock_source(height) + recorder.PREVIEW, 12, on_frame=on_frame, stop=stop)
+def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main'):
+    assert seconds == 60
+    assert (height, point, camera) == ((1080, None, lens) if lens else (2160, app.presets[-1], 'main'))
+    gst_run.run(mock_source(height) + recorder.preview(camera), 12, on_frame=on_frame, stop=stop)
     assert stop.is_set()
     output.touch(mode=0o600)
 
@@ -38,7 +47,7 @@ def observe_controls(pipe, bind):
     import ctypes as c
     g = c.CDLL('libgstreamer-1.0.so.0')
     ptr = c.c_void_p
-    source = ptr(bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'rear'))
+    source = ptr(bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'main'))
     assert source
     gains = c.create_string_buffer(24)  # GValue on aarch64
     exposure = c.c_int()
@@ -57,6 +66,23 @@ def observe_controls(pipe, bind):
         g.gst_object_unref(source)
 
 
+def observe_camera(pipe, bind):
+    import ctypes as c
+    ptr = c.c_void_p
+    g = c.CDLL('libgstreamer-1.0.so.0')
+    name = 'main' if not cameras else lens
+    source = ptr(bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, name.encode()))
+    assert source
+    camera = c.c_char_p()
+    try:
+        g.g_object_get(source, b'camera-name', c.byref(camera), ptr())
+        assert camera.value.decode() == '/base/soc@0/' + recorder.CAMERAS[name][1]
+        cameras.append(name)
+    finally:
+        g.g_free(camera)
+        g.gst_object_unref(source)
+
+
 def drive():
     try:
         if time.monotonic() - started > 35:
@@ -68,18 +94,32 @@ def drive():
                 if time.monotonic() - started > 5:
                     raise RuntimeError('No focus from compositor')
                 return True
-            app.resolution.set_selected(0 if installed and not (hide or focus) else 1)
+            app.resolution.set_selected(0 if installed and not (hide or focus or lens) else 1)
+            if lens and len(app.presets) > 1:
+                app.balance.set_selected(len(app.presets) - 1)
             app.button.emit('clicked')
             steps.append('open')
         elif steps[-1] == 'open' and app.mode == 'preview' and app.button.get_sensitive():
             assert app.picture.get_paintable().get_width() == 288
-            if wb or not device:
+            if lens:
+                assert app.camera.get_sensitive() and app.resolution.get_selected() == 1
+                app.camera.set_selected(tuple(recorder.CAMERAS).index(lens))
+                assert not app.camera.get_sensitive()
+                steps.append(lens)
+            elif wb or not device:
                 assert len(app.presets) > 1 and app.balance.get_sensitive()
                 app.balance.set_selected(len(app.presets) - 1)
                 steps.append('white balance')
             else:
                 app.button.emit('clicked')
                 steps.append('record')
+        elif lens and steps[-1] == lens and app.mode == 'preview' and app.button.get_sensitive():
+            assert app.lens == lens and app.camera.get_sensitive()
+            assert not app.balance_row.get_visible() and not app.balance.get_sensitive()
+            assert not app.resolution.get_sensitive() and app.resolution.get_selected() == 0
+            assert app.picture.get_paintable().get_width() == 288
+            app.button.emit('clicked')
+            steps.append('record')
         elif steps[-1] == 'white balance' and app.mode == 'preview' and app.button.get_sensitive():
             assert app.balance.get_selected() == len(app.presets) - 1
             app.button.emit('clicked')
@@ -88,7 +128,8 @@ def drive():
             if time.monotonic() - app.first > 3:
                 assert app.picture.get_paintable().get_height() == 512
                 assert not app.resolution.get_sensitive()
-                if wb or not device:
+                assert not app.camera.get_sensitive()
+                if wb or lens or not device:
                     assert not app.balance.get_sensitive()
                     app.button.emit('clicked')
                 elif hide:
@@ -106,7 +147,11 @@ def drive():
             assert steps[-1] == 'stop' and dest.exists(), app.status.get_text()
             assert dest.stat().st_mode & 0o777 == 0o600
             assert app.picture.get_paintable() is None
-            assert app.button.get_sensitive() and app.resolution.get_sensitive()
+            assert app.button.get_sensitive() and app.camera.get_sensitive()
+            assert app.resolution.get_sensitive() == (not lens)
+            if lens:
+                app.camera.set_selected(0)
+                assert app.resolution.get_sensitive() and app.balance.get_sensitive()
             if hide:
                 assert not app.window.get_mapped()
                 app.window.present()
@@ -132,6 +177,10 @@ with tempfile.TemporaryDirectory() as tmp:
         recorder.record = mock_record
         import white_balance
         white_balance.prepare = lambda: (None, [[3000, 1.0, 2.0], [6000, 2.0, 1.0]])
+    if device and lens:
+        cameras = []
+        run = gst_run.run
+        gst_run.run = lambda *a, **kw: run(*a, **kw, after_eos=observe_camera)
     if wb:
         matches = []
         run = gst_run.run
@@ -140,7 +189,7 @@ with tempfile.TemporaryDirectory() as tmp:
     app.destination = lambda: dest
     GLib.timeout_add(100, drive)
     assert app.run([]) == 0
-    if installed and not (hide or focus or wb):
+    if installed and not (hide or focus or wb or lens):
         assert steps[-1] == 'stop' and dest.stat().st_mode & 0o777 == 0o600
         assert app.mode == 'idle' and app.picture.get_paintable() is None
         steps.append('saved on close')
@@ -150,11 +199,18 @@ with tempfile.TemporaryDirectory() as tmp:
         print('Manual gains matched after auto preview, manual preview and recording', matches)
         assert len(matches) == 3 and all(matches[1:])
     if device:
-        result = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+        if lens:
+            assert cameras == ['main', lens, lens], cameras
+            print('Source sequence', cameras)
+        result = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
                                          'stream=codec_name,width,height,channels,nb_frames:stream_side_data=rotation',
-                                         '-of', 'csv=p=0', dest], text=True)
-        print(result)
-        assert ('1920,1080' if installed and not (hide or focus) else '3840,2160') in result and 'aac' in result and '-90' in result
+                                         '-of', 'json', dest]))
+        video, audio = result['streams']
+        rotation = video['side_data_list'][0]['rotation']
+        print('MP4', video['width'], video['height'], rotation, audio['channels'])
+        assert (video['width'], video['height']) == ((1920, 1080) if installed and not (hide or focus) else (3840, 2160))
+        assert video['codec_name'] == 'h264' and audio['codec_name'] == 'aac' and audio['channels'] == 2
+        assert rotation == (90 if lens == 'front' else -90)
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-threads', '4',
                         '-noautorotate', '-i', dest, '-fps_mode', 'passthrough',
                         '-enc_time_base:v', 'demux', '-f', 'null', '-'], check=True)

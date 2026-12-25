@@ -9,6 +9,14 @@ import gst_run
 from white_balance import camera_controls
 
 
+# Camera indices change with probe order. These paths are stable on a52q.
+CAMERAS = {
+    'main': ('Main', 'cci@ac4a000/i2c-bus@0/camera@2d'),
+    'front': ('Front', 'cci@ac4b000/i2c-bus@0/camera@1a'),
+    'wide': ('Ultra-wide', 'cci@ac4a000/i2c-bus@1/camera@2d'),
+    'macro': ('Macro', 'cci@ac4b000/i2c-bus@0/camera@3f'),
+}
+
 PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true !
     video/x-raw,framerate=12/1 ! videoconvertscale !
     video/x-raw,format=RGB,width=512,height=288,pixel-aspect-ratio=1/1 !
@@ -16,17 +24,38 @@ PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=tru
     max-buffers=1 wait-on-eos=false'''
 
 
-def source(height, point=None):
+def configure():
+    # The simple handler cannot negotiate the Venus NV12 stream. Enable PIX
+    # before the first CameraManager starts, including when switching lenses.
+    os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
+    os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front,uw,macro'
+
+
+def preview(camera):
+    if camera == 'front':
+        # The IMX616 faces the user and is mounted the opposite way around.
+        # Mirror only the portrait viewfinder, never the saved picture.
+        return PREVIEW.replace('video-direction=90r',
+                               'video-direction=90l ! videoflip video-direction=horiz')
+    return PREVIEW
+
+
+def source(height, point=None, *, camera='main'):
+    if camera not in CAMERAS:
+        raise ValueError('Unknown camera')
+    if camera != 'main' and (height != 1080 or point is not None):
+        raise ValueError('4K and manual white balance require the main camera')
+    path = '/base/soc@0/' + CAMERAS[camera][1]
     width, padded = {1080: (1920, 1088), 2160: (3840, 2176)}[height]
-    return f'''libcamerasrc name=rear {camera_controls(point)}camera-name="/base/soc@0/cci@ac4a000/i2c-bus@0/camera@2d" !
+    return f'''libcamerasrc name={camera} {camera_controls(point)}camera-name="{path}" !
         video/x-raw,format=NV12,width={width},height={padded},framerate=30/1 !
         '''
 
 
-def pipeline(height, live=False, point=None):
+def pipeline(height, live=False, point=None, *, camera='main'):
     mb, level = (12, '4') if height == 1080 else (48, '5.1')
-    branch = f'tee name=split ! {PREVIEW} split. ! queue ! ' if live else ''
-    return source(height, point) + branch + f'''v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
+    branch = f'tee name=split ! {preview(camera)} split. ! queue ! ' if live else ''
+    return source(height, point, camera=camera) + branch + f'''v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30" !
         video/x-h264,level=(string){level} ! h264parse ! queue ! mux.
         pulsesrc ! audio/x-raw,rate=48000,channels=2 ! queue max-size-time=3000000000 !
@@ -62,7 +91,7 @@ def probe(path):
     return video, *tracks
 
 
-def finish(height, seconds, directory=Path('.')):
+def finish(height, seconds, directory=Path('.'), *, camera='main'):
     # The microphone starts before the sensor. Keep only the common interval,
     # preserving packet times and cropping the Venus alignment padding in the SPS.
     src, dest = str(directory / 'capture.mkv'), str(directory / 'clip.mp4')
@@ -75,7 +104,7 @@ def finish(height, seconds, directory=Path('.')):
         # Keep the measured interval. Adding the start back to this float can
         # put a valid capture just beyond its own end (1.009 to 5.015 s).
         seconds = overlap
-        rotation = ['-display_rotation:v:0', '-90']
+        rotation = ['-display_rotation:v:0', '90' if camera == 'front' else '-90']
     elif overlap + 0.000001 < seconds:
         raise ValueError('Insufficient overlapping camera and microphone data')
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', *rotation, '-i', src,
@@ -94,7 +123,7 @@ def finish(height, seconds, directory=Path('.')):
         raise ValueError('Track timing outside limits')
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None):
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main'):
     output = output.absolute()
     if output.suffix.lower() != '.mp4' or os.path.lexists(output):
         raise ValueError('Choose an unused .mp4 filename')
@@ -103,15 +132,15 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None):
     budget = 5_000_000 if height == 1080 else 16_000_000
     if shutil.disk_usage(output.parent).free < (seconds + 5) * budget + 32_000_000:
         raise OSError('Insufficient space for capture and remux')
-    os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
+    configure()
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         directory = Path(tmp)
         # Keep user paths out of the GStreamer description, even with spaces or quotes.
         with (directory / 'capture.mkv').open('xb') as raw:
-            desc = pipeline(height, live=bool(on_frame), point=point).replace(
+            desc = pipeline(height, live=bool(on_frame), point=point, camera=camera).replace(
                 'location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
             gst_run.run(desc, seconds + 5, on_frame=on_frame, stop=stop)
-        finish(height, None if on_frame else seconds, directory)
+        finish(height, None if on_frame else seconds, directory, camera=camera)
         clip = directory / 'clip.mp4'
         clip.chmod(0o600)
         os.link(clip, output)  # Atomic, never replace an existing file.

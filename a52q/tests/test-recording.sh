@@ -19,6 +19,37 @@ PYTHONPATH="$src" python3 - <<'PY'
 
 from pathlib import Path
 import recorder
+import json
+import subprocess
+
+import os
+recorder.configure()
+assert os.environ['LIBCAMERA_CAMSS_CAMERAS'] == 'front,uw,macro'
+assert os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] == '1'
+assert len(set(path for name, path in recorder.CAMERAS.values())) == 4
+for lens, (_, path) in recorder.CAMERAS.items():
+    pipeline = recorder.pipeline(1080, live=True, camera=lens)
+    assert 'camera-name="/base/soc@0/' + path + '"' in pipeline
+    assert ('video-direction=horiz' in pipeline) == (lens == 'front')
+    encode = pipeline.split('split. ! queue ! ')[1]
+    assert 'videoflip' not in encode and 'v4l2h264enc' in encode
+    assert 'videoflip' not in recorder.pipeline(1080, camera=lens)
+    if lens == 'main':
+        continue
+    for height, point in ((2160, None), (1080, [3200, 1, 2])):
+        try:
+            recorder.pipeline(height, point=point, camera=lens)
+        except ValueError:
+            continue
+        raise AssertionError('unsupported option for ' + lens)
+for camera, expected in (('front', 90), ('wide', -90)):
+    recorder.finish(1080, None, camera=camera)
+    media = json.loads(subprocess.check_output([
+        'ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries',
+        'stream_side_data=rotation', '-of', 'json', 'clip.mp4']))
+    assert media['streams'][0]['side_data_list'][0]['rotation'] == expected
+    Path('clip.mp4').unlink()
+print('PASS lens paths, encoder isolation and portrait tags')
 recorder.finish(1080, 1)
 for fn, args in [(recorder.finish, (1080, 4)), (recorder.record, (Path('clip.mp4'), 1080, 2)),
                  (recorder.record, (Path('new.mp4'), 1080, 0))]:

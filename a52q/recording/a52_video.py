@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Portrait rear-camera recorder for the Galaxy A52 4G."""
+"""Portrait video recorder for the Galaxy A52 4G."""
 from datetime import datetime
-import os
 from pathlib import Path
 import threading
 import time
@@ -39,9 +38,15 @@ class Video(Gtk.Application):
         self.window.connect('unmap', self.hidden)
         self.window.connect('realize', self.watch_surface)
         bar = Gtk.HeaderBar()
+        self.camera = Gtk.DropDown.new_from_strings([c[0] for c in recorder.CAMERAS.values()])
+        self.camera.set_tooltip_text('Camera')
+        self.camera.connect('notify::selected', self.change_camera)
         self.resolution = Gtk.DropDown.new_from_strings(['1080p', '4K'])
-        self.resolution.set_tooltip_text('Rear camera resolution')
-        bar.set_title_widget(self.resolution)
+        self.resolution.set_tooltip_text('Video resolution')
+        choices = Gtk.Box(spacing=6)
+        choices.append(self.camera)
+        choices.append(self.resolution)
+        bar.set_title_widget(choices)
         self.window.set_titlebar(bar)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         body.set_margin_bottom(16)
@@ -51,7 +56,7 @@ class Video(Gtk.Application):
             ['Auto'] + [f'≈ {ct} K' for ct, _, _ in self.presets[1:]])
         self.balance.set_tooltip_text('White balance for preview and video')
         self.balance.connect('notify::selected', self.reconfigure)
-        row = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+        self.balance_row = row = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
         row.append(Gtk.Label(label='White balance'))
         row.append(self.balance)
         row.set_visible(len(self.presets) > 1)
@@ -69,6 +74,28 @@ class Video(Gtk.Application):
         self.window.set_child(body)
         self.window.present()
         GLib.timeout_add(60, self.display)
+
+    @property
+    def lens(self):
+        return tuple(recorder.CAMERAS)[self.camera.get_selected()]
+
+    def choices(self, enabled):
+        main = self.lens == 'main'
+        self.camera.set_sensitive(enabled)
+        self.resolution.set_sensitive(enabled and main)
+        self.balance_row.set_visible(main and len(self.presets) > 1)
+        self.balance.set_sensitive(enabled and main)
+
+    def change_camera(self, *_):
+        if self.lens != 'main':
+            self.resolution.set_selected(0)
+        if self.mode == 'preview':
+            self.halt()
+            self.mode = 'refreshing'
+            self.status.set_text('Switching camera…')
+        elif self.mode == 'idle':
+            self.choices(True)
+            self.status.set_text('Camera off · Microphone off')
 
     def reconfigure(self, *_):
         # The driver applies queued controls ahead of their requested frame.
@@ -102,7 +129,7 @@ class Video(Gtk.Application):
 
     def halt(self):
         self.mode = 'stopping'
-        self.balance.set_sensitive(False)
+        self.choices(False)
         self.stop.set()
         self.button.set_sensitive(False)
         self.status.set_text('Finishing…')
@@ -123,17 +150,16 @@ class Video(Gtk.Application):
         self.first = None
         self.frame = None
         self.button.set_sensitive(False)
-        self.resolution.set_sensitive(not recording)
-        self.balance.set_sensitive(False)
+        self.choices(False)
         self.button.set_label('Stop and save' if recording else 'Record')
         self.button.add_css_class('destructive-action')
-        self.status.set_text('Starting camera and microphone…' if recording else 'Opening rear camera…')
+        self.status.set_text('Starting camera and microphone…' if recording else 'Opening camera…')
         if recording:
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
         height = (1080, 2160)[self.resolution.get_selected()]
-        point = self.presets[self.balance.get_selected()]
-        threading.Thread(target=self.worker, args=(recording, height, point)).start()
+        point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
+        threading.Thread(target=self.worker, args=(recording, height, point, self.lens)).start()
 
     def display(self):
         if self.frame and self.mode in ('preview', 'recording'):
@@ -143,7 +169,7 @@ class Video(Gtk.Application):
             if self.first is None:
                 self.first = time.monotonic()
                 self.button.set_sensitive(True)
-                self.balance.set_sensitive(self.mode == 'preview')
+                self.choices(self.mode == 'preview')
                 self.status.set_text('Microphone off · Up to 60 seconds')
         if self.mode == 'recording' and self.first is not None:
             elapsed = time.monotonic() - self.first
@@ -158,7 +184,7 @@ class Video(Gtk.Application):
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
-    def worker(self, recording, height, point):
+    def worker(self, recording, height, point, camera):
         output = error = None
         try:
             def frame(data):
@@ -166,10 +192,10 @@ class Video(Gtk.Application):
 
             if recording:
                 output = self.destination()
-                recorder.record(output, height, 60, on_frame=frame, stop=self.stop, point=point)
+                recorder.record(output, height, 60, on_frame=frame, stop=self.stop, point=point, camera=camera)
             else:
-                os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
-                gst_run.run(recorder.source(1080, point) + recorder.PREVIEW, 120,
+                recorder.configure()
+                gst_run.run(recorder.source(1080, point, camera=camera) + recorder.preview(camera), 120,
                             on_frame=frame, stop=self.stop)
         except Exception as exc:
             error = str(exc).partition("\n")[0] or 'Camera unavailable'
@@ -189,8 +215,7 @@ class Video(Gtk.Application):
         self.button.remove_css_class('destructive-action')
         self.button.set_label('Open camera')
         self.button.set_sensitive(True)
-        self.resolution.set_sensitive(True)
-        self.balance.set_sensitive(True)
+        self.choices(True)
         if error:
             self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
         elif output:
