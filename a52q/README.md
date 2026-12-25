@@ -44,6 +44,16 @@ The [desktop installer](recording/install-video.sh) runs as the logged-in user. 
 
 [GTK checks](tests/test-video.py) use a synthetic preview and simulated save by default. Use `--simulate-lens front`, `wide` or `macro` for lens switching. The explicit device options such as `--installed-lens front` start the real camera and microphone and remove the temporary recording after checking it. Run them only in a private test session.
 
+### Recover an interrupted recording
+
+If saving fails, reopen **A52 Video**. Select the time and camera, then tap **Recover clip**. A successful retry writes a new MP4 in Videos and removes the private source. The camera and microphone stay off during recovery. If you have run out of space, free space for the MP4 first. **Discard…** asks before permanently deleting the selected source.
+
+Until recovery or deletion, a hidden `.a52-*.mkv` file in the recording folder can contain microphone audio from before the first frame and, for timed clips, after the requested end. The recorder gives the file owner-only permissions. An incomplete file may still fail the audio and video checks. For a command-line recording, use `./recording/a52-record --recover "$capture" recovered.mp4` with `capture` set to the path in the error message.
+
+On 25 December UTC the [installed app](https://github.com/miromraz/bengalos-device-packaging/commit/3eee9815cb03814a2b1cddfdfcdfd375d5629515) encountered an occupied filename after starting a 1080p recording on review27. In a new process it recovered all 65 frames and 100 AAC packets without overwriting the occupied file. The test used headless Phoc and temporary storage. Power loss and physical storage failures remain untested.
+
+The [host checks](tests/test-recovery.py) cover failed conversion, an occupied filename, capture errors, process exit and a failed retry. The [GTK test](tests/test-recovery-ui.py) simulates recording by default. Its explicit `--installed` mode uses the real camera and microphone in a private A52 test session with at least 360 MB free in a private RAM directory under the user runtime directory. It deletes the test recording.
+
 ### Save a photo from a video
 
 Tap **Frames from last clip** after recording or **Open video** to choose a local MP4. Drag the slider, then use the arrows to step one frame at a time. **Save photo** writes a full-resolution JPEG in **Pictures → A52 Video**. The app applies the video’s rotation and gives repeated saves separate names. The camera and microphone stay off while choosing frames.
