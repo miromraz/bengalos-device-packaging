@@ -2,7 +2,7 @@
 
 **SM-A525F · a52q · 25 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
-The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13. The private ARM64 image `0.26.1225.2` passed offline checks. **It has not booted on the phone.** Keep review26 as the fallback on the development phone.
+The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13. The private ARM64 system `0.26.1225.2` is staged on the A52. Its camera plugins loaded in isolation. **The phone has yet to boot this system.** Both slots are unchanged and review26 remains the kernel fallback.
 
 | Component | State on 25 December |
 | --- | --- |
@@ -45,11 +45,13 @@ python3 tests/check-image.py /path/to/split-files 0.26.1225.2 /path/to/mkosi.crt
 
 On 25 December the boot image and embedded kernel passed signature verification. The kernel payload and device tree matched review27, and the boot labels and hash tree matched the system image. Separate checks matched all 60 profile files and links and the phone’s 819 kernel modules. The root password was locked in the initial RAM disk and the image’s first-boot settings. The checker rejected an older kernel, a missing boot image and a mismatched root hash.
 
-Three issues remain before a daily-use upgrade.
+## Upgrade trial · 25 December
 
-- The system partitions fit the spare slot. The 216 MiB boot image exceeds the 92 MiB free on the phone’s boot partition.
-- The image has PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. The local camera bundle targets Snapshot 50 and its plugin links to libcamera 0.7. The sensor daemon and camera extensions still need a compatibility check.
-- The boot arguments permit an unprotected `/usr`. Offline verification does not establish runtime enforcement. The image needs a separate recovery and boot trial.
+The new system fits the spare slot. The backup of all three 0.26.1210.2 payloads matched the original release hashes. The 216 MiB boot image exceeds the 92 MiB free on the boot partition. A small menu entry can reuse the installed review27 kernel for a one-time trial. In QEMU, the phone’s version of systemd-boot passed the new options to an EFI test app once and restored the default on restart. Cancellation, a missing entry and a missing target also returned to the default. These eight starts tested menu selection only.
+
+The image includes PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. With the phone’s two existing extensions, the camera tool and GStreamer used libcamera 0.7 while PipeWire still loaded 0.8. A temporary third extension supplied the local Snapshot 50 build and matching plugins. On the A52, systemd-sysext merged all three extensions against the staged system in an isolated mount namespace. Both plugins loaded, the three camera clients resolved to 0.7 and all eleven required Snapshot settings were present. In separate version checks, only 0.26.1225.2 selected the new extension.
+
+The handset trial still needs to verify startup, the sensor service, Wi-Fi, live capture and automatic return to the installed system. The boot arguments permit an unprotected `/usr`. Offline verification does not establish runtime enforcement.
 
 ## Linux patch review
 
