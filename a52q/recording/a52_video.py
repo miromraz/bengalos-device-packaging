@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portrait video recorder for the Galaxy A52 4G."""
 from datetime import datetime
+import errno
 from pathlib import Path
 import threading
 import time
@@ -84,9 +85,84 @@ class Video(Gtk.Application):
             button.set_size_request(-1, 44)
             self.library.append(button)
         body.append(self.library)
+        self.recovery = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=Gtk.Align.CENTER)
+        self.clips = Gtk.DropDown()
+        self.clips.set_tooltip_text('Unfinished recordings')
+        self.retry = Gtk.Button(label='Recover clip')
+        self.retry.set_size_request(-1, 44)
+        self.retry.connect('clicked', self.recover)
+        self.recovery.append(self.clips)
+        actions = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.discard = Gtk.Button(label='Discard…')
+        self.discard.connect('clicked', self.confirm_discard)
+        actions.append(self.retry)
+        actions.append(self.discard)
+        self.recovery.append(actions)
+        body.append(self.recovery)
+        self.refresh_clips()
         self.window.set_child(body)
         self.window.present()
         GLib.timeout_add(60, self.display)
+
+    def refresh_clips(self):
+        self.unfinished = recorder.pending(self.video_folder())
+        labels = [datetime.fromtimestamp(stamp).strftime('%d %b %H:%M:%S') + ' · ' + lens
+                  for stamp, _, lens in self.unfinished]
+        self.clips.set_model(Gtk.StringList.new(labels))
+        self.recovery.set_visible(bool(labels))
+
+    def confirm_discard(self, *_):
+        if self.mode != 'idle' or not self.unfinished:
+            return
+        _, path, _ = self.unfinished[self.clips.get_selected()]
+        try:
+            expected = path.lstat()
+        except OSError:
+            self.refresh_clips()
+            return
+        title = self.clips.get_selected_item().get_string()
+        dialog = Gtk.AlertDialog(message='Delete this unfinished recording?',
+                                 detail=f'{title}\nThe original video and microphone audio will be lost.',
+                                 buttons=['Cancel', 'Delete'], cancel_button=0, default_button=0)
+        dialog.choose(self.window, None, self.discard_response, (path, expected))
+
+    def discard_response(self, dialog, result, selection):
+        try:
+            if dialog.choose_finish(result) == 1:
+                recorder.discard(*selection)
+                self.status.set_text('Unfinished recording deleted')
+        except GLib.Error:
+            return
+        except (OSError, ValueError):
+            self.status.set_text('Could not delete the recording. It may have changed or be in use.')
+        self.refresh_clips()
+
+    def recover(self, *_):
+        if self.mode != 'idle' or not self.unfinished:
+            return
+        _, capture, _ = self.unfinished[self.clips.get_selected()]
+        self.mode = 'recovering'
+        self.library.set_visible(False)
+        self.recovery.set_visible(False)
+        self.choices(False)
+        self.button.set_sensitive(False)
+        self.status.set_text('Recovering video…')
+        threading.Thread(target=self.retry_worker, args=(capture,)).start()
+
+    def retry_worker(self, capture):
+        # A fresh name also handles a collision on the original save.
+        output = capture.with_name('A52-recovered-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f.mp4'))
+        try:
+            recorder.recover(capture, output)
+        except Exception as exc:
+            tip = 'The clip may be incomplete.'
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                tip = 'Free some space and try again.'
+            elif isinstance(exc, BlockingIOError):
+                tip = 'The clip is in use.'
+            GLib.idle_add(self.finished, None, 'Recovery failed. ' + tip)
+        else:
+            GLib.idle_add(self.finished, output, None)
 
     def choose_clip(self, *_):
         dialog = Gtk.FileDialog(title='Choose a video for frame capture')
@@ -162,7 +238,8 @@ class Video(Gtk.Application):
         if self.mode == 'idle':
             return False
         self.closing = True
-        self.halt()
+        if self.mode != 'recovering':
+            self.halt()
         return True
 
     def halt(self):
@@ -183,6 +260,7 @@ class Video(Gtk.Application):
             self.halt()
 
     def start(self, recording):
+        self.recovery.set_visible(False)
         self.library.set_visible(False)
         self.mode = 'recording' if recording else 'preview'
         self.stop = threading.Event()
@@ -217,9 +295,12 @@ class Video(Gtk.Application):
                 self.halt()
         return True
 
-    def destination(self):
+    def video_folder(self):
         folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
-        videos = Path(folder or Path.home() / 'Videos')
+        return Path(folder or Path.home() / 'Videos')
+
+    def destination(self):
+        videos = self.video_folder()
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
@@ -236,6 +317,8 @@ class Video(Gtk.Application):
                 recorder.configure()
                 gst_run.run(recorder.source(1080, point, camera=camera) + recorder.preview(camera), 120,
                             on_frame=frame, stop=self.stop)
+        except recorder.InterruptedCapture:
+            error = 'Original kept with microphone audio. Try Recover clip.'
         except Exception as exc:
             error = str(exc).partition("\n")[0] or 'Camera unavailable'
         finally:
@@ -256,6 +339,7 @@ class Video(Gtk.Application):
         self.button.set_sensitive(True)
         self.choices(True)
         self.library.set_visible(True)
+        self.refresh_clips()
         if error:
             self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
         elif output:

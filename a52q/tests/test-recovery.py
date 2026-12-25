@@ -1,0 +1,129 @@
+"""Use synthetic H.264 and AAC to exercise interrupted capture and retry."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+base = Path(__file__).resolve().parents[1] / 'recording'
+sys.path.insert(0, str(base))
+import recorder
+
+
+def raises(kind, fn, *args, **kwargs):
+    try:
+        fn(*args, **kwargs)
+    except kind:
+        return
+    raise AssertionError(f'Expected {kind}')
+
+
+def write(desc, *args, **kwargs):
+    shutil.copyfile(fixture, re.search('location=(.*)', desc)[1])
+
+
+def fail_after(*args, **kwargs):
+    write(*args, **kwargs)
+    raise RuntimeError('Camera stopped')
+
+
+def collision(*args, **kwargs):
+    write(*args, **kwargs)
+    out.write_bytes(b'other')
+
+
+def abort(*args, **kwargs):
+    write(*args, **kwargs)
+    os._exit(5)
+
+
+def check(original, rotation):
+    assert not original.exists()
+    assert out.stat().st_mode & 0o777 == 0o600
+    tracks = json.loads(subprocess.check_output([
+        'ffprobe', '-v', 'error', '-show_entries',
+        'stream=codec_name,width,height,nb_frames:stream_side_data=rotation', '-of', 'json', out]))['streams']
+    video, audio = tracks
+    assert (video['width'], video['height']) == (1920, 1080)
+    assert (video['codec_name'], audio['codec_name']) == ('h264', 'aac')
+    if rotation:
+        assert video['side_data_list'][0]['rotation'] == rotation
+    else:
+        assert 'side_data_list' not in video and int(video['nb_frames']) == 30
+    out.unlink()
+
+
+with tempfile.TemporaryDirectory(prefix="A52 'test' ") as tmp:
+    folder = Path(tmp)
+    out = folder / 'video.mp4'
+    fixture = folder / 'fixture.mkv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=1920x1088:rate=30:duration=2',
+                    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=4', '-vf', 'setpts=PTS+1/TB',
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-c:a', 'aac', fixture], check=True)
+
+    with patch.object(recorder.gst_run, 'run', side_effect=RuntimeError('No camera')):
+        raises(RuntimeError, recorder.record, out, 1080, 1)
+    assert list(folder.iterdir()) == [fixture]
+    for failure in ('mux', 'collision', 'device', 'exit'):
+        capture = {'mux': write, 'collision': collision, 'device': fail_after, 'exit': abort}[failure]
+        with patch.object(recorder.gst_run, 'run', capture), patch.object(
+                recorder, 'finish', side_effect=OSError('remux failed') if failure == 'mux' else recorder.finish):
+            if failure == 'exit':
+                child = os.fork()
+                if child == 0:
+                    recorder.record(out, 1080, 1)
+                    os._exit(6)
+                assert os.waitpid(child, 0)[1] == 5 << 8
+            else:
+                raises(recorder.InterruptedCapture, recorder.record, out, 1080, 1,
+                       camera='front', on_frame=lambda _: None)
+        [(stamp, original, lens)] = recorder.pending(folder)
+        assert original.stat().st_mode & 0o777 == 0o600
+        assert original.read_bytes() == fixture.read_bytes()
+        if failure == 'collision':
+            raises(ValueError, recorder.recover, original, out)
+            assert out.read_bytes() == b'other'
+            out.unlink()
+        with original.open('rb') as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            raises(BlockingIOError, recorder.recover, original, out)
+            raises(BlockingIOError, recorder.discard, original, original.lstat())
+        with patch.object(recorder.os, 'link', side_effect=OSError(28, 'Full disk')):
+            raises(OSError, recorder.recover, original, out)
+        assert not out.exists() and original.read_bytes() == fixture.read_bytes()
+        if failure == 'exit':
+            subprocess.run([sys.executable, base / 'a52-record', '--recover', original, out], check=True)
+            check(original, None)
+        else:
+            assert lens == 'Front'
+            recorder.recover(original, out)
+            check(original, 90)
+        print('PASS recovery after', failure)
+    with patch.object(recorder.gst_run, 'run', write):
+        recorder.record(out, 1080, 1)
+    assert set(folder.iterdir()) == {fixture, out}
+    out.unlink()
+    bad = folder / '.a52-main-1080-live-abcdefgh.mkv'
+    bad.symlink_to(fixture)
+    raises(ValueError, recorder.recover, bad, out)
+    assert not recorder.pending(folder)
+    bad.unlink()
+    bad.write_bytes(b'broken file')
+    bad.chmod(0o644)
+    assert not recorder.pending(folder)
+    raises(ValueError, recorder.recover, bad, out)
+    bad.chmod(0o600)
+    raises(subprocess.CalledProcessError, recorder.recover, bad, out)
+    assert bad.read_bytes() == b'broken file' and not out.exists()
+    before = bad.lstat()
+    bad.write_bytes(b'changed')
+    raises(ValueError, recorder.discard, bad, before)
+    assert bad.exists()
+    recorder.discard(bad, bad.lstat())
+    assert not bad.exists()
+    print('PASS active capture, no replacement, retry after disk full, normal cleanup, malformed and unsafe inputs')

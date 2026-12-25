@@ -1,7 +1,11 @@
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -63,11 +67,17 @@ def pipeline(height, live=False, point=None, *, camera='main'):
         matroskamux name=mux ! filesink location=capture.mkv'''
 
 
+def input_options(path):
+    # A recovery file may have been replaced since the app last ran. Only
+    # accept local Matroska, never a playlist or an external media source.
+    return ['-f', 'matroska', '-protocol_whitelist', 'file'] if path.endswith('.mkv') else []
+
+
 def probe(path):
     fields = ('packet=stream_index,pts_time,dts_time,duration_time,flags:'
               'stream=index,codec_name,width,height,sample_rate,channels')
     data = json.loads(subprocess.check_output(
-        ['ffprobe', '-v', 'error', '-show_entries', fields, '-of', 'json', path]))
+        ['ffprobe', '-v', 'error', '-show_entries', fields, '-of', 'json', *input_options(path), path]))
     video, audio = data['streams']
     if (video['codec_name'], audio['codec_name'], audio['sample_rate']) != ('h264', 'aac', '48000'):
         raise ValueError('Expected H.264 and 48 kHz AAC')
@@ -91,10 +101,10 @@ def probe(path):
     return video, *tracks
 
 
-def finish(height, seconds, directory=Path('.'), *, camera='main'):
+def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None):
     # The microphone starts before the sensor. Keep only the common interval,
     # preserving packet times and cropping the Venus alignment padding in the SPS.
-    src, dest = str(directory / 'capture.mkv'), str(directory / 'clip.mp4')
+    src, dest = str(capture or directory / 'capture.mkv'), str(directory / 'clip.mp4')
     _, v, a = probe(src)
     rotation = []
     overlap = min(v[1], a[1]) - v[0]
@@ -107,7 +117,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main'):
         rotation = ['-display_rotation:v:0', '90' if camera == 'front' else '-90']
     elif overlap + 0.000001 < seconds:
         raise ValueError('Insufficient overlapping camera and microphone data')
-    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', *rotation, '-i', src,
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', *rotation, *input_options(src), '-i', src,
                     '-ss', str(v[0]), '-t', str(seconds), '-c', 'copy',
                     '-bsf:v', f'h264_metadata=crop_bottom={(-height) % 32}',
                     '-movflags', '+faststart', dest], check=True)
@@ -123,24 +133,112 @@ def finish(height, seconds, directory=Path('.'), *, camera='main'):
         raise ValueError('Track timing outside limits')
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main'):
+# A private file survives a failed pipeline, mux, publication or app exit.
+# Keep the trim and rotation settings with it, even when no more bytes can
+# be written. No sidecar or global database is required for a retry.
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(1080|2160)-(live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
+
+
+class InterruptedCapture(RuntimeError):
+    """The original capture remains available after an unsuccessful save."""
+
+
+def check_output(output):
     output = output.absolute()
     if output.suffix.lower() != '.mp4' or os.path.lexists(output):
         raise ValueError('Choose an unused .mp4 filename')
+    return output
+
+
+def private_capture(path):
+    info = path.lstat()
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and info.st_mode & 0o077 == 0 and info.st_nlink == 1 and info.st_size > 0)
+
+
+def pending(folder):
+    clips = []
+    for path in folder.glob('.a52-*.mkv'):
+        match = RECOVERY.fullmatch(path.name)
+        try:
+            if match and private_capture(path):
+                clips.append((path.stat().st_mtime, path, CAMERAS[match[1]][0]))
+        except OSError:
+            continue
+    return sorted(clips, reverse=True)
+
+
+def publish(raw, output, height, seconds, camera):
+    capture = Path(raw.name)
+    os.fsync(raw.fileno())
+    # Only the derived MP4 is disposable. Keep the source until the final
+    # name and its data have both reached the filesystem.
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        directory = Path(tmp)
+        finish(height, seconds, directory, camera=camera, capture=capture)
+        clip = directory / 'clip.mp4'
+        clip.chmod(0o600)
+        with clip.open('rb') as saved:
+            os.fsync(saved.fileno())
+        os.link(clip, output)
+        parent = os.open(output.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+    if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
+        capture.unlink()
+
+
+@contextmanager
+def locked_capture(capture):
+    capture = capture.absolute()
+    match = RECOVERY.fullmatch(capture.name)
+    if not match or not private_capture(capture):
+        raise ValueError('Choose a private A52 recovery file')
+    with open(capture, 'rb', opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as raw:
+        fcntl.flock(raw, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
+            raise ValueError('Capture changed')
+        yield raw, match.groups()
+
+
+def discard(capture, expected):
+    with locked_capture(capture) as (raw, _):
+        current = os.fstat(raw.fileno())
+        if not os.path.samestat(current, expected) or current.st_ctime_ns != expected.st_ctime_ns:
+            raise ValueError('Capture changed')
+        capture.unlink()
+
+
+def recover(capture, output):
+    output = check_output(output)
+    with locked_capture(capture) as (raw, (camera, height, length)):
+        publish(raw, output, int(height), None if length == 'live' else int(length), camera)
+
+
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main'):
+    output = check_output(output)
     if not 1 <= seconds <= 60:
         raise ValueError('Choose 1 to 60 seconds')
     budget = 5_000_000 if height == 1080 else 16_000_000
     if shutil.disk_usage(output.parent).free < (seconds + 5) * budget + 32_000_000:
         raise OSError('Insufficient space for capture and remux')
     configure()
-    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
-        directory = Path(tmp)
-        # Keep user paths out of the GStreamer description, even with spaces or quotes.
-        with (directory / 'capture.mkv').open('xb') as raw:
-            desc = pipeline(height, live=bool(on_frame), point=point, camera=camera).replace(
-                'location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
-            gst_run.run(desc, seconds + 5, on_frame=on_frame, stop=stop)
-        finish(height, None if on_frame else seconds, directory, camera=camera)
-        clip = directory / 'clip.mp4'
-        clip.chmod(0o600)
-        os.link(clip, output)  # Atomic, never replace an existing file.
+    desc = pipeline(height, live=bool(on_frame), point=point, camera=camera)
+    length = 'live' if on_frame else seconds
+    prefix = f'.a52-{camera}-{height}-{length}-'
+    with tempfile.NamedTemporaryFile(dir=output.parent, prefix=prefix, suffix='.mkv',
+                                     delete=False) as raw:
+        capture = Path(raw.name)
+        fcntl.flock(raw, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            # Keep user paths out of the pipeline, including spaces or quotes.
+            gst_run.run(desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}'),
+                        seconds + 5, on_frame=on_frame, stop=stop)
+            publish(raw, output, height, None if on_frame else seconds, camera)
+        except Exception as exc:
+            if not os.fstat(raw.fileno()).st_size:
+                capture.unlink(missing_ok=True)
+                raise
+            raise InterruptedCapture(f'Original kept at {capture}. {exc}') from exc
