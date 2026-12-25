@@ -2,7 +2,7 @@
 
 **SM-A525F · a52q · 25 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
-The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13. The private ARM64 system `0.26.1225.2` is installed in the spare slot. **The phone has yet to boot this system.** The active slot is unchanged and review26 remains the kernel fallback.
+The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. The private ARM64 system `0.26.1225.2` is installed in the spare slot. **The phone has yet to boot this system.** The active slot is unchanged and review26 remains the kernel fallback.
 
 | Component | State on 25 December |
 | --- | --- |
@@ -20,9 +20,11 @@ Open **A52 Video** from the app grid, choose **1080p** or **4K** and tap **Open 
 
 On 25 December, review27 launched the desktop entry in a headless Phoc session. GTK controls displayed preview frames and saved short H.264 and AAC clips on the handset. Closing the window saved 1080p. Hiding the updated window saved 4K. The tests used an isolated display and temporary storage. Touch, physical orientation, the normal Videos folder, screen locking and app switching still need checks. A second headless window never gained focus. Use **Stop and save** before switching apps.
 
-On a phone with a matching private sensor profile, **White balance** offers Auto and five approximate temperatures from 2300 K to 6500 K. Changing the setting restarts preview. Choose it before recording. The app keeps the same gains through the clip. The main camera accepted all five pairs on 25 December. The 6500 K preset carried through a 1080p recording. Daylight color accuracy remains unmeasured.
+On a phone with a matching private sensor profile, **White balance** offers Auto and five approximate temperatures from 2300 K to 6500 K. Changing the setting restarts preview. Choose it before recording. The app keeps the same gains through the clip. The main camera accepted all five pairs on 25 December. The 6500 K preset carried through a 1080p recording. The a52q13wb3 extension corrected a two-frame error on the live September system. A separate 45-frame capture matched every requested change in image color and metadata. The first reboot with the extension and daylight color accuracy remain unverified.
 
 The [profile loader](recording/white_balance.py) checks the sensor and tuning file digest. With no matching profile the app uses Auto. The temporary camera configuration applies only to this app. The repository excludes device calibration. [Profile tests](tests/test-white-balance.py) use synthetic values.
+
+The [frame timing test](tests/wb-sequence.py) compares requested white balance with the ISP acknowledgements, metadata and measured image color. It needs the installed A52 Video helpers, a matching five-point profile, the instrumented camera stack, a free rear camera and a private runtime directory in RAM. The test removes the frames after measuring them. Run it as the camera user under the phone lock when the pipeline changes. Use `--dense` for single-frame changes or `--uneven` for variable intervals.
 
 The [desktop installer](recording/install-video.sh) runs as the logged-in user. It adds a separate GTK 4 app. It leaves Snapshot and the command-line installation alone. It refuses to overwrite a previous installation. The app needs Python GObject bindings for GTK 4 and the media stack below.
 
@@ -34,7 +36,7 @@ The [desktop installer](recording/install-video.sh) runs as the logged-in user. 
 
 ## Record a short rear-camera clip
 
-On the installed September system with libcamera a52q13, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gst_run.py](recording/gst_run.py), [recorder.py](recording/recorder.py) and [white_balance.py](recording/white_balance.py) beside the command.
+On the installed September system, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gst_run.py](recording/gst_run.py), [recorder.py](recording/recorder.py) and [white_balance.py](recording/white_balance.py) beside the command.
 
 ```sh
 ./recording/a52-record --seconds 5 rear.mp4
