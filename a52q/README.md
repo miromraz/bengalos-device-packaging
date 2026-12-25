@@ -95,9 +95,13 @@ The [transfer test](tests/test-sysupdate.sh) requires systemd-sysupdate, Python 
 
 The 216 MiB boot image exceeds the 92 MiB free on the boot partition. A small menu entry can reuse the installed review27 kernel for a one-time trial. In QEMU, the phone’s version of systemd-boot passed the new options to an EFI test app once and restored the default on restart. Cancellation, a missing entry and a missing target also returned to the default. These eight starts tested menu selection only. The A52 also verified the boot files, prepared the one-time selector in memory and checked the systemd units for a twelve-minute return timer. Neither the timer nor the selector was armed.
 
-The image includes PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. With the phone’s two existing extensions, the camera tool and GStreamer used libcamera 0.7 while PipeWire still loaded 0.8. A third extension now supplies the local Snapshot 50 build and matching plugins for 0.26.1225.2. In isolated mounts on the A52, systemd-sysext skipped it on the September slot and selected it on the December slot. Both plugins loaded and all three camera clients used 0.7. The earlier image check also found all eleven required Snapshot settings. The running session still uses the September app.
+The December image includes PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. The original extensions left PipeWire on 0.8 while the camera tool and GStreamer used 0.7. A December-only extension supplies the local Snapshot 50 build and matching plugins. A later check caught two 0.8 camera modules still visible beside the 0.7 set. A second December extension now supplies a52q13wb3 and isolates its module and worker directories. Preserve the overlay extended attributes when backing it up.
 
-The handset trial still needs to verify startup, the sensor service, Wi-Fi, live capture and automatic return to the September system. The boot arguments permit an unprotected `/usr`. Offline verification does not establish runtime enforcement.
+On 25 December, the A52 selected each slot’s camera libraries in isolated mounts. With December’s system files, all six module signatures passed and all three camera clients resolved libcamera 0.7. Each of five sensors returned two frames. A 98-frame stream reported the expected white balance changes. A52 Video received 33 off-screen preview frames. The running kernel and services came from the September boot.
+
+In a separate test the review27 kernel verified all 611,298 data blocks of the spare through a temporary dm-verity mapping. The mapped bytes matched the release digest. The image mounted read-only and the mapping closed cleanly. The check used a pinned root hash. Boot-time authentication and integrity enforcement remain open. The boot arguments permit a plain `/usr` and the extensions are separate from the verified image.
+
+The updated boot plan checked both camera layers without arming the timer. The handset trial still needs to verify startup, the sensor service, Wi-Fi, camera access in the booted system and automatic return to September.
 
 ## Linux patch review
 
