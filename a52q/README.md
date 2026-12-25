@@ -44,6 +44,16 @@ The [desktop installer](recording/install-video.sh) runs as the logged-in user. 
 
 [GTK checks](tests/test-video.py) use a synthetic preview and simulated save by default. Use `--simulate-lens front`, `wide` or `macro` for lens switching. The explicit device options such as `--installed-lens front` start the real camera and microphone and remove the temporary recording after checking it. Run them only in a private test session.
 
+### Save a photo from a video
+
+Tap **Frames from last clip** after recording or **Open video** to choose a local MP4. Drag the slider, then use the arrows to step one frame at a time. **Save photo** writes a full-resolution JPEG in **Pictures → A52 Video**. The app applies the video’s rotation and gives repeated saves separate names. The camera and microphone stay off while choosing frames.
+
+The [frame picker](recording/frame_picker.py) uses the [presentation times](recording/frames.py) in the file. The small preview and the saved photo come from the same JPEG. The reader accepts H.264 and HEVC video with encoded dimensions up to 3840 × 2160. The output folder must support hard links. Hardware evidence covers a local H.264 clip.
+
+On 25 December UTC, [006fcea](https://github.com/miromraz/bengalos-device-packaging/commit/006fceaf05dd8b04b69f262ca0faba3956e53dfb) on review27 with a52q13wb3 recorded a portrait 4K clip, selected frame 66 of 98 at 2.151 s and saved a 2160 × 3840 JPEG. Decoding from the beginning and selecting by frame number produced identical JPEG bytes. The phone used headless Phoc and a private temporary directory. The regular file chooser, Pictures folder, gallery visibility and touch controls still need handset checks.
+
+The [host test](tests/test-frames.sh) covers variable frame spacing, reordered frames, a nonzero start time, portrait rotation and filename collisions. The [GTK test](tests/test-frames-ui.py) simulates the file chooser by default. Its explicit `--installed-4k` mode uses the real camera and microphone. Run it only in a private A52 test session with at least 1.1 GB free in a private RAM directory under the user runtime directory. It removes the temporary video and photo.
+
 ## Record a short rear-camera clip
 
 On the installed September system, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gst_run.py](recording/gst_run.py), [recorder.py](recording/recorder.py) and [white_balance.py](recording/white_balance.py) beside the command.
