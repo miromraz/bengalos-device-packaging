@@ -1,8 +1,10 @@
-"""Check the split review27 image offline. Requires python3-pefile, sbverify and veritysetup.
+"""Check the split review27 image offline. Requires python3-pefile, sbverify, OpenSSL 3 and veritysetup.
 
-The root hash comes from the build. This checks internal consistency only.
+The caller supplies the trusted build certificate. This does not test boot policy.
 """
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 from pathlib import Path
@@ -24,6 +26,29 @@ PAYLOADS = {
 def require(ok, message):
     if not ok:
         raise SystemExit(f"FAIL {message}")
+
+
+def check_root(record, certificate):
+    root = record.get("rootHash")
+    require(isinstance(root, str) and re.fullmatch("[0-9a-f]{64}", root), "invalid root hash")
+    encoded = record.get("signature")
+    require(isinstance(encoded, str) and encoded, "missing root signature")
+    try:
+        signature = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise SystemExit("FAIL invalid root signature encoding") from None
+    # mkosi signs the ASCII hash without a newline. Require the externally
+    # supplied signer even if the CMS object includes other certificates.
+    with TemporaryDirectory() as work:
+        content = Path(work) / "root"
+        content.write_bytes(root.encode("ascii"))
+        result = subprocess.run([
+            "openssl", "cms", "-verify", "-binary", "-inform", "DER", "-content", content,
+            "-nointern", "-certfile", certificate, "-CAfile", certificate,
+            "-no-CApath", "-no-CAstore", "-purpose", "any",
+        ], input=signature, stdout=subprocess.DEVNULL)
+        require(result.returncode == 0, "root signature verification")
+    return root
 
 
 def check_kernel(data, certificate):
@@ -101,12 +126,13 @@ def main():
         require(name in packages, f"missing {name}")
     for name in ("bengalos-base", "bengalos-hw-support-qcom"):
         require(packages.get(name) == "0.0.7", f"expected {name} 0.0.7")
-    root = json.loads(artifact("usr-verity-sig.raw").read_bytes().rstrip(b"\0"))["rootHash"]
-    require(re.fullmatch("[0-9a-f]{64}", root), "invalid root hash")
+    record = json.loads(artifact("usr-verity-sig.raw").read_bytes().rstrip(b"\0"))
+    require(isinstance(record, dict), "invalid root signature record")
+    root = check_root(record, args.certificate)
     check_uki(artifact("efi"), args.version, root, args.certificate)
     subprocess.run(["veritysetup", "verify", artifact("usr.raw"),
                     artifact("usr-verity.raw"), root], check=True)
-    print("PASS review27 payloads, default boot labels, packages and /usr hash tree")
+    print("PASS review27 payloads, default boot labels, packages, signed root and /usr hash tree")
 
 
 if __name__ == "__main__":
