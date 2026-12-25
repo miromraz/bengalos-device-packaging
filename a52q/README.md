@@ -71,7 +71,7 @@ For the private kernel input, run `kernel/package.sh ARTIFACT_DIRECTORY MODULE_D
 
 ## Check a private image
 
-The build used device-specific board data, DSP software and local signing material. This repository excludes those inputs and the image. For a build with the same kernel and package versions, use the [offline checker](tests/check-image.py) with python3-pefile, sbsigntool and cryptsetup-bin. Supply the trusted public build certificate.
+The build used device-specific board data, DSP software and local signing material. This repository excludes those inputs and the image. For a build with the same kernel and package versions, use the [offline checker](tests/check-image.py) with python3-pefile, sbsigntool, OpenSSL 3 and cryptsetup-bin. Supply the trusted public build certificate from an independent source. This profile uses the same certificate for the EFI files and the signed root hash.
 
 ```sh
 python3 tests/check-image.py /path/to/split-files 0.26.1225.2 /path/to/mkosi.crt
@@ -84,6 +84,8 @@ On 25 December the boot image and embedded kernel passed signature verification.
 On a disposable disk with the A52’s partition layout, systemd 262.2 installed 0.26.1225.2 and restored 0.26.1210.2. The release files matched after both operations. Negative tests rejected incorrect inputs, partition metadata and update plans.
 
 On the handset, two independently verified backups preserved all three 0.26.1210.2 partitions and the partition tables. The phone’s systemd 261.2 installed 0.26.1225.2 into the spare slot. All three payloads matched their release hashes. The system mounted read-only and reported the correct version. The active partitions and all boot files retained their hashes. The phone then restored 0.26.1210.2 and reinstalled 0.26.1225.2 using the corrected local transfers. Before each write, two hosts independently checked the complete spare partitions and both partition tables. Each release passed readback and mounted read-only. The restore covers release files. Bytes beyond the end of the earlier system image changed.
+
+The original checker accepted a copy of the release with the detached signature missing from its root hash record. The revised checker verified the December signature and the full hash tree. The [signature tests](tests/test-image-signature.py) rejected a missing signature, invalid encoding, a changed root and an unrelated signer. They take the build’s `usr-verity-sig.raw` file, the trusted public certificate and a second unrelated public certificate as arguments. A successful offline check still leaves the boot policy warning in place.
 
 ### Read-only flags
 
@@ -99,9 +101,17 @@ The December image includes PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. The 
 
 On 25 December, the A52 selected each slot’s camera libraries in isolated mounts. With December’s system files, all six module signatures passed and all three camera clients resolved libcamera 0.7. Each of five sensors returned two frames. A 98-frame stream reported the expected white balance changes. A52 Video received 33 off-screen preview frames. The running kernel and services came from the September boot.
 
-In a separate test the review27 kernel verified all 611,298 data blocks of the spare through a temporary dm-verity mapping. The mapped bytes matched the release digest. The image mounted read-only and the mapping closed cleanly. The check used a pinned root hash. Boot-time authentication and integrity enforcement remain open. The boot arguments permit a plain `/usr` and the extensions are separate from the verified image.
+In a separate test the review27 kernel verified all 611,298 data blocks of the spare through a temporary dm-verity mapping. The mapped bytes matched the release digest. The image mounted read-only and the mapping closed cleanly. The check used a pinned root hash. Boot-time verification on the handset remains open. The current boot arguments permit a plain `/usr` and the extensions are separate from the verified image.
 
-The updated boot plan checked both camera layers without arming the timer. The handset trial still needs to verify startup, the sensor service, Wi-Fi, camera access in the booted system and automatic return to September.
+The A52 checked the compact trial image in memory, both camera layers, the spare partitions and the return units without arming the timer. The handset trial still needs to verify startup, the sensor service, Wi-Fi, camera access in the booted system and automatic return to September.
+
+### Verified startup rehearsal · 25 December
+
+The installed review27 boot arguments clear the system hash and permit a plain mount. The initial RAM disks from review27 and the December build also lack the kernel’s dm-verity module. A separate 70 MiB trial image keeps review27's kernel and device tree, adds its matching module and verifies the signed December root before it mounts the system. The trial image itself is unsigned. This check covers the base system only. It does not authenticate the boot chain or the extensions.
+
+In QEMU the first attempt to find the root partition automatically ended at a maintenance prompt. Selecting the Btrfs root by its partition label worked. The kernel mounted the December system through dm-verity and reached the handoff to the installed system. A different signing certificate prevented the mount. The first recovery command conflicted with the emergency service. The revised trial shut down the filesystems and restarted the VM. The VM used the actual December release files, a blank root and a virtual disk. It stopped before the desktop started.
+
+A second rehearsal used U-Boot, systemd-boot and an EFI test app. The trial image sits outside automatic discovery and gets no extra boot options. Only the first start in the one-time case selected the trial path. Cancellation, a missing menu entry and a missing image all selected the default. All four disks started the default on their next boot.
 
 ## Linux patch review
 
