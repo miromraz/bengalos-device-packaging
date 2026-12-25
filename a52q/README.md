@@ -10,6 +10,7 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | [BengalOS packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/tree/dbbf25bc606eb3cebbedaa08926968d900d82a40) | Built twelve architecture-independent packages at version 0.0.7 on Debian forky. The image includes the base, Phosh and Qualcomm support packages at 0.0.7. |
 | [Kernel package](kernel/package.sh) | Built a private ARM64 package from the review27 artifacts and two rebuilt sensor modules. The kernel, configuration, device tree and 817 other modules matched review27 byte for byte. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
+| Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. A restart on the running September phone passed. Boot and wake checks remain open. |
 | Call audio | Installed the ALSA profiles and voice helper as a system extension. One silent call-mode session selected the earpiece and closed cleanly. The modem reported no SIM. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | Location | The September recipe lacked the installed filter for false fixes. The new profile carries the filter and limits the raw GPS socket to GeoClue and root. The access change is live on review27. An outdoor fix still needs verification. |
@@ -79,6 +80,31 @@ The command defaults to `--camera main`. Choose `front`, `wide` or `macro` for t
 The command uses the default microphone and keeps 1–60 seconds. It captures five extra seconds for startup, discards audio before the first picture and trims both tracks to the requested length. Use a private directory on a filesystem that supports hard links. Existing files are left untouched. The command reports frame rate and track times. It enables the fixed frame duration only for its own process.
 
 On 25 December, review27 recorded and decoded both five-second MP4s at about 30 fps. The track endpoints differed by 1 ms at 1080p and 3 ms at 4K. Physical lip sync, image quality, longer recordings and Snapshot integration remain unverified. The command is a separate user install. The December system image predates it.
+
+## Sensor discovery
+
+The first app to connect to the September sensor service could see only proximity and wait indefinitely for the accelerometer. On 25 December UTC the A52 reproduced that failure with the old startup script. All four sensors appeared later, but the client received no update. With [56cf3cc](https://github.com/miromraz/bengalos-device-packaging/commit/56cf3ccd94bbe5ea788ebf9998575dea30f1cefc), the first reply included all four and the service announced availability without readings. A client that requested acceleration then received `normal` and `vertical`. Rotation lock stayed on.
+
+The [build script](sensors/build.sh) applies [Jan-Michael Brummer’s discovery change](https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/merge_requests/415) and [Michael McAllister’s availability change](https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/merge_requests/418) to iio-sensor-proxy 3.9. Both are pinned proposals. The A52 keeps its four-second registry delay and board orientation correction. It no longer needs to hide or reannounce sensors through udev.
+
+For a new image, run these steps on an x86-64 build host from this directory immediately after `./prepare.sh recipes` below. Without this step the profile retains the original Debian service and workaround.
+
+```sh
+work=$(mktemp -d)
+git init -q "$work/upstream"
+git -C "$work/upstream" fetch https://gitlab.freedesktop.org/hadess/iio-sensor-proxy.git \
+  refs/tags/3.9:refs/tags/3.9 refs/merge-requests/415/head:refs/remotes/origin/415 \
+  refs/merge-requests/418/head:refs/remotes/origin/418
+docker build -t a52q-iio:3.9 - < sensors/Dockerfile
+docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$work:/build" -v "$PWD/sensors:/build/sensors:ro" -w /build \
+  a52q-iio:3.9 bash sensors/build.sh upstream fixed
+./sensors/stage.sh recipes/mkosi.conf.d/mkosi.profiles/device-a52q "$work/fixed"
+```
+
+The [staging script](sensors/stage.sh) checks the ARM64 output and original profile files. It installs the new executable alongside Debian’s and replaces the old discovery workaround. The [handset check](tests/test-sensor-start.py) uses `--restart-proxy` to restart just the sensor service. Run it under the phone lock when changing the stack. It observes availability before requesting any measurements. It does not change rotation lock.
+
+The installed phone uses separate extensions for the September and December systems. Both selected the correct files in isolated mounts. The December loader resolved the proxy’s dependencies. Startup after a reboot, resume, physical screen rotation and compass calibration remain unverified.
 
 ## Prepare a configuration
 
