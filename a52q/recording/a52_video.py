@@ -13,12 +13,15 @@ from gi.repository import Gdk, GLib, Gtk
 
 import gst_run
 import recorder
+import white_balance
 
 
 class Video(Gtk.Application):
     def __init__(self):
         super().__init__(application_id='org.a52q.Video')
         self.window = None
+        self.tuning, points = white_balance.prepare()
+        self.presets = [None, *points]
         self.mode = 'idle'
         self.stop = None
         self.frame = None
@@ -44,6 +47,15 @@ class Video(Gtk.Application):
         body.set_margin_bottom(16)
         body.set_margin_start(12)
         body.set_margin_end(12)
+        self.balance = Gtk.DropDown.new_from_strings(
+            ['Auto'] + [f'≈ {ct} K' for ct, _, _ in self.presets[1:]])
+        self.balance.set_tooltip_text('White balance for preview and video')
+        self.balance.connect('notify::selected', self.reconfigure)
+        row = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+        row.append(Gtk.Label(label='White balance'))
+        row.append(self.balance)
+        row.set_visible(len(self.presets) > 1)
+        body.append(row)
         self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.status = Gtk.Label(label='Rear camera · Microphone off', wrap=True,
@@ -58,6 +70,14 @@ class Video(Gtk.Application):
         self.window.present()
         GLib.timeout_add(60, self.display)
 
+    def reconfigure(self, *_):
+        # The driver applies queued controls ahead of their requested frame.
+        # Start a new preview and carry that exact profile into the recording.
+        if self.mode == 'preview':
+            self.halt()
+            self.mode = 'refreshing'
+            self.status.set_text('Updating white balance…')
+
     def watch_surface(self, window):
         window.get_surface().connect('notify::state', self.surface_changed)
 
@@ -70,7 +90,7 @@ class Video(Gtk.Application):
             self.hidden()
 
     def hidden(self, *_):
-        if self.mode in ('switching', 'recording', 'preview'):
+        if self.mode in ('switching', 'refreshing', 'recording', 'preview'):
             self.halt()
 
     def close(self, *_):
@@ -82,6 +102,7 @@ class Video(Gtk.Application):
 
     def halt(self):
         self.mode = 'stopping'
+        self.balance.set_sensitive(False)
         self.stop.set()
         self.button.set_sensitive(False)
         self.status.set_text('Finishing…')
@@ -103,6 +124,7 @@ class Video(Gtk.Application):
         self.frame = None
         self.button.set_sensitive(False)
         self.resolution.set_sensitive(not recording)
+        self.balance.set_sensitive(False)
         self.button.set_label('Stop and save' if recording else 'Record')
         self.button.add_css_class('destructive-action')
         self.status.set_text('Starting camera and microphone…' if recording else 'Opening rear camera…')
@@ -110,7 +132,8 @@ class Video(Gtk.Application):
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
         height = (1080, 2160)[self.resolution.get_selected()]
-        threading.Thread(target=self.worker, args=(recording, height)).start()
+        point = self.presets[self.balance.get_selected()]
+        threading.Thread(target=self.worker, args=(recording, height, point)).start()
 
     def display(self):
         if self.frame and self.mode in ('preview', 'recording'):
@@ -120,6 +143,7 @@ class Video(Gtk.Application):
             if self.first is None:
                 self.first = time.monotonic()
                 self.button.set_sensitive(True)
+                self.balance.set_sensitive(self.mode == 'preview')
                 self.status.set_text('Microphone off · Up to 60 seconds')
         if self.mode == 'recording' and self.first is not None:
             elapsed = time.monotonic() - self.first
@@ -134,7 +158,7 @@ class Video(Gtk.Application):
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
-    def worker(self, recording, height):
+    def worker(self, recording, height, point):
         output = error = None
         try:
             def frame(data):
@@ -142,10 +166,10 @@ class Video(Gtk.Application):
 
             if recording:
                 output = self.destination()
-                recorder.record(output, height, 60, on_frame=frame, stop=self.stop)
+                recorder.record(output, height, 60, on_frame=frame, stop=self.stop, point=point)
             else:
                 os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
-                gst_run.run(recorder.source(1080) + recorder.PREVIEW, 120,
+                gst_run.run(recorder.source(1080, point) + recorder.PREVIEW, 120,
                             on_frame=frame, stop=self.stop)
         except Exception as exc:
             error = str(exc).partition("\n")[0] or 'Camera unavailable'
@@ -158,14 +182,15 @@ class Video(Gtk.Application):
             self.inhibitor = 0
         self.picture.set_paintable(None)
         self.frame = None
-        if self.mode == 'switching' and not error and not self.closing:
-            self.start(True)
+        if self.mode in ('switching', 'refreshing') and not error and not self.closing:
+            self.start(self.mode == 'switching')
             return
         self.mode = 'idle'
         self.button.remove_css_class('destructive-action')
         self.button.set_label('Open camera')
         self.button.set_sensitive(True)
         self.resolution.set_sensitive(True)
+        self.balance.set_sensitive(True)
         if error:
             self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
         elif output:

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 
 import gst_run
+from white_balance import camera_controls
 
 
 PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true !
@@ -15,17 +16,17 @@ PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=tru
     max-buffers=1 wait-on-eos=false'''
 
 
-def source(height):
+def source(height, point=None):
     width, padded = {1080: (1920, 1088), 2160: (3840, 2176)}[height]
-    return f'''libcamerasrc camera-name="/base/soc@0/cci@ac4a000/i2c-bus@0/camera@2d" !
+    return f'''libcamerasrc name=rear {camera_controls(point)}camera-name="/base/soc@0/cci@ac4a000/i2c-bus@0/camera@2d" !
         video/x-raw,format=NV12,width={width},height={padded},framerate=30/1 !
         '''
 
 
-def pipeline(height, live=False):
+def pipeline(height, live=False, point=None):
     mb, level = (12, '4') if height == 1080 else (48, '5.1')
     branch = f'tee name=split ! {PREVIEW} split. ! queue ! ' if live else ''
-    return source(height) + branch + f'''v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
+    return source(height, point) + branch + f'''v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30" !
         video/x-h264,level=(string){level} ! h264parse ! queue ! mux.
         pulsesrc ! audio/x-raw,rate=48000,channels=2 ! queue max-size-time=3000000000 !
@@ -93,7 +94,7 @@ def finish(height, seconds, directory=Path('.')):
         raise ValueError('Track timing outside limits')
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None):
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None):
     output = output.absolute()
     if output.suffix.lower() != '.mp4' or os.path.lexists(output):
         raise ValueError('Choose an unused .mp4 filename')
@@ -107,7 +108,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None):
         directory = Path(tmp)
         # Keep user paths out of the GStreamer description, even with spaces or quotes.
         with (directory / 'capture.mkv').open('xb') as raw:
-            desc = pipeline(height, live=bool(on_frame)).replace(
+            desc = pipeline(height, live=bool(on_frame), point=point).replace(
                 'location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
             gst_run.run(desc, seconds + 5, on_frame=on_frame, stop=stop)
         finish(height, None if on_frame else seconds, directory)

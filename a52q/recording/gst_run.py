@@ -35,7 +35,7 @@ def viewer(pipe, bind, on_frame):
     return sink, refresh
 
 
-def run(description, seconds=None, *, on_frame=None, stop=None):
+def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None):
     """Wait for EOS, optionally requesting it after a bounded live capture."""
     g = c.CDLL("libgstreamer-1.0.so.0")
     ptr, err = c.c_void_p, c.POINTER(Error)()
@@ -87,6 +87,8 @@ def run(description, seconds=None, *, on_frame=None, stop=None):
                 raise RuntimeError('unexpected structured message')
             if not ready or (seconds is not None and not requested):
                 raise RuntimeError('premature EOS')
+            if after_eos:
+                after_eos(pipe, bind)
             return
 
         bind('message_parse_error', None, ptr, c.POINTER(type(err)), c.POINTER(c.c_char_p))(
