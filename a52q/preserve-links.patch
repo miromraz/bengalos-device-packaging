@@ -1,0 +1,21 @@
+diff --git a/bengalos-builder.py b/bengalos-builder.py
+index 193346e..af68588 100755
+--- a/bengalos-builder.py
++++ b/bengalos-builder.py
+@@ -65,7 +65,15 @@ def configure_keys(dir_path: pathlib.Path, blessed: bool):
+ 
+ 
+ def copy_dir(src: pathlib.Path, dst: pathlib.Path) -> pathlib.Path:
+-    path = shutil.copytree(src, dst, dirs_exist_ok=True)
++    # Overlay links can target files installed by packages later in the build.
++    # Preserve them even when they are dangling in the configuration tree.
++    # Replace old links (or files from an earlier dereferencing copy) on reruns.
++    for entry in src.rglob("*"):
++        if entry.is_symlink():
++            target = dst / entry.relative_to(src)
++            if target.is_symlink() or target.is_file():
++                target.unlink()
++    path = shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+     return pathlib.Path(path)
+ 
+ 

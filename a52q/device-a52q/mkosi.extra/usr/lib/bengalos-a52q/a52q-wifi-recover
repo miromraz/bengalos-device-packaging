@@ -1,0 +1,38 @@
+#!/bin/sh
+# Bring back a deaf Wi-Fi radio. On 23 Dec 2026 one boot had wld0 up, no driver error and every scan
+# empty until the next reboot. Taking the interface down makes ath10k switch the firmware mode off and
+# drop its supplies; taking it up starts the firmware again.
+# An empty scan is normal out of range. Never interrupt Bluetooth or a connection,
+# including one being established, to recover Wi-Fi.
+idle() {
+	[ "$(nmcli radio wifi)" = enabled ] &&
+		[ "$(LC_ALL=C nmcli -g GENERAL.STATE device show "$if" | cut -d' ' -f1)" = 30 ]
+}
+
+if=${1:-wld0}
+empty=0 tries=0
+# Keep checking once per minute even during backoff so a recovered radio resets it.
+skip=0
+while sleep 60; do
+	if ! idle || ! heard=$(nmcli -t -f BSSID device wifi list ifname "$if" --rescan no) ||
+	   [ -n "$heard" ]; then
+		empty=0 tries=0 skip=0
+		continue
+	fi
+	[ "$skip" -eq 0 ] || { skip=$((skip - 1)); continue; }
+	empty=$((empty + 1))
+	[ $empty -ge 3 ] || [ $tries -gt 0 ] || continue
+	# a scan that fails (busy, interface down) proves nothing
+	out=$(iw dev "$if" scan 2>&1) || continue
+	case $out in *BSS*) empty=0 tries=0; continue ;; esac
+
+	idle || continue
+	echo "$if hears no access point, restarting Wi-Fi (attempt $((tries + 1)))"
+	# Leave NetworkManager in control, including its user disconnect policy.
+	if ip link set "$if" down; then
+		ip link set "$if" up || echo "failed to bring $if back up" >&2
+	fi
+	empty=0
+	[ "$tries" -ge 6 ] || tries=$((tries + 1))
+	skip=$(((1 << tries) - 1))
+done

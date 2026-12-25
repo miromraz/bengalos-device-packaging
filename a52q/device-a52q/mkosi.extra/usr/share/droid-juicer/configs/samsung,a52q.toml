@@ -1,0 +1,48 @@
+# Galaxy A52 4G (samsung-a52q, SM7125) firmware extraction.
+#
+# The PIL images sit on their own vfat GPT partitions, which droid-juicer mounts
+# by partlabel (fs type autodetected) and squashes .mdt+.bNN into single .mbn
+# itself (src/firmware.rs). The SSC sensor configs live in the vendor image
+# inside the dynamic-partition "super" (Android 11+ layout).
+#
+# Destination qcom/sm7125/a52q matches the paths the a52q device tree asks for.
+# wlanmdsp.mbn MUST land next to modem.mbn: tqftpserv serves the WCN3990 image
+# from the modem.mbn directory, so in ath10k/ alone it is never found.
+#
+# Mirrors the proven laptop-side extractor (linux-a52q/fw/install-fw.sh):
+#   apnhlos/image: adsp cdsp ipa_fws venus a615_zap wlanmdsp
+#   modem/image:   modem
+[juicer]
+dynpart = "super"
+firmware = [
+    { partition = "apnhlos", origin = "image", destination = "qcom/sm7125/a52q", files = [
+            { name = "adsp.mdt" },
+            { name = "cdsp.mdt" },
+            { name = "ipa_fws.mdt" },
+            { name = "venus.mdt" },
+            { name = "a615_zap.mdt" },
+            { name = "wlanmdsp.mbn" },
+        ] },
+    { partition = "modem", origin = "image", destination = "qcom/sm7125/a52q", files = [
+            { name = "modem.mdt" },
+        ] },
+    # NFC: the chip is an S3NRN4V; mainline s3fwrn5 asks for sec_s3fwrn5_firmware.bin.
+    # Same header layout as s3fwrn5; the chip's hardware version is not in the driver's
+    # table, so the driver never flashes it; NCI comes up without the file too, it just
+    # avoids a firmware-load error on every power-up.
+    { partition = "vendor", origin = "firmware/nfc", destination = ".", files = [
+            { name = "sec_s3nrn4v_firmware.bin", rename = "sec_s3fwrn5_firmware.bin" },
+        ] },
+]
+# ADSP sensors (SSC): hexagonrpcd serves these to the sensors PD. Layout it
+# expects under -R: sensors/config/*.json, sensors/sns_reg.conf (tmpfiles links
+# the vendor's sns_reg_config), sensors/registry/* (factory registry written by
+# Android, kept writable for the ADSP).
+folders = [
+    { partition = "vendor", destination = "/var/lib/droid-juicer/sensors", folders = [
+        { name = "etc/sensors" },
+    ] },
+    { partition = "persist", destination = "/var/lib/droid-juicer/sensors/sensors", folders = [
+        { name = "sensors/registry/registry" },
+    ] },
+]

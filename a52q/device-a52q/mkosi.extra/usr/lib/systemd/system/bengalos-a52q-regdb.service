@@ -1,0 +1,16 @@
+[Unit]
+Description=Reload the wireless regulatory database once /usr is mounted
+# cfg80211 loads in the initrd and asks for regulatory.db before /usr exists, so
+# its first load fails and it stays on the world domain (country 00) for the
+# whole boot. Ask it to try again now that /usr/lib/firmware is there. The db
+# pair there must be the upstream-signed one: this kernel only carries the
+# upstream regdb key, and the Debian-signed .p7s is rejected (iw: ENODATA).
+After=local-fs.target
+ConditionPathExists=/sys/module/cfg80211
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/iw reg reload
+# Leave the regulatory domain to the local system configuration.
+# Enabled by a static wants symlink in /usr rather than a preset: presets only
+# apply on a first boot with an empty /etc, so an A/B update of /usr alone would
+# leave this unit disabled on every phone that already has one.

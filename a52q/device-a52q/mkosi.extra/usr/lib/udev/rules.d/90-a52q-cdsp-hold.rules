@@ -1,0 +1,2 @@
+# The compute DSP came up (again): its old processes are gone, so take a new one. No effect while the service is off.
+ACTION=="add", SUBSYSTEM=="misc", KERNEL=="fastrpc-cdsp", RUN+="/usr/bin/systemctl --no-block try-restart a52q-cdsp-hold.service"

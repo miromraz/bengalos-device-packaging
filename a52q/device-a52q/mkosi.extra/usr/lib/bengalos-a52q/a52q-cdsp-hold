@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+"""Keep one idle process alive on the compute DSP.
+
+The DSP firmware sometimes loses its own root process when a client creates and ends a user process
+(measured: after 24 to 112 rounds). On Android the clients live as long as the system, so there is nearly
+always another process on the DSP when one ends. This is that other process. It does nothing on the DSP.
+A restart of the DSP ends it; 90-a52q-cdsp-hold.rules then starts this service again.
+"""
+import ctypes, fcntl, mmap, os, signal, struct, sys, time
+
+NODE = '/dev/fastrpc-cdsp'
+SHELL = '/usr/lib/dsp/cdsp/fastrpc_shell_unsigned_3'
+
+
+def iowr(t, nr, size):
+    return (3 << 30) | (size << 16) | (ord(t) << 8) | nr
+
+
+def create():
+    while not os.path.exists(NODE):     # the DSP may start after this service
+        time.sleep(5)
+    with open(SHELL, 'rb') as f:
+        data = f.read()
+    heap = os.open('/dev/dma_heap/system', os.O_RDWR | os.O_CLOEXEC)
+    size = (len(data) + 4095) & ~4095
+    b = bytearray(struct.pack('<QIIQ', size, 0, os.O_RDWR | os.O_CLOEXEC, 0))
+    fcntl.ioctl(heap, iowr('H', 0, 24), b)
+    buf = struct.unpack_from('<I', b, 8)[0]
+    m = mmap.mmap(buf, size)
+    sync = (1 << 30) | (8 << 16) | (ord('b') << 8)
+    fcntl.ioctl(buf, sync, struct.pack('<Q', 2))        # start of a CPU write
+    m[:len(data)] = data
+    fcntl.ioctl(buf, sync, struct.pack('<Q', 4 | 2))    # end of it
+    addr = ctypes.addressof(ctypes.c_char.from_buffer(m))
+    fd = os.open(NODE, os.O_RDWR | os.O_CLOEXEC)
+    # FASTRPC_IOCTL_INIT_CREATE, attribute 8 = unsigned process
+    fcntl.ioctl(fd, iowr('R', 5, 24), struct.pack('<IiIIQ', len(data), buf, 8, 0, addr))
+    return fd
+
+
+if __name__ == '__main__':
+    keep = create()
+    print('holding one process on the compute DSP', flush=True)
+    signal.pause()                      # the kernel ends the DSP process when this one ends

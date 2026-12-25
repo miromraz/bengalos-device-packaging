@@ -1,0 +1,12 @@
+[Unit]
+Description=Inhibit sleep/idle while a USB host holds the debug-usbnet gadget
+After=bengalos-debug-usbnet.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/bengalos-a52q/usbnet-inhibit.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+# a52q's SSC serves an LSM6DSO accelerometer as well as the light sensor and
+# compass the stock rule tags. There is no proximity sensor (Samsung uses the
+# touchscreen for that).
+ACTION=="add", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"
+
+# The SSC firmware reports no mount matrix (libssc then assumes identity), but the
+# LSM6DSO sits rotated 180 degrees on this board: without this, auto-rotate turns the
+# screen upside down when the phone is held upright (reported on-device).
+ACTION=="add", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"
+
+# WORKAROUND, see /usr/lib/bengalos-a52q/ssc-hotplug.sh: a "change" event leaves only
+# the compass for iio-sensor-proxy to find at startup; "add" events (above, and the
+# stock rule) announce all three again.
+ACTION=="change", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{IIO_SENSOR_PROXY_TYPE}="ssc-compass"

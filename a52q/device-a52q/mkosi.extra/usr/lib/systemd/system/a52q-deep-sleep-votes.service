@@ -1,0 +1,19 @@
+[Unit]
+Description=Drop two power votes of the bootloader that keep the phone out of deep sleep
+# The kernel keeps every power domain the bootloader left on until all users of its provider have a
+# driver. Two SMMU votes (providers gcc and gpucc) have users without one, so they stay on for ever
+# and hold the CX rail up in suspend. state_synced=1 tells the kernel not to wait any longer.
+# Measured on 7.4 review24 and review24s with display and cameras in use; other kernels are left alone.
+ConditionKernelVersion=*-a52q-*
+ConditionPathExists=/sys/devices/platform/soc@0/100000.clock-controller/state_synced
+ConditionPathExists=/sys/devices/platform/soc@0/5090000.clock-controller/state_synced
+After=systemd-modules-load.service a52-camss-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# exactly "1": the kernel refuses a newline, and refuses a second write
+ExecStart=/bin/sh -ec 'for d in 100000 5090000; do f=/sys/devices/platform/soc@0/$$d.clock-controller/state_synced; [ "$$(cat $$f)" = 1 ] || printf 1 >$$f; done'
+
+[Install]
+WantedBy=multi-user.target

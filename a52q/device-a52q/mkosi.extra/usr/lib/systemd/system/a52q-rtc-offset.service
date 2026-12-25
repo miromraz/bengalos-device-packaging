@@ -1,0 +1,18 @@
+[Unit]
+Description=Restore/save wall-clock offset for the read-only PMIC RTC
+DefaultDependencies=no
+# ExecStop (save) runs rtc-offset.sh from /usr; order After the sysext merge so
+# we stop (and save) before systemd-sysext unmerges /usr at shutdown.
+After=local-fs.target systemd-sysext.service
+Before=time-set.target sysinit.target systemd-timesyncd.service shutdown.target
+Wants=time-set.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bengalos-a52q/rtc-offset.sh restore
+ExecStop=/usr/lib/bengalos-a52q/rtc-offset.sh save
+
+[Install]
+WantedBy=sysinit.target

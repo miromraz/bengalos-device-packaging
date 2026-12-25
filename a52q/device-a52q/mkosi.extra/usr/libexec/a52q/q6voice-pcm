@@ -1,0 +1,147 @@
+#!/usr/bin/python3
+"""Hold the hostless voice front end PCM of the a52q card open.
+
+  q6voice-pcm start [NAME]   open NAME (default VoiceMMode1) for playback and
+                             capture in a background child, return once both
+                             streams are prepared (the kernel then starts the
+                             modem voice path), exit 1 if that fails
+  q6voice-pcm stop [NAME]    close it again (the kernel stops the path)
+  q6voice-pcm status [NAME]  exit 0 if the child holds the PCM
+
+UCM runs start/stop from the Voice Call verb (exec). No audio moves through
+the front end: the modem and the DSP carry the speech. Both commands are
+idempotent. The child's pid is in /run/user/UID (or /run)/q6voice-NAME.pid.
+"""
+import ctypes
+import os
+import signal
+import sys
+import time
+
+CARD = "A52"
+SND_PCM_STREAM_PLAYBACK, SND_PCM_STREAM_CAPTURE = 0, 1
+SND_PCM_FORMAT_S16_LE = 2
+SND_PCM_ACCESS_RW_INTERLEAVED = 3
+
+
+def pid_file(name):
+    # Not from the environment: UCM's exec may not pass it on.
+    run = f"/run/user/{os.getuid()}"
+    if not os.path.isdir(run):
+        run = "/run"
+    return os.path.join(run, f"q6voice-{name}.pid")
+
+
+def find_device(name):
+    """The PCM device number whose id is NAME on card CARD."""
+    card = os.path.realpath(f"/proc/asound/{CARD}")
+    for entry in sorted(os.listdir(card)):
+        info = os.path.join(card, entry, "info")
+        if not (entry.startswith("pcm") and entry.endswith("p") and os.path.exists(info)):
+            continue
+        fields = dict(line.split(": ", 1) for line in open(info).read().splitlines() if ": " in line)
+        # A DPCM front end's id carries " (*)".
+        if fields.get("id") in (name, f"{name} (*)"):
+            return int(fields["device"])
+    raise RuntimeError(f"card {CARD} has no PCM {name}")
+
+
+def running(name):
+    try:
+        pid = int(open(pid_file(name)).read())
+        # The pid may have been reused after a crash or a reboot.
+        if b"q6voice-pcm" not in open(f"/proc/{pid}/cmdline", "rb").read():
+            return None
+    except (OSError, ValueError):
+        return None
+    return pid
+
+
+def hold(name, ready_fd):
+    """Child: open and prepare both streams, report, then wait for SIGTERM."""
+    lib = ctypes.CDLL("libasound.so.2")
+    lib.snd_strerror.restype = ctypes.c_char_p
+    dev = f"hw:{CARD},{find_device(name)}"
+    pcms = []
+    for stream in (SND_PCM_STREAM_CAPTURE, SND_PCM_STREAM_PLAYBACK):
+        pcm = ctypes.c_void_p()
+        err = lib.snd_pcm_open(ctypes.byref(pcm), dev.encode(), stream, 0)
+        if err == 0:
+            pcms.append(pcm)
+            # hw_params + prepare: DPCM prepares the back ends, then the front end.
+            err = lib.snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                                         1, 8000, 0, 500000)
+        if err < 0:
+            os.write(ready_fd, f"{dev} stream {stream}: {lib.snd_strerror(err).decode()}".encode())
+            return 1
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    os.write(ready_fd, b"ok")
+    os.close(ready_fd)
+    while not stop:
+        signal.pause()
+    for pcm in reversed(pcms):
+        lib.snd_pcm_close(pcm)
+    return 0
+
+
+def start(name):
+    if running(name):
+        return 0
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        os.setsid()
+        # Detach from the caller's (UCM's) stdio; errors go through the pipe.
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        try:
+            code = hold(name, w)
+        except Exception as e:  # report any failure to the parent
+            os.write(w, str(e).encode())
+            code = 1
+        os._exit(code)
+    os.close(w)
+    msg = os.read(r, 512).decode()
+    os.close(r)
+    if msg != "ok":
+        os.waitpid(pid, 0)
+        print(f"q6voice-pcm: {msg or 'child failed'}", file=sys.stderr)
+        return 1
+    with open(pid_file(name), "w") as f:
+        f.write(f"{pid}\n")
+    return 0
+
+
+def stop(name):
+    pid = running(name)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(50):
+            if not running(name):
+                break
+            time.sleep(0.1)
+        else:
+            print(f"q6voice-pcm: pid {pid} did not exit", file=sys.stderr)
+            return 1
+    try:
+        os.unlink(pid_file(name))
+    except FileNotFoundError:
+        pass
+    return 0
+
+
+def main(argv):
+    if len(argv) not in (2, 3) or argv[1] not in ("start", "stop", "status"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    name = argv[2] if len(argv) == 3 else "VoiceMMode1"
+    if argv[1] == "status":
+        return 0 if running(name) else 1
+    return start(name) if argv[1] == "start" else stop(name)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

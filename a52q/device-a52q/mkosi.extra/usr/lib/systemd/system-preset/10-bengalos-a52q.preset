@@ -1,0 +1,35 @@
+# a52q ships both Debian rmtfs units and, left to the default-enable preset,
+# enables BOTH. They race for QRTR port 14; the loser restart-loops to its
+# start limit and the modem crash-loops on EFS. a52q has real EFS partitions
+# (modemst1/modemst2/fsg/fsc, ConditionPathExists=/dev/qcom_rmtfs_mem1), so
+# rmtfs.service (raw-partition mode) is the one to keep; rmtfs-dir must not run.
+disable rmtfs-dir.service
+
+# a52q is NOT A/B. qbootctl -m ("Mark the Current Boot slot as Good") has no
+# slot to mark and fails on every boot. Nothing depends on it here.
+disable qbootctl.service
+
+# The 6.14 kernel has the in-kernel QCOM_PD_MAPPER (=m), which registers the
+# protection-domain services itself. The userspace pd-mapper then collides with
+# it and fails; the in-kernel one already serves the modem's PDs.
+disable pd-mapper.service
+
+# bootmac (masked in mkosi.extra: udev SYSTEMD_WANTS ignores "disable") derives a fake
+# address and races bluetoothd into a half-configured hci0. a52q has the real factory
+# addresses in EFS; a52q-efs-addr.service sets those instead.
+disable bootmac-bluetooth.service
+enable a52q-efs-addr.service
+enable a52q-efs-wifi-mac.service
+enable a52q-rtc-offset.service
+enable a52q-gnss.socket
+enable a52q-sensors-sleep.service
+enable a52q-usbnet-inhibit.service
+
+# Disable until audio is fixed (upstream 5ecde9b does the same per SoC for sdm670/sdm845;
+# bengalos-hw-support-qcom Depends on 81voltd since 3eea18d).
+disable 81voltd*
+
+enable a52q-deep-sleep-votes.service
+enable a52q-wifi-recover.service
+disable a52q-cdsp-hold.service
+disable a52-wifiwatch.service

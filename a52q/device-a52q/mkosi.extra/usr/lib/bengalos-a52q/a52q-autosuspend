@@ -1,0 +1,47 @@
+#!/bin/sh
+# Automatic suspend of an idle phone: one switch.
+#   a52q-autosuspend on [SECONDS] [ac]   suspend after SECONDS (900) without use; "ac": also on a charger
+#   a52q-autosuspend off                 never suspend (the state of the development phone)
+#   a52q-autosuspend status
+# Asleep the phone has no network. Only the power key, volume up, the lid sensor and an RTC alarm wake it, so
+# "on" makes it unreachable for remote work. On a charger the charger driver wakes it every 60 s and nothing
+# puts it back to sleep before SECONDS have passed again, so "ac" is for tests. A connected USB host blocks
+# suspend in any case (a52q-usbnet-inhibit.service).
+set -eu
+K=org.gnome.settings-daemon.plugins.power
+bus=$(ls -d /run/user/[1-9]???*/bus 2>/dev/null | head -n1)
+[ "$(id -u)" = 0 ] && [ -n "$bus" ] || { echo "run as root while a user is logged in" >&2; exit 1; }
+uid=${bus#/run/user/}; uid=${uid%/bus}
+gs() {
+	setpriv --reuid="$uid" --regid="$(stat -c %g "/run/user/$uid")" --init-groups \
+		env HOME="$(getent passwd "$uid" | cut -d: -f6)" XDG_RUNTIME_DIR="/run/user/$uid" \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" gsettings "$@"
+}
+
+case ${1:-status} in
+on)
+	secs=${2:-900} ac=nothing
+	[ "${3:-}" != ac ] || ac=suspend
+	[ "$secs" -ge 30 ]
+	gs set $K sleep-inactive-battery-timeout "$secs"
+	gs set $K sleep-inactive-ac-timeout "$secs"
+	gs set $K sleep-inactive-battery-type suspend
+	gs set $K sleep-inactive-ac-type $ac
+	systemctl unmask sleep.target suspend.target 2>/dev/null
+	;;
+off)
+	systemctl mask sleep.target suspend.target 2>/dev/null
+	gs set $K sleep-inactive-battery-type nothing
+	gs set $K sleep-inactive-ac-type nothing
+	gs reset $K sleep-inactive-battery-timeout
+	gs reset $K sleep-inactive-ac-timeout
+	;;
+status) ;;
+*) sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+
+target=$(systemctl is-enabled suspend.target 2>/dev/null || true)
+b=$(gs get $K sleep-inactive-battery-type) a=$(gs get $K sleep-inactive-ac-type)
+state=off
+[ "$target" = masked ] || [ "$b$a" = "'nothing''nothing'" ] || state=on
+echo "$state: battery $b after $(gs get $K sleep-inactive-battery-timeout) s, charger $a after $(gs get $K sleep-inactive-ac-timeout) s, suspend.target ${target:-unknown}"

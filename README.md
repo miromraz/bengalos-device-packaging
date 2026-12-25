@@ -4,6 +4,8 @@ This inventory links the Samsung Galaxy A52 4G, Google Pixel 4a and Gemini PDA p
 
 **No installable release is endorsed here.** None of the three kernel packages below matches the corresponding [recorded running build](https://github.com/miromraz/mobile-linux#kernel-and-userspace). Do not flash these artifacts based on an OBS success badge.
 
+[Galaxy A52 development profile · 25 December 2026](a52q/README.md) covers the newer BengalOS packages, the kernel changes and the remaining image tests.
+
 ## Debian 13 ARM64 · 19 December 2026
 
 All listed packages reported success on [Debian_13 / aarch64](https://api.opensuse.org/public/build/home:realni/_result?repository=Debian_13&arch=aarch64). The source revision and OBS source identifier matched the latest build history for each row. The build logs and binary listings identify the outputs. Git links point to the revisions recorded in `_scmsync.obsinfo`.

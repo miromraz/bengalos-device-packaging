@@ -1,0 +1,56 @@
+From e2cef1d0ccb8e703037174571a80bc1fd9356109 Mon Sep 17 00:00:00 2001
+From: Mobile Linux Review <mobile-linux-review@localhost>
+Date: Fri, 25 Dec 2026 18:13:49 +0100
+Subject: [PATCH] media: i2c: retry a timed out GC5035 or S5K3L6XX ID read once
+
+The A52 lost its entire camera graph when the macro sensor's first read timed out. The QCOM CCI queue timeout path already resets the bus. Repeat the read once, including both bytes on GC5035. Preserve other errors, mismatched IDs and persistent timeouts.
+---
+ drivers/media/i2c/gc5035.c   | 5 +++++
+ drivers/media/i2c/s5k3l6xx.c | 8 +++++++-
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/gc5035.c b/drivers/media/i2c/gc5035.c
+index ee6a5d5a9..6071dfbe0 100644
+--- a/drivers/media/i2c/gc5035.c
++++ b/drivers/media/i2c/gc5035.c
+@@ -2024,6 +2024,11 @@ static int gc5035_probe(struct i2c_client *client)
+ 	}
+ 
+ 	ret = gc5035_check_sensor_id(gc5035, client);
++	/* QCOM CCI resets the bus before returning a queue timeout. */
++	if (ret == -ETIMEDOUT) {
++		dev_dbg(dev, "retrying sensor ID after timeout\n");
++		ret = gc5035_check_sensor_id(gc5035, client);
++	}
+ 	if (ret) {
+ 		dev_err_probe(dev, ret, "Sensor ID check failed\n");
+ 		goto err_power_off;
+diff --git a/drivers/media/i2c/s5k3l6xx.c b/drivers/media/i2c/s5k3l6xx.c
+index 517a3e509..f1cea1c83 100644
+--- a/drivers/media/i2c/s5k3l6xx.c
++++ b/drivers/media/i2c/s5k3l6xx.c
+@@ -571,7 +571,7 @@ static int s5k3l6xx_probe(struct i2c_client *c)
+ {
+ 	struct device *dev = &c->dev;
+ 	struct s5k3l6xx *s;
+-	u64 id;
++	u64 id = 0;
+ 	unsigned int i;
+ 	int ret;
+ 
+@@ -603,6 +603,12 @@ static int s5k3l6xx_probe(struct i2c_client *c)
+ 		return ret;
+ 
+ 	cci_read(s->regmap, S5K3L6XX_REG_CHIP_ID, &id, &ret);
++	/* QCOM CCI resets the bus before returning a queue timeout. */
++	if (ret == -ETIMEDOUT) {
++		dev_dbg(dev, "retrying sensor ID after timeout\n");
++		ret = 0;
++		cci_read(s->regmap, S5K3L6XX_REG_CHIP_ID, &id, &ret);
++	}
+ 	if (ret || id != S5K3L6XX_CHIP_ID) {
+ 		dev_err(dev, "chip id 0x%04llx (expected 0x%04x) ret %d\n",
+ 			id, S5K3L6XX_CHIP_ID, ret);
+-- 
+2.53.0
+

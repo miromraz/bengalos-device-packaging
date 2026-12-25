@@ -1,0 +1,10 @@
+[Unit]
+Description=GNSS NMEA socket (starts the modem GPS engine on demand)
+
+[Socket]
+ListenStream=/run/gps-share.sock
+SocketGroup=geoclue
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

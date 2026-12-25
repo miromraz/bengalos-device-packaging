@@ -1,0 +1,11 @@
+[Unit]
+Description=Use the factory WiFi MAC from Samsung EFS
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/bengalos-a52q/efs-addr.sh wifi
+
+[Install]
+WantedBy=NetworkManager.service

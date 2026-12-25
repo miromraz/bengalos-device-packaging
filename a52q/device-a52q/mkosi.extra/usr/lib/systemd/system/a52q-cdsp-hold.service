@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep one idle process alive on the compute DSP
+ConditionKernelVersion=*-a52q-*
+ConditionPathExists=/usr/lib/dsp/cdsp/fastrpc_shell_unsigned_3
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+ExecStart=/usr/lib/bengalos-a52q/a52q-cdsp-hold
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=multi-user.target

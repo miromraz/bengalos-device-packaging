@@ -1,0 +1,8 @@
+# With no saved state yet (fresh install), 90-alsa-restore.rules' "alsactl restore"
+# fails on the missing state file and never falls back to init, so the UCM
+# BootSequence (TAS2562 channel select + unmute) is never applied. Run init instead;
+# alsa-restore.service stores the state at shutdown and restore takes over from then on.
+# This card ships no alsa-lib init config, so alsactl init exits 99 ("no soundcard
+# config") and udev logs it as a failure; the real mixer setup is done by UCM, so
+# swallow the benign 99 with a shell wrapper to keep the boot log clean.
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="controlC*", KERNELS!="card*", TEST!="/var/lib/alsa/asound.state", RUN+="/bin/sh -c '/usr/sbin/alsactl -E HOME=/run/alsa init $attr{device/number} || true'"

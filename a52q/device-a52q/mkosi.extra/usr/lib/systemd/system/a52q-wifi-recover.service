@@ -1,0 +1,13 @@
+[Unit]
+Description=Restart the Wi-Fi radio when it hears nothing
+After=NetworkManager.service
+# a workaround for the radio of this phone on the a52q kernels only
+ConditionKernelVersion=*-a52q-*
+
+[Service]
+ExecStart=/usr/lib/bengalos-a52q/a52q-wifi-recover
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
