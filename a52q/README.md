@@ -16,9 +16,19 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 
 ## A52 Video
 
-Open **A52 Video** from the app grid, choose **1080p** or **4K** and tap **Open camera**. Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera with the microphone, which takes a few seconds. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app.
+Open **A52 Video** from the app grid, choose **Main**, **Front**, **Ultra-wide** or **Macro** and tap **Open camera**. Switch cameras before recording. Switching away from Main selects 1080p and hides the main camera’s white balance controls. Main also offers 4K. The front preview is mirrored and the saved video is unmirrored.
+
+Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera with the microphone, which takes a few seconds. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app.
 
 On 25 December, review27 launched the desktop entry in a headless Phoc session. GTK controls displayed preview frames and saved short H.264 and AAC clips on the handset. Closing the window saved 1080p. Hiding the updated window saved 4K. The tests used an isolated display and temporary storage. Touch, physical orientation, the normal Videos folder, screen locking and app switching still need checks. A second headless window never gained focus. Use **Stop and save** before switching apps.
+
+On 25 December UTC the [updated app](https://github.com/miromraz/bengalos-device-packaging/commit/00c51d25622827846f590cd589710578173ba679) switched from Main to each new camera, opened the selected preview and saved a 1080p clip with the same sensor. The first Front attempt failed format negotiation with the simple pipeline. The app now requests the hardware path for these cameras within its own process. On review27 with a52q13wb3 all three MP4s decoded with two-channel AAC. Physical orientation, framing and color still need a lit scene.
+
+| Camera | Frames | Frames per second | Audio packets | Difference between track ends |
+| --- | ---: | ---: | ---: | ---: |
+| Front | 98 | 30.23 | 151 | 10 ms |
+| Ultra-wide | 96 | 30.24 | 148 | 10 ms |
+| Macro | 97 | 30.24 | 150 | 4 ms |
 
 On a phone with a matching private sensor profile, **White balance** offers Auto and five approximate temperatures from 2300 K to 6500 K. Changing the setting restarts preview. Choose it before recording. The app keeps the same gains through the clip. The main camera accepted all five pairs on 25 December. The 6500 K preset carried through a 1080p recording. The a52q13wb3 extension corrected a two-frame error on the live September system. A separate 45-frame capture matched every requested change in image color and metadata. The first reboot with the extension and daylight color accuracy remain unverified.
 
@@ -32,7 +42,7 @@ The [desktop installer](recording/install-video.sh) runs as the logged-in user. 
 ./recording/install-video.sh
 ```
 
-[GTK checks](tests/test-video.py) use a synthetic preview and simulated save by default. The explicit device options start the real camera and microphone and remove the temporary recording after checking it. Run them only in a private test session.
+[GTK checks](tests/test-video.py) use a synthetic preview and simulated save by default. Use `--simulate-lens front`, `wide` or `macro` for lens switching. The explicit device options such as `--installed-lens front` start the real camera and microphone and remove the temporary recording after checking it. Run them only in a private test session.
 
 ## Record a short rear-camera clip
 
@@ -41,7 +51,10 @@ On the installed September system, run the [recorder](recording/a52-record) as t
 ```sh
 ./recording/a52-record --seconds 5 rear.mp4
 ./recording/a52-record --height 2160 --seconds 5 rear-4k.mp4
+./recording/a52-record --camera front --seconds 6 selfie.mp4
 ```
+
+The command defaults to `--camera main`. Choose `front`, `wide` or `macro` for the other 1080p cameras. The command keeps sensor orientation. The GTK app adds portrait rotation metadata. On 25 December UTC the updated command recorded a six-second front clip with 181 frames and 281 AAC packets. The tracks ended 5 ms apart.
 
 The command uses the default microphone and keeps 1–60 seconds. It captures five extra seconds for startup, discards audio before the first picture and trims both tracks to the requested length. Use a private directory on a filesystem that supports hard links. Existing files are left untouched. The command reports frame rate and track times. It enables the fixed frame duration only for its own process.
 
