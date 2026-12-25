@@ -10,6 +10,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, GLib, Gtk
 
+from frame_picker import FramePicker
 import gst_run
 import recorder
 import white_balance
@@ -26,6 +27,7 @@ class Video(Gtk.Application):
         self.frame = None
         self.closing = False
         self.inhibitor = 0
+        self.last_clip = None
 
     def do_activate(self):
         if self.window:
@@ -71,9 +73,45 @@ class Video(Gtk.Application):
         self.button.connect('clicked', self.tap)
         for widget in (self.picture, self.status, self.button):
             body.append(widget)
+        self.library = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.browse = Gtk.Button(label='Open video')
+        self.browse.set_tooltip_text('Save a photo from a video')
+        self.browse.connect('clicked', self.choose_clip)
+        self.last = Gtk.Button(label='Frames from last clip')
+        self.last.set_visible(False)
+        self.last.connect('clicked', lambda *_: self.open_clip(self.last_clip))
+        for button in (self.browse, self.last):
+            button.set_size_request(-1, 44)
+            self.library.append(button)
+        body.append(self.library)
         self.window.set_child(body)
         self.window.present()
         GLib.timeout_add(60, self.display)
+
+    def choose_clip(self, *_):
+        dialog = Gtk.FileDialog(title='Choose a video for frame capture')
+        mp4 = Gtk.FileFilter()
+        mp4.set_name('MP4 videos')
+        mp4.add_mime_type('video/mp4')
+        dialog.set_default_filter(mp4)
+        dialog.open(self.window, None, self.chosen)
+
+    def chosen(self, dialog, result):
+        try:
+            path = dialog.open_finish(result).get_path()
+        except GLib.Error as exc:
+            if not exc.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED):
+                self.status.set_text('Could not open video')
+            return
+        if path:
+            self.open_clip(Path(path))
+        else:
+            self.status.set_text('Choose a video stored on this phone')
+
+    def open_clip(self, path):
+        if self.mode == 'idle' and path:
+            self.picker = FramePicker(self.window, path)
+            self.picker.present()
 
     @property
     def lens(self):
@@ -145,6 +183,7 @@ class Video(Gtk.Application):
             self.halt()
 
     def start(self, recording):
+        self.library.set_visible(False)
         self.mode = 'recording' if recording else 'preview'
         self.stop = threading.Event()
         self.first = None
@@ -216,9 +255,12 @@ class Video(Gtk.Application):
         self.button.set_label('Open camera')
         self.button.set_sensitive(True)
         self.choices(True)
+        self.library.set_visible(True)
         if error:
             self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
         elif output:
+            self.last_clip = output
+            self.last.set_visible(True)
             self.status.set_text(f'Saved in {output.parent.name}\n{output.name}')
         else:
             self.status.set_text('Camera off')
