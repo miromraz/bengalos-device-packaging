@@ -2,7 +2,7 @@
 
 **SM-A525F · a52q · 25 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
-The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13. The private ARM64 system `0.26.1225.2` is staged on the A52. Its camera plugins loaded in isolation. **The phone has yet to boot this system.** Both slots are unchanged and review26 remains the kernel fallback.
+The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13. The private ARM64 system `0.26.1225.2` is installed in the spare slot. **The phone has yet to boot this system.** The active slot is unchanged and review26 remains the kernel fallback.
 
 | Component | State on 25 December |
 | --- | --- |
@@ -22,6 +22,7 @@ Use a fresh checkout and an empty output directory on a build host with the Beng
 git clone https://salsa.debian.org/BengalOS-team/bengalos-recipes.git recipes
 git -C recipes checkout --detach eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a
 ./prepare.sh recipes
+bash tests/test-sysupdate.sh recipes/mkosi.conf.d/mkosi.profiles
 bash tests/test-wifi-recover.sh
 python3 -B tests/test_fixgate.py
 mkdir -p packages
@@ -47,11 +48,23 @@ On 25 December the boot image and embedded kernel passed signature verification.
 
 ## Upgrade trial · 25 December
 
-The new system fits the spare slot. The backup of all three 0.26.1210.2 payloads matched the original release hashes. The 216 MiB boot image exceeds the 92 MiB free on the boot partition. A small menu entry can reuse the installed review27 kernel for a one-time trial. In QEMU, the phone’s version of systemd-boot passed the new options to an EFI test app once and restored the default on restart. Cancellation, a missing entry and a missing target also returned to the default. These eight starts tested menu selection only.
+On a disposable disk with the A52’s partition layout, systemd 262.2 installed 0.26.1225.2 and restored 0.26.1210.2. The release files matched after both operations. Negative tests rejected incorrect inputs, partition metadata and update plans.
 
-The image includes PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. With the phone’s two existing extensions, the camera tool and GStreamer used libcamera 0.7 while PipeWire still loaded 0.8. A temporary third extension supplied the local Snapshot 50 build and matching plugins. On the A52, systemd-sysext merged all three extensions against the staged system in an isolated mount namespace. Both plugins loaded, the three camera clients resolved to 0.7 and all eleven required Snapshot settings were present. In separate version checks, only 0.26.1225.2 selected the new extension.
+On the handset, two independently verified backups preserved all three 0.26.1210.2 partitions and the partition tables. The phone’s systemd 261.2 installed 0.26.1225.2 into the spare slot. All three payloads matched their release hashes. The system mounted read-only and reported the correct version. The active partitions and all boot files retained their hashes. The reverse update plan passed on the phone. The physical restore remains untested.
 
-The handset trial still needs to verify startup, the sensor service, Wi-Fi, live capture and automatic return to the installed system. The boot arguments permit an unprotected `/usr`. Offline verification does not establish runtime enforcement.
+### Read-only flags
+
+The updater left GPT bit 60 clear on all three new partitions. The same issue reproduced with synthetic files on the A52 and the build host. Both systemd 261.2 and 262.2 left the flags clear with `ReadOnly=1` when `PartitionFlags` was zero or absent. An explicit `PartitionFlags=0x1000000000000000` set the bit on all three. The A52 profile now overrides those transfers. This change applies to future updates. The current spare still has the original flags.
+
+The [transfer test](tests/test-sysupdate.sh) requires systemd-sysupdate, Python 3 and sfdisk with `--sector-size`. It checks synthetic payloads and both partition tables in a temporary 64 MiB image. Run it in an isolated build container. Keep `device-a52q` after `image-immutable` in the profile list so that its definitions take precedence.
+
+### Boot and camera checks
+
+The 216 MiB boot image exceeds the 92 MiB free on the boot partition. A small menu entry can reuse the installed review27 kernel for a one-time trial. In QEMU, the phone’s version of systemd-boot passed the new options to an EFI test app once and restored the default on restart. Cancellation, a missing entry and a missing target also returned to the default. These eight starts tested menu selection only.
+
+The image includes PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. With the phone’s two existing extensions, the camera tool and GStreamer used libcamera 0.7 while PipeWire still loaded 0.8. A third extension now supplies the local Snapshot 50 build and matching plugins for 0.26.1225.2. In isolated mounts on the A52, systemd-sysext skipped it on the September slot and selected it on the December slot. Both plugins loaded and all three camera clients used 0.7. The earlier image check also found all eleven required Snapshot settings. The running session still uses the September app.
+
+The handset trial still needs to verify startup, the sensor service, Wi-Fi, live capture and automatic return to the September system. The boot arguments permit an unprotected `/usr`. Offline verification does not establish runtime enforcement.
 
 ## Linux patch review
 

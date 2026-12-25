@@ -11,4 +11,16 @@ test ! -e "$profile"
 git apply --check "$here/preserve-links.patch"
 git apply "$here/preserve-links.patch"
 cp -a "$here/device-a52q" "$profile"
+# On this phone ReadOnly=1 alone left GPT bit 60 clear. Override only
+# the A52's three system transfers, preserving the shared image profile.
+base_defs=mkosi.conf.d/mkosi.profiles/image-immutable/mkosi.extra/usr/lib/sysupdate.d
+defs=$profile/mkosi.extra/usr/lib/sysupdate.d
+mkdir -p "$defs"
+for transfer in 10-usr-verity-sig 11-usr-verity 12-usr; do
+    src=$base_defs/$transfer.transfer
+    test "$(grep -c '^PartitionFlags=' "$src")" -eq 1
+    grep -Fxq 'PartitionFlags=0' "$src"
+    grep -Fxq 'ReadOnly=1' "$src"
+    sed 's/^PartitionFlags=0$/PartitionFlags=0x1000000000000000/' "$src" >"$defs/$transfer.transfer"
+done
 echo "Prepared the A52 profile on $base. Private hardware inputs and an exact kernel package are still required."
