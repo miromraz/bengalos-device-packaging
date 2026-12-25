@@ -8,7 +8,34 @@ class Error(c.Structure):
     _fields_ = [('domain', c.c_uint), ('code', c.c_int), ('message', c.c_char_p)]
 
 
-def run(description, seconds=None):
+def viewer(pipe, bind, on_frame):
+    """Pull at most one RGB frame per poll. The dropping appsink bounds latency."""
+    app = c.CDLL("libgstapp-1.0.so.0")
+    ptr, size = c.c_void_p, c.c_size_t
+    pull = app.gst_app_sink_try_pull_sample
+    pull.restype, pull.argtypes = ptr, [ptr, c.c_uint64]
+    buffer = bind('sample_get_buffer', ptr, ptr)
+    extract = bind('buffer_extract', size, ptr, size, ptr, size)
+    unref = bind('sample_unref', None, ptr)
+    target = c.create_string_buffer(288 * 512 * 3)
+    sink = bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'view')
+    if not sink:
+        raise RuntimeError('Preview sink unavailable')
+
+    def refresh():
+        sample = pull(sink, 0)
+        if sample:
+            try:
+                if extract(buffer(sample), 0, target, len(target)) != len(target):
+                    raise RuntimeError('Short preview frame')
+                on_frame(target.raw)
+            finally:
+                unref(sample)
+
+    return sink, refresh
+
+
+def run(description, seconds=None, *, on_frame=None, stop=None):
     """Wait for EOS, optionally requesting it after a bounded live capture."""
     g = c.CDLL("libgstreamer-1.0.so.0")
     ptr, err = c.c_void_p, c.POINTER(Error)()
@@ -23,7 +50,7 @@ def run(description, seconds=None):
     state = bind('element_set_state', c.c_int, ptr, c.c_int)
     poll = bind('bus_timed_pop_filtered', ptr, ptr, c.c_uint64, c.c_uint)
     release = bind('object_unref', None, ptr)
-    bus = msg = None
+    bus = msg = sink = None
     debug = c.c_char_p()
     glib = c.CDLL("libglib-2.0.so.0")
     pipe = parse(description.encode(), c.byref(err))
@@ -32,11 +59,23 @@ def run(description, seconds=None):
         if err or not pipe:
             raise RuntimeError(err.contents.message.decode() if err else 'empty pipeline')
         bus = bind('element_get_bus', ptr, ptr)(pipe)
+        if on_frame:
+            sink, refresh = viewer(pipe, bind, on_frame)
         ready = state(pipe, 4)  # PLAYING
         timeout = seconds if seconds is not None else 180
         start = time.monotonic()
-        msg = poll(bus, int(timeout * 1e9) if ready else 0, 3)  # EOS or ERROR
-        if not msg and ready and seconds is not None:
+        deadline = start + timeout
+        interactive = on_frame or stop
+        while True:
+            left = max(0, deadline - time.monotonic())
+            wait = min(left, 0.045) if interactive else left
+            msg = poll(bus, int(wait * 1e9) if ready else 0, 3)  # EOS or ERROR
+            if msg or not ready or time.monotonic() >= deadline or (stop and stop.is_set()):
+                break
+            if on_frame:
+                refresh()
+        requested = not msg and ready and seconds is not None
+        if requested:
             eos = bind('event_new_eos', ptr)()
             if not bind('element_send_event', c.c_int, ptr, ptr)(pipe, eos):
                 raise RuntimeError('EOS rejected')
@@ -46,7 +85,7 @@ def run(description, seconds=None):
         if not bind('message_has_name', c.c_int, ptr, c.c_char_p)(msg, b'GstMessageError'):
             if bind('message_get_structure', ptr, ptr)(msg):
                 raise RuntimeError('unexpected structured message')
-            if not ready or (seconds is not None and time.monotonic() - start < seconds):
+            if not ready or (seconds is not None and not requested):
                 raise RuntimeError('premature EOS')
             return
 
@@ -61,6 +100,8 @@ def run(description, seconds=None):
         if pipe:
             state(pipe, 1)  # NULL
             release(pipe)
+        if sink:
+            release(sink)
         if bus:
             release(bus)
         if msg:

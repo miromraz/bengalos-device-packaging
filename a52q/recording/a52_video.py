@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Portrait rear-camera recorder for the Galaxy A52 4G."""
+from datetime import datetime
+import os
+from pathlib import Path
+import threading
+import time
+
+import gi
+gi.require_version('Gtk', '4.0')
+gi.require_version('Gdk', '4.0')
+from gi.repository import Gdk, GLib, Gtk
+
+import gst_run
+import recorder
+
+
+class Video(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id='org.a52q.Video')
+        self.window = None
+        self.mode = 'idle'
+        self.stop = None
+        self.frame = None
+        self.closing = False
+        self.inhibitor = 0
+
+    def do_activate(self):
+        if self.window:
+            self.window.present()
+            return
+        self.window = Gtk.ApplicationWindow(application=self, title='A52 Video')
+        self.window.set_default_size(360, 680)
+        self.window.connect('close-request', self.close)
+        self.window.connect('notify::is-active', self.focus)
+        self.window.connect('unmap', self.hidden)
+        self.window.connect('realize', self.watch_surface)
+        bar = Gtk.HeaderBar()
+        self.resolution = Gtk.DropDown.new_from_strings(['1080p', '4K'])
+        self.resolution.set_tooltip_text('Rear camera resolution')
+        bar.set_title_widget(self.resolution)
+        self.window.set_titlebar(bar)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        body.set_margin_bottom(16)
+        body.set_margin_start(12)
+        body.set_margin_end(12)
+        self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
+        self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.status = Gtk.Label(label='Rear camera · Microphone off', wrap=True,
+                                justify=Gtk.Justification.CENTER)
+        self.button = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
+        self.button.set_size_request(180, 56)
+        self.button.add_css_class('pill')
+        self.button.connect('clicked', self.tap)
+        for widget in (self.picture, self.status, self.button):
+            body.append(widget)
+        self.window.set_child(body)
+        self.window.present()
+        GLib.timeout_add(60, self.display)
+
+    def watch_surface(self, window):
+        window.get_surface().connect('notify::state', self.surface_changed)
+
+    def surface_changed(self, surface, _):
+        if surface.get_state() & (Gdk.ToplevelState.SUSPENDED | Gdk.ToplevelState.MINIMIZED):
+            self.hidden()
+
+    def focus(self, window, _):
+        if not window.is_active():
+            self.hidden()
+
+    def hidden(self, *_):
+        if self.mode in ('switching', 'recording', 'preview'):
+            self.halt()
+
+    def close(self, *_):
+        if self.mode == 'idle':
+            return False
+        self.closing = True
+        self.halt()
+        return True
+
+    def halt(self):
+        self.mode = 'stopping'
+        self.stop.set()
+        self.button.set_sensitive(False)
+        self.status.set_text('Finishing…')
+
+    def tap(self, *_):
+        if self.mode == 'idle':
+            self.start(False)
+        elif self.mode == 'preview':
+            self.halt()
+            self.mode = 'switching'
+            self.status.set_text('Starting video with microphone…')
+        elif self.mode == 'recording':
+            self.halt()
+
+    def start(self, recording):
+        self.mode = 'recording' if recording else 'preview'
+        self.stop = threading.Event()
+        self.first = None
+        self.frame = None
+        self.button.set_sensitive(False)
+        self.resolution.set_sensitive(not recording)
+        self.button.set_label('Stop and save' if recording else 'Record')
+        self.button.add_css_class('destructive-action')
+        self.status.set_text('Starting camera and microphone…' if recording else 'Opening rear camera…')
+        if recording:
+            self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
+                                          'Recording video')
+        height = (1080, 2160)[self.resolution.get_selected()]
+        threading.Thread(target=self.worker, args=(recording, height)).start()
+
+    def display(self):
+        if self.frame and self.mode in ('preview', 'recording'):
+            frame, self.frame = self.frame, None
+            self.picture.set_paintable(Gdk.MemoryTexture.new(
+                288, 512, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(frame), 288 * 3))
+            if self.first is None:
+                self.first = time.monotonic()
+                self.button.set_sensitive(True)
+                self.status.set_text('Microphone off · Up to 60 seconds')
+        if self.mode == 'recording' and self.first is not None:
+            elapsed = time.monotonic() - self.first
+            self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  Microphone on')
+            if elapsed >= 60:
+                self.halt()
+        return True
+
+    def destination(self):
+        folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
+        videos = Path(folder or Path.home() / 'Videos')
+        videos.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
+
+    def worker(self, recording, height):
+        output = error = None
+        try:
+            def frame(data):
+                self.frame = data
+
+            if recording:
+                output = self.destination()
+                recorder.record(output, height, 60, on_frame=frame, stop=self.stop)
+            else:
+                os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
+                gst_run.run(recorder.source(1080) + recorder.PREVIEW, 120,
+                            on_frame=frame, stop=self.stop)
+        except Exception as exc:
+            error = str(exc).partition("\n")[0] or 'Camera unavailable'
+        finally:
+            GLib.idle_add(self.finished, output, error)
+
+    def finished(self, output, error):
+        if self.inhibitor:
+            self.uninhibit(self.inhibitor)
+            self.inhibitor = 0
+        self.picture.set_paintable(None)
+        self.frame = None
+        if self.mode == 'switching' and not error and not self.closing:
+            self.start(True)
+            return
+        self.mode = 'idle'
+        self.button.remove_css_class('destructive-action')
+        self.button.set_label('Open camera')
+        self.button.set_sensitive(True)
+        self.resolution.set_sensitive(True)
+        if error:
+            self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
+        elif output:
+            self.status.set_text(f'Saved in {output.parent.name}\n{output.name}')
+        else:
+            self.status.set_text('Camera off')
+        if self.closing:
+            self.window.destroy()
+
+
+if __name__ == '__main__':
+    raise SystemExit(Video().run())

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Install only the desktop app in the logged-in user's home. No root required.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+[[ $(id -u) != 0 && $HOME =~ ^/[a-zA-Z0-9._/-]+$ ]] || {
+    echo 'Use a regular account with a simple absolute home path.' >&2
+    exit 1
+}
+dest=$HOME/.local/lib/a52-video
+apps=$HOME/.local/share/applications
+desktop=$apps/org.a52q.Video.desktop
+mkdir -p "$HOME/.local/lib" "$apps"
+if [[ -e $desktop || -L $desktop ]]; then
+    echo "$desktop already exists" >&2
+    exit 1
+fi
+mkdir "$dest"
+trap 'rm -f "$dest"/{a52_video.py,recorder.py,gst_run.py,entry}; rmdir "$dest"' ERR
+install -m 700 a52_video.py "$dest"
+install -m 600 recorder.py gst_run.py "$dest"
+sed "s|^Exec=.*|Exec=$dest/a52_video.py|" org.a52q.Video.desktop >"$dest/entry"
+ln "$dest/entry" "$desktop"
+trap - ERR
+rm "$dest/entry"
+printf 'Installed A52 Video in %s\n' "$dest"

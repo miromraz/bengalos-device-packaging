@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=A52 Video
+Comment=Record rear-camera video with microphone audio
+Exec=a52-video
+Icon=camera-video
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+StartupNotify=true

@@ -14,9 +14,23 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | Location | The September recipe lacked the installed filter for false fixes. The new profile carries the filter and limits the raw GPS socket to GeoClue and root. The access change is live on review27. An outdoor fix still needs verification. |
 
+## A52 Video
+
+Open **A52 Video** from the app grid, choose **1080p** or **4K** and tap **Open camera**. Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera with the microphone, which takes a few seconds. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app.
+
+On 25 December, review27 launched the desktop entry in a headless Phoc session. GTK controls displayed preview frames and saved short H.264 and AAC clips on the handset. Closing the window saved 1080p. Hiding the updated window saved 4K. The tests used an isolated display and temporary storage. Touch, physical orientation, the normal Videos folder, screen locking and app switching still need checks. A second headless window never gained focus. Use **Stop and save** before switching apps.
+
+The [desktop installer](recording/install-video.sh) runs as the logged-in user. It adds a separate GTK 4 app. It leaves Snapshot and the command-line installation alone. It refuses to overwrite a previous installation. The app needs Python GObject bindings for GTK 4 and the media stack below.
+
+```sh
+./recording/install-video.sh
+```
+
+[GTK checks](tests/test-video.py) use a synthetic preview and simulated save by default. The explicit device options start the real camera and microphone and remove the temporary recording after checking it. Run them only in a private test session.
+
 ## Record a short rear-camera clip
 
-On the installed September system with libcamera a52q13, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gst_run.py](recording/gst_run.py) beside the command.
+On the installed September system with libcamera a52q13, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gst_run.py](recording/gst_run.py) and [recorder.py](recording/recorder.py) beside the command.
 
 ```sh
 ./recording/a52-record --seconds 5 rear.mp4
