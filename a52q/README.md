@@ -14,6 +14,19 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | Location | The September recipe lacked the installed filter for false fixes. The new profile carries the filter and limits the raw GPS socket to GeoClue and root. The access change is live on review27. An outdoor fix still needs verification. |
 
+## Record a short rear-camera clip
+
+On the installed September system with libcamera a52q13, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gst_run.py](recording/gst_run.py) beside the command.
+
+```sh
+./recording/a52-record --seconds 5 rear.mp4
+./recording/a52-record --height 2160 --seconds 5 rear-4k.mp4
+```
+
+The command uses the default microphone and keeps 1–60 seconds. It captures five extra seconds for startup, discards audio before the first picture and trims both tracks to the requested length. Use a private directory on a filesystem that supports hard links. Existing files are left untouched. The command reports frame rate and track times. It enables the fixed frame duration only for its own process.
+
+On 25 December, review27 recorded and decoded both five-second MP4s at about 30 fps. The track endpoints differed by 1 ms at 1080p and 3 ms at 4K. Physical lip sync, image quality, longer recordings and Snapshot integration remain unverified. The command is a separate user install. The December system image predates it.
+
 ## Prepare a configuration
 
 Use a fresh checkout and an empty output directory on a build host with the BengalOS build dependencies and [mkosi v27.1](https://github.com/systemd/mkosi/tree/v27.1). Run these commands from this directory. The scripts do not install anything on a phone.

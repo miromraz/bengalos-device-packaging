@@ -1,0 +1,71 @@
+"""Small single-pipeline runner for BengalOS images without gst-launch or GI."""
+import ctypes as c
+import sys
+import time
+
+
+class Error(c.Structure):
+    _fields_ = [('domain', c.c_uint), ('code', c.c_int), ('message', c.c_char_p)]
+
+
+def run(description, seconds=None):
+    """Wait for EOS, optionally requesting it after a bounded live capture."""
+    g = c.CDLL("libgstreamer-1.0.so.0")
+    ptr, err = c.c_void_p, c.POINTER(Error)()
+
+    def bind(name, result, *args):
+        f = getattr(g, 'gst_' + name)
+        f.restype, f.argtypes = result, args
+        return f
+
+    bind('init', None, ptr, ptr)(None, None)
+    parse = bind('parse_launch', ptr, c.c_char_p, c.POINTER(type(err)))
+    state = bind('element_set_state', c.c_int, ptr, c.c_int)
+    poll = bind('bus_timed_pop_filtered', ptr, ptr, c.c_uint64, c.c_uint)
+    release = bind('object_unref', None, ptr)
+    bus = msg = None
+    debug = c.c_char_p()
+    glib = c.CDLL("libglib-2.0.so.0")
+    pipe = parse(description.encode(), c.byref(err))
+    try:
+        # A missing element can leave a non-null partial pipeline.
+        if err or not pipe:
+            raise RuntimeError(err.contents.message.decode() if err else 'empty pipeline')
+        bus = bind('element_get_bus', ptr, ptr)(pipe)
+        ready = state(pipe, 4)  # PLAYING
+        timeout = seconds if seconds is not None else 180
+        start = time.monotonic()
+        msg = poll(bus, int(timeout * 1e9) if ready else 0, 3)  # EOS or ERROR
+        if not msg and ready and seconds is not None:
+            eos = bind('event_new_eos', ptr)()
+            if not bind('element_send_event', c.c_int, ptr, ptr)(pipe, eos):
+                raise RuntimeError('EOS rejected')
+            msg = poll(bus, 10_000_000_000, 3)
+        if not msg:
+            raise RuntimeError('startup failed' if not ready else 'EOS timeout')
+        if not bind('message_has_name', c.c_int, ptr, c.c_char_p)(msg, b'GstMessageError'):
+            if bind('message_get_structure', ptr, ptr)(msg):
+                raise RuntimeError('unexpected structured message')
+            if not ready or (seconds is not None and time.monotonic() - start < seconds):
+                raise RuntimeError('premature EOS')
+            return
+
+        bind('message_parse_error', None, ptr, c.POINTER(type(err)), c.POINTER(c.c_char_p))(
+            msg, c.byref(err), c.byref(debug))
+        raise RuntimeError(err.contents.message.decode() + ' ' + (debug.value or b'').decode(errors='replace'))
+    finally:
+        if debug:
+            glib.g_free(debug)
+        if err:
+            glib.g_error_free(err)
+        if pipe:
+            state(pipe, 1)  # NULL
+            release(pipe)
+        if bus:
+            release(bus)
+        if msg:
+            bind('message_unref', None, ptr)(msg)
+
+
+if __name__ == '__main__':
+    run(sys.argv[1], float(sys.argv[2]) if len(sys.argv) > 2 else None)
