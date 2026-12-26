@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh gpsOneXTRA orbits for the modem GNSS engine (valid 168 h)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=12h
+
+[Install]
+WantedBy=timers.target

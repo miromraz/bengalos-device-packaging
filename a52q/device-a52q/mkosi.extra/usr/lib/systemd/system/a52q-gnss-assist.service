@@ -1,0 +1,9 @@
+[Unit]
+Description=Download gpsOneXTRA orbits and inject them and the time into the modem GNSS engine
+# LOC rides QRTR on the modem; the download needs the network.
+After=network-online.target qrtr-ns.service rmtfs.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/bengalos-a52q/gnss-assist.py fetch

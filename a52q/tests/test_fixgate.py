@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Self-check for loc-follow.py's FixGate. Runs anywhere (gi is stubbed):
-python3 tests/test_fixgate.py"""
+"""Self-check for loc-follow.py's FixGate (gi is stubbed).
+python3 tests/test_fixgate.py [PATH_TO_LOC_FOLLOW]"""
 import importlib.util
-import os
+from pathlib import Path
 import sys
 import types
 
@@ -12,8 +12,11 @@ gi.repository = types.ModuleType("gi.repository")
 for n in ("Qmi", "Qrtr", "GLib", "Gio"):
     setattr(gi.repository, n, None)
 sys.modules.update({"gi": gi, "gi.repository": gi.repository})
-spec = importlib.util.spec_from_file_location(
-    "loc_follow", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "device-a52q", "mkosi.extra", "usr", "lib", "bengalos-a52q", "loc-follow.py"))
+profile = Path(__file__).resolve().parents[1] / "device-a52q"
+source = profile / "mkosi.extra/usr/lib/bengalos-a52q/loc-follow.py"
+if __name__ == "__main__" and len(sys.argv) > 1:
+    source = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("loc_follow", source)
 lf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lf)
 

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Modem GNSS (QMI LOC) -> NMEA for geoclue.
 
 Socket-activated by a52q-gnss.socket: owns one QMI LOC client for the whole
 start -> register -> listen lifecycle (a LOC session dies with the client that
-started it, which is why qmicli cannot do this), writes every NMEA sentence to
+started it, which is why qmicli cannot do this), writes filtered NMEA to
 the connected clients, and stops the engine IDLE_EXIT seconds after the last
-client leaves. Trimmed from the sunfish loc-follow tool (diagnostic and
-synthetic-fix modes removed).
+client leaves. Shared with the Pixel 4a port. On modem silence it stops the
+session so the next socket connection starts a fresh one.
 
-Order follows ModemManager's mm-shared-qmi.c: SET_ENGINE_LOCK=none ->
-SET_NMEA_TYPES -> START(session 0x10) -> REGISTER_EVENTS(NMEA).
+SET_NMEA_TYPES -> START(session 0x10) -> REGISTER_EVENTS(NMEA) as in
+ModemManager's mm-shared-qmi.c, after SET_ENGINE_LOCK=none as on the previous
+A52 bridge. "none" also allows positioning requests from the network.
 """
 import os
 import signal
@@ -22,6 +24,7 @@ from gi.repository import Qmi, Qrtr, GLib, Gio  # noqa: E402
 
 SESSION_ID = 0x10   # ModemManager's DEFAULT_LOC_SESSION_ID
 IDLE_EXIT = 120     # seconds without clients before the engine is stopped
+SILENT_EXIT = 30    # seconds without NMEA (one batch a second) before giving up
 # GGA fix quality that is a real position: GPS, DGPS, RTK fixed, RTK float.
 # Not 0 (none), 6 (estimated/dead reckoning), 7 (manual), 8 (simulation).
 VALID_GGA = {"1", "2", "4", "5"}
@@ -51,6 +54,8 @@ class FixGate:
         if kind not in ("GGA", "RMC"):
             return s
         f = s.split("*")[0].split(",")
+        if len(f) < 2:
+            return None
         if kind == "GGA":
             self.gga = (f[1], s, len(f) > 6 and f[6] in VALID_GGA)
         else:
@@ -71,6 +76,8 @@ class LocServer:
         self.idle_for = 0
         self.gate = FixGate()
         self.fixed = False
+        self.rc = 0
+        self.last_nmea = None
         self.started = GLib.get_monotonic_time() / 1e6
 
     def run(self):
@@ -88,10 +95,11 @@ class LocServer:
         _, node_id = Qrtr.get_node_for_uri("qrtr://0")
         Qrtr.Bus.new(5000, None, lambda _s, res: self.on_bus(res, node_id))
         self.loop.run()
-        return 0
+        return self.rc
 
     # ---- clients ----
     def on_incoming(self, _service, conn, _src):
+        conn.get_socket().set_timeout(5)  # drop a client that never reads
         self.conns.add(conn)
         return True  # keep the connection; we own its lifetime
 
@@ -107,6 +115,10 @@ class LocServer:
 
     def on_idle_check(self):
         # a departed client is only noticed on the next write (every second)
+        if self.last_nmea is not None and GLib.get_monotonic_time() / 1e6 - self.last_nmea >= SILENT_EXIT:
+            log(f"modem: no NMEA for {SILENT_EXIT} s, stopping the engine")
+            self.shutdown()
+            return GLib.SOURCE_REMOVE
         self.idle_for = 0 if self.conns else self.idle_for + 10
         if self.idle_for >= IDLE_EXIT:
             log("no clients, stopping the engine")
@@ -117,6 +129,7 @@ class LocServer:
     # ---- QMI setup chain ----
     def fail(self, what, err):
         log(f"{what}: {err}")
+        self.rc = 1
         self.quit()
 
     def on_bus(self, res, node_id):
@@ -133,6 +146,7 @@ class LocServer:
             self.device = Qmi.Device.new_from_node_finish(res)
         except GLib.Error as e:
             return self.fail("QMI device", e.message)
+        self.device.connect("device-removed", lambda _d: self.fail("modem", "went away"))
         self.device.open(Qmi.DeviceOpenFlags.EXPECT_INDICATIONS, 15, None, self.on_open)
 
     def on_open(self, _src, res):
@@ -188,6 +202,7 @@ class LocServer:
         except GLib.Error as e:
             return self.fail("LOC register", e.message)
         self.client.connect("nmea", self.on_nmea)
+        self.last_nmea = GLib.get_monotonic_time() / 1e6
         log("GNSS engine running")
 
     def on_nmea(self, _client, out):
@@ -197,7 +212,10 @@ class LocServer:
         except GLib.Error:
             return
         s = r[1] if isinstance(r, tuple) else r
-        s = s and self.gate.feed(s.strip())
+        if not s or not s.strip():
+            return
+        self.last_nmea = GLib.get_monotonic_time() / 1e6
+        s = self.gate.feed(s.strip())
         if s:
             if not self.fixed and s[3:6] == "GGA":
                 self.fixed = True

@@ -22,6 +22,7 @@ enable a52q-efs-addr.service
 enable a52q-efs-wifi-mac.service
 enable a52q-rtc-offset.service
 enable a52q-gnss.socket
+enable a52q-gnss-assist.timer
 enable a52q-sensors-sleep.service
 enable a52q-usbnet-inhibit.service
 
