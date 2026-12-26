@@ -53,6 +53,8 @@ Until recovery or deletion, a hidden `.a52-*.mkv` file in the recording folder c
 
 On 25 December UTC the [installed app](https://github.com/miromraz/bengalos-device-packaging/commit/3eee9815cb03814a2b1cddfdfcdfd375d5629515) encountered an occupied filename after starting a 1080p recording on review27. In a new process it recovered all 65 frames and 100 AAC packets without overwriting the occupied file. The test used headless Phoc and temporary storage. Power loss and physical storage failures remain untested.
 
+On 26 December UTC a short recording on review27 lost the first 30 frames during MP4 conversion. The microphone started 140 ms after the recording clock began in the successful follow-up. The [recorder fix](https://github.com/miromraz/bengalos-device-packaging/commit/c9d56ecfc96db82af77ae4d66a5c59172926ce0c) preserves the input timestamps while trimming. The installed recorder saved all 72 video frames and 113 AAC packets. The [regression test](tests/test-recording.sh) covers automatic and timed clips with a delayed microphone start.
+
 The [host checks](tests/test-recovery.py) cover failed conversion, an occupied filename, capture errors, process exit and a failed retry. The [GTK test](tests/test-recovery-ui.py) simulates recording by default. Its explicit `--installed` mode uses the real camera and microphone in a private A52 test session with at least 360 MB free in a private RAM directory under the user runtime directory. It deletes the test recording.
 
 ### Save a photo from a video
