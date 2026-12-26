@@ -1,4 +1,4 @@
-"""Measure the first sensor reply and later announcements across an A52 daemon restart."""
+"""Measure the first sensor reply and later announcements on A52 startup or daemon restart."""
 from pathlib import Path
 import subprocess
 import sys
@@ -6,9 +6,10 @@ import time
 
 from gi.repository import Gio, GLib
 
-if (not __debug__ or sys.argv[1:] != ['--restart-proxy']
+observe = sys.argv[1:] == ['--observe-boot']
+if (not __debug__ or (not observe and sys.argv[1:] != ['--restart-proxy'])
         or Path('/proc/device-tree/model').read_bytes() != b'Samsung Galaxy A52\0'):
-    raise SystemExit('Run only on the A52 with --restart-proxy under the phone lock')
+    raise SystemExit('Run only on the A52 with --observe-boot or --restart-proxy under the phone lock')
 
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
 iface = 'net.hadess.SensorProxy'
@@ -66,7 +67,16 @@ bus.signal_subscribe(dbus, dbus, 'NameOwnerChanged', '/org/freedesktop/DBus', if
 # Flush AddMatch calls before starting the service job.
 bus.call_sync(dbus, '/org/freedesktop/DBus', dbus, 'GetId', None, None,
               Gio.DBusCallFlags.NONE, 3000, None)
-job = subprocess.Popen(['systemctl', 'restart', 'iio-sensor-proxy.service'])
+if observe:
+    # Wait for the desktop to request the service. No activation or restart.
+    if bus.call_sync(dbus, '/org/freedesktop/DBus', dbus, 'NameHasOwner',
+                     GLib.Variant('(s)', (iface,)), GLib.VariantType.new('(b)'),
+                     Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]:
+        raise SystemExit('Sensor service already running')
+    job = None
+    print('Waiting for first sensor owner', flush=True)
+else:
+    job = subprocess.Popen(['systemctl', 'restart', 'iio-sensor-proxy.service'])
 context = GLib.MainContext.default()
 
 
@@ -76,14 +86,19 @@ def pump():
     time.sleep(0.01)
 
 
-while (job.poll() is None or not owner) and elapsed() < 35:
+while ((job and job.poll() is None) or not owner) and elapsed() < 35:
     pump()
-assert job.poll() == 0 and owner and not failures, failures
+assert (not job or job.poll() == 0) and owner and not failures, failures
 end = elapsed() + 0.6
 while elapsed() < end:
     pump()
 final = properties() | properties('/Compass')
 print('Settled', elapsed(), sorted(k for k in expected if final[k]))
+if observe:
+    # Phosh may already have claimed a sensor. Do not log readings.
+    assert not failures and initial == expected and all(final[k] for k in expected), failures
+    print('PASS first query and settled capabilities at boot')
+    raise SystemExit(0)
 print('Unclaimed announcements', sorted(announced), 'unexpected properties', sorted(unexpected))
 assert initial == expected and announced == expected and not unexpected
 assert all(final[k] for k in expected)
