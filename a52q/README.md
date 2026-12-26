@@ -1,10 +1,10 @@
 # BengalOS for Samsung Galaxy A52 4G
 
-**SM-A525F · a52q · 25 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
+**SM-A525F · a52q · 26 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
 The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. The private ARM64 system `0.26.1225.2` is installed in the spare slot. **The phone has yet to boot this system.** The active slot is unchanged and review26 remains the kernel fallback.
 
-| Component | State on 25 December |
+| Component | State on 26 December |
 | --- | --- |
 | [BengalOS recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/tree/eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) | The profile applied to the 24 December revision. mkosi v27.1 selected ARM64, Phosh, the A52 device tree, review27 and an ARM64 boot filename. |
 | [BengalOS packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/tree/dbbf25bc606eb3cebbedaa08926968d900d82a40) | Built twelve architecture-independent packages at version 0.0.7 on Debian forky. The image includes the base, Phosh and Qualcomm support packages at 0.0.7. |
@@ -13,7 +13,17 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. A restart on the running September phone passed. Boot and wake checks remain open. |
 | Call audio | Installed the ALSA profiles and voice helper as a system extension. One silent call-mode session selected the earpiece and closed cleanly. The modem reported no SIM. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
-| Location | The September recipe lacked the installed filter for false fixes. The new profile carries the filter and limits the raw GPS socket to GeoClue and root. The access change is live on review27. An outdoor fix still needs verification. |
+| [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. App delivery with this update and outdoor accuracy remain unverified. |
+
+## Satellite positioning
+
+The [bridge](device-a52q/mkosi.extra/usr/lib/bengalos-a52q/loc-follow.py) sends positions to GeoClue only when the modem reports a valid fix. After 30 seconds without NMEA it stops the session at the next 10-second check. The next connection starts a fresh session. Applications need Location enabled in Settings.
+
+The [assistance timer](device-a52q/mkosi.extra/usr/lib/systemd/system/a52q-gnss-assist.timer) runs two minutes after boot and then every 12 hours, independently of app requests. The [helper](device-a52q/mkosi.extra/usr/lib/bengalos-a52q/gnss-assist.py) downloads satellite orbits when the cache needs a refresh. It uses synchronized system time or checks for agreement between two network time servers. At a positioning request it also gives the modem a coarse starting point from the configured time zone. That hint stays on the phone.
+
+The 26 December recipe includes both helpers and the timer for future builds. The spare-slot image `0.26.1225.2` predates this change. The 48.8 s measurement came from the running September system with its updated extension.
+
+Run `bash tests/test-gnss.sh` from this directory on a Linux build host with Python 3 and systemd. The [test](tests/test-gnss.sh) checks the declared packages, synthetic fixes, assistance messages and systemd configuration. It applies the socket and timer presets under a temporary root. The source profile and the profile prepared against the pinned BengalOS revision both passed offline.
 
 ## A52 Video
 
@@ -180,4 +190,4 @@ A second rehearsal used U-Boot, systemd-boot and an EFI test app. The trial imag
 - The [thermistor change](https://github.com/torvalds/linux/commit/286c11fc35dcd121fed499cbab4ca5f0dbc9f35d) assigns THM3 to the connector. The [Samsung A52 battery description](https://github.com/LineageOS/android_kernel_samsung_sm7125/blob/927608463640a9867c95bc05d44cfab3f24e4fe1/arch/arm64/boot/dts/samsung/drivers/atoll-sec-a52q-battery-common.dtsi#L244) and local measurements support the battery assignment. Kept the local mapping pending a controlled comparison.
 - The [remote processor v4 series](https://kernelthread.org/t/20261211-sm7125-samsung-remoteprocs-v4-0-6373edc3cf60%40gmail.com) overlaps local protection-domain mapping. Vitalii Skorkin’s domain mapping patch applied to both sensor-fix revisions. The ARM64 driver compiled with the review27 configuration. The patch is outside the December image. Firmware names and masks also differ. Recovery after a DSP stall still needs a separate hardware trial.
 
-The recipe overlay derives from the BengalOS contributors' [GPLv3 recipes](COPYING) and the A52 integration in the local recipes revision `f7b92c492923cd869a30c80d34e70f093e6d2ed5`. The kernel changes retain the licensing of the affected drivers. Integration, tests and documentation used AI assistance.
+The recipe overlay derives from the BengalOS contributors' [GPLv3 recipes](COPYING) and the A52 integration in the local recipes revision `f7b92c492923cd869a30c80d34e70f093e6d2ed5`. The kernel changes retain the licensing of the affected drivers. The GNSS helpers retain GPL-3.0-or-later and incorporate Miroslav Mráz’s Pixel 4a changes to the earlier A52 implementation. Integration, tests and documentation used AI assistance.
