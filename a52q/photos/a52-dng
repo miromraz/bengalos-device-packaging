@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Save one native, full-width A52 raw still with the installed libcamera cam."""
+import argparse
+import mmap
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+
+# Match by device tree path. Probe order can change between boots.
+MODES = {
+    'main': ('s5kgw1p', 'ac4a000', '2d', 9248, 6936, 'GRBG'),
+    'front': ('imx616', 'ac4b000', '1a', 6528, 4896, 'RGGB'),
+}
+
+
+def profile_black(path):
+    # Only accept a single integer in the installed simple IPA profile.
+    matches = re.findall(r'^[ \t]*blackLevel:[ \t]*(\d+)[ \t]*(?:#.*)?$',
+                         path.read_text(), re.MULTILINE)
+    if len(matches) != 1 or not 64 <= int(matches[0]) < 65472:
+        raise ValueError('missing or ambiguous sensor black level')
+    return int(matches[0]) >> 6  # IPA uses 16-bit units, the DNG uses 10.
+
+
+def field(data, offset, tag, types, count=1):
+    """Read a fixed-size field of the little-endian classic TIFF written by cam."""
+    entries, = struct.unpack_from('<H', data, offset)
+    for i in range(entries):
+        pos = offset + 2 + i * 12
+        key, kind, n, pointer = struct.unpack_from('<HHII', data, pos)
+        if key != tag:
+            continue
+        if kind not in types or n != count:
+            raise ValueError(f'unexpected layout of tag {tag}')
+        fmt = '<' + {1: 'B', 3: 'H', 4: 'I', 5: 'II', 13: 'I'}[kind] * n
+        start = pos + 8 if struct.calcsize(fmt) <= 4 else pointer
+        return struct.unpack_from(fmt, data, start), start
+    raise ValueError(f'missing DNG tag {tag}')
+
+
+def check_frame(data, width, height, order, black):
+    """Check cam's one-strip raw SubIFD, ignoring the reduced RGB thumbnail."""
+    if data[:4] != b'II*\0':
+        raise ValueError('unexpected TIFF header')
+    root, = struct.unpack_from('<I', data, 4)
+    if field(data, root, 50706, (1,), 4)[0][0] != 1:
+        raise ValueError('unsupported DNG version')
+    (raw,), _ = field(data, root, 330, (4, 13))
+    pattern = tuple('RGB'.index(c) for c in order)
+    for tag, expected in ((256, width), (257, height), (258, 10), (259, 1),
+                          (262, 32803), (277, 1), (50717, 1023)):
+        if field(data, raw, tag, (3, 4))[0] != (expected,):
+            raise ValueError(f'unexpected raw field {tag}')
+    if (field(data, raw, 33421, (3,), 2)[0] != (2, 2) or
+            field(data, raw, 33422, (1,), 4)[0] != pattern):
+        raise ValueError('unexpected sensor mosaic')
+    (start,), _ = field(data, raw, 273, (4,))
+    (size,), _ = field(data, raw, 279, (4,))
+    stride = width * 10 // 8
+    if size != stride * height or start <= raw or start + size > len(data):
+        raise ValueError('incomplete raw strip')
+    for pos in range(start, start + size, stride):
+        row = data[pos:pos + stride]
+        if row.count(row[0]) == stride:
+            raise ValueError('empty or constant raw scanline')
+
+    # Raw-only capture can omit SensorBlackLevels. cam then writes 0/1
+    # for all four channels. Preserve actual nonzero camera metadata.
+    levels, pos = field(data, raw, 50714, (5,), 4)
+    if not raw < pos <= start - 32 or not all(levels[1::2]):
+        raise ValueError('invalid black level metadata')
+    if not any(levels[::2]):
+        struct.pack_into('<8I', data, pos, *((black, 1) * 4))
+
+
+def capture(camera, output):
+    sensor, bus, addr, width, height, order = MODES[camera]
+    if output.suffix.lower() != '.dng':
+        raise ValueError('choose a .dng filename')
+    if os.path.lexists(output):
+        raise FileExistsError('destination already exists')
+    if shutil.disk_usage(output.parent).free < width * height * 10 // 8 + 4 * 1024**2:
+        raise OSError('insufficient space for full resolution')
+    black = profile_black(Path('/usr/share/libcamera/ipa/simple') / (sensor + '.yaml'))
+    camera_id = f'/base/soc@0/cci@{bus}/i2c-bus@0/camera@{addr}'
+    stream = f'role=raw,width={width},height={height},pixelformat=S{order}10_CSI2P'
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as tmp:
+        # Keep the user's path out of cam's filename pattern syntax.
+        subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream', stream,
+                        '--strict-formats', '--capture=1', '--file=frame.dng'],
+                       cwd=tmp, check=True, timeout=30, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, LIBCAMERA_PIPELINES_MATCH_LIST='simple',
+                                LIBCAMERA_A52Q_HW='0', LIBCAMERA_LOG_LEVELS='*:ERROR'))
+        frame = Path(tmp) / 'frame.dng'
+        frame.chmod(0o600)
+        with frame.open('r+b') as f, mmap.mmap(f.fileno(), 0) as data:
+            check_frame(data, width, height, order, black)
+            data.flush()
+            os.fsync(f.fileno())
+        os.link(frame, output)  # Atomic, fails if another writer won the name.
+    print(f'Saved {camera} {width} × {height} raw DNG to {output}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--camera', choices=MODES, default='main')
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    try:
+        capture(args.camera, args.output)
+    except (OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
+        parser.exit(1, f'Capture failed: {error}\n')

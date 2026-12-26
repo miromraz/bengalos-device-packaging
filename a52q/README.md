@@ -25,6 +25,19 @@ The 26 December recipe includes both helpers and the timer for future builds. Th
 
 Run `bash tests/test-gnss.sh` from this directory on a Linux build host with Python 3 and systemd. The [test](tests/test-gnss.sh) checks the declared packages, synthetic fixes, assistance messages and systemd configuration. It applies the socket and timer presets under a temporary root. The source profile and the profile prepared against the pinned BengalOS revision both passed offline.
 
+## Full-resolution raw photos
+
+On the tested September system, close other camera apps and run one of these commands in a terminal. Choose a new filename each time.
+
+```sh
+~/.local/bin/a52-dng main.dng
+~/.local/bin/a52-dng --camera front front.dng
+```
+
+On 26 December, review27 with a52q13wb3 saved a 9248 × 6936 main DNG and a 6528 × 4896 front DNG. Allow about 81 MB and 41 MB respectively. The [command](photos/a52-dng) is installed separately for the phone user. It needs Python 3, the A52 sensor profiles, a filesystem with hard links and a DNG-enabled libcamera `cam`.
+
+The command selects the simple pipeline for one capture. It checks every raw row and fills in the black level from the local sensor profile if the writer supplied only zeros. [Synthetic tests](tests/test-dng.py) cover incomplete frames and filename collisions. The raw files still need development in a photo editor. Exposure, focus and color remain unverified. The normal camera app has no full-resolution processed mode yet.
+
 ## A52 Video
 
 Open **A52 Video** from the app grid, choose **Main**, **Front**, **Ultra-wide** or **Macro** and tap **Open camera**. Switch cameras before recording. Switching away from Main selects 1080p and hides the main camera’s white balance controls. Main also offers 4K. The front preview is mirrored and the saved video is unmirrored.
