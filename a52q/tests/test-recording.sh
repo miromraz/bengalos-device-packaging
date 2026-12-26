@@ -73,3 +73,20 @@ with patch.object(recorder, 'probe', return_value=media), \
         raise AssertionError('Remux was skipped')
 PY
 ffmpeg -v error -xerror -threads 2 -i clip.mp4 -fps_mode passthrough -enc_time_base:v demux -f null -
+
+# A nonzero Matroska start used to lose the first 30 frames on the A52.
+ffmpeg -nostdin -v error -f lavfi -i color=size=1920x1088:rate=30:duration=2.4 \
+    -f lavfi -i anullsrc=r=48000:cl=stereo:d=4 -vf setpts=PTS+1.5/TB \
+    -c:v libx264 -preset ultrafast -threads 2 -g 30 -output_ts_offset 0.15 -c:a aac delayed.mkv
+PYTHONPATH="$src" python3 - <<'PY'
+from pathlib import Path
+import recorder
+
+_, before, audio = recorder.probe('delayed.mkv')
+assert audio[0] > 0.1 and before[2] == 72
+for seconds, count in [(None, 72), (1, 30)]:
+    Path('clip.mp4').unlink()
+    recorder.finish(1080, seconds, capture='delayed.mkv')
+    _, video, audio = recorder.probe('clip.mp4')
+    assert video[0] == 0 and video[2] == count, video
+PY

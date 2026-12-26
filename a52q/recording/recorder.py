@@ -117,7 +117,10 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
         rotation = ['-display_rotation:v:0', '90' if camera == 'front' else '-90']
     elif overlap + 0.000001 < seconds:
         raise ValueError('Insufficient overlapping camera and microphone data')
-    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', *rotation, *input_options(src), '-i', src,
+    # probe() reports absolute packet PTS. Keep that time base through the
+    # output seek, even if the microphone's first packet arrived after zero.
+    # Rebasing the input first would seek past the initial video keyframe.
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', *rotation, *input_options(src), '-i', src,
                     '-ss', str(v[0]), '-t', str(seconds), '-c', 'copy',
                     '-bsf:v', f'h264_metadata=crop_bottom={(-height) % 32}',
                     '-movflags', '+faststart', dest], check=True)
