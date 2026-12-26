@@ -1,0 +1,24 @@
+Source: iio-sensor-proxy-a52q
+Section: utils
+Priority: optional
+Maintainer: @CONTACT@
+Build-Depends: debhelper-compat (= 13),
+               libglib2.0-dev (>= 2.76),
+               libglib2.0-dev-bin,
+               libgudev-1.0-dev (>= 237),
+               libpolkit-gobject-1-dev (>= 0.91),
+               libssc-dev (>= 0.4.4),
+               meson (>= 0.54),
+               ninja-build,
+               pkgconf
+Rules-Requires-Root: no
+Homepage: https://gitlab.freedesktop.org/hadess/iio-sensor-proxy
+
+Package: iio-sensor-proxy-a52q
+Architecture: arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, iio-sensor-proxy (>= 3.9), hexagonrpcd
+Description: alternative SSC sensor proxy executable for the Galaxy A52 4G
+ Completes discovery before claiming the bus name and announces sensor
+ availability to waiting clients. Uses Debian's service and access policy.
+ The A52 image profile must separately select the executable and supply
+ the matching board rules. Installing this package leaves the service alone.

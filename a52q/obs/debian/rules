@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: GPL-3.0-only
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export LC_ALL = C.UTF-8
+
+%:
+	dh $@ --buildsystem=meson --builddirectory=build
+
+override_dh_auto_configure:
+	sha256sum --strict -c debian/patched.sha256
+	dh_auto_configure -- -Dssc-support=enabled -Db_pie=true \
+		-Dudevrulesdir=/usr/lib/udev/rules.d \
+		-Dsystemdsystemunitdir=/usr/lib/systemd/system
+
+# The default Meson build includes the two native unit tests.
+# Leave the daemon, policy and udev files owned by Debian intact.
+override_dh_auto_install:
+	readelf -h build/src/iio-sensor-proxy | grep -E 'Machine: +AArch64'
+	readelf -d build/src/iio-sensor-proxy | grep -F 'Shared library: [libssc.so.2]'
+	install -Dm755 build/src/iio-sensor-proxy \
+		debian/iio-sensor-proxy-a52q/usr/libexec/iio-sensor-proxy-a52q

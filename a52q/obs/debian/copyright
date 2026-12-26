@@ -1,0 +1,34 @@
+Upstream: iio-sensor-proxy 3.9
+Source: https://gitlab.freedesktop.org/hadess/iio-sensor-proxy
+Commit: 0085ddf8ecb173a1c5fcf2344aa40e561125354f
+
+The daemon source headers specify GNU GPL version 3. The project includes
+COPYING and describes the project as GPLv3+ in Meson. This package uses
+version 3 for the combined daemon. Preserve the individual file notices.
+
+Copyright 2008 Jonathan Cameron
+          2009 Richard Hughes
+          2009-2010 Nokia Corporation
+          2011, 2014-2016, 2020-2021 Bastien Nocera
+          2014 Peter F. Patel-Schneider
+          2015 Elad Alfassa
+          2019 Luís Ferreira and Daniel Stuart
+          2019-2020 Purism SPC
+          2023 Sicelo A. Mhlongo
+          2023-2025 Dylan Van Assche
+
+The sensorfw orientation authors are Üstün Ergenoglu, Timo Rongas and
+Lihan Guo. The two patches retain Jan-Michael Brummer's and Michael
+McAllister's authorship and the terms of their respective source files.
+
+Other upstream notices:
+  src/uinput.h, 2003-2010 Marcel Holtmann, GPL-2 or later.
+  tests/integration-test.py and tests/ssc-test.py, 2011 Martin Pitt and
+  2021 Bastien Nocera, GPL-2 or later.
+  tests/unittest_inspector.py, 2020 Canonical Ltd, LGPL-2.1 or later.
+  Reference manual, 2015 Red Hat, Inc., GFDL-1.1 or later, without
+  invariant sections or cover texts.
+
+New Debian packaging is distributed under GNU GPL version 3.
+On Debian systems see /usr/share/common-licenses/GPL-3, GPL-2, LGPL-2.1
+and GFDL-1.3 for the corresponding license texts.
