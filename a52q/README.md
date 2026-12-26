@@ -10,7 +10,7 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | [BengalOS packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/tree/dbbf25bc606eb3cebbedaa08926968d900d82a40) | Built twelve architecture-independent packages at version 0.0.7 on Debian forky. The image includes the base, Phosh and Qualcomm support packages at 0.0.7. |
 | [Kernel package](kernel/package.sh) | Built a private ARM64 package from the review27 artifacts and two rebuilt sensor modules. The kernel, configuration, device tree and 817 other modules matched review27 byte for byte. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
-| Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. A restart on the running September phone passed. Boot and wake checks remain open. |
+| Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on the September system. A wake test restarted the service and found all four again. |
 | Call audio | Installed the ALSA profiles and voice helper as a system extension. One silent call-mode session selected the earpiece and closed cleanly. The modem reported no SIM. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. App delivery with this update and outdoor accuracy remain unverified. |
@@ -116,7 +116,9 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 The [staging script](sensors/stage.sh) checks the ARM64 output and original profile files. It installs the new executable alongside Debian’s and replaces the old discovery workaround. The [handset check](tests/test-sensor-start.py) uses `--restart-proxy` to restart just the sensor service. Run it under the phone lock when changing the stack. It observes availability before requesting any measurements. It does not change rotation lock.
 
-The installed phone uses separate extensions for the September and December systems. Both selected the correct files in isolated mounts. The December loader resolved the proxy’s dependencies. Startup after a reboot, resume, physical screen rotation and compass calibration remain unverified.
+The installed phone uses separate extensions for the September and December systems. Both selected the correct files in isolated mounts. The December loader resolved the proxy’s dependencies. On 26 December UTC a passive observer on the September system saw all four capabilities at the first bus reply after boot. The service did not restart. A separate timed sleep test stopped the service before suspend and restarted it after wake. All four were present afterwards. Continuous resume, physical screen rotation and compass calibration remain unverified.
+
+Use `--observe-boot` for a passive startup check. Start it before the sensor service acquires its bus name. It waits for the desktop to start the service and exits after checking the first and settled replies. It does not claim a sensor. The [OBS source recipe](obs/PACKAGING.md) is a draft for building the proxy separately. It has not produced an installable package.
 
 ## Prepare a configuration
 
