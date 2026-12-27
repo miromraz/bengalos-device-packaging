@@ -12,7 +12,7 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
-| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic after paired hang-up requests. After a muted hang-up, the next voice session stayed muted until explicitly unmuted. No SIM or live speech test. |
+| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic after paired hang-up requests. In a second simulated call, both screens showed Mute on and all 302 transmit gain readings were zero before unmute. No SIM or live speech test. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
 
@@ -45,7 +45,11 @@ On the phone, service `65215917` answered paired requests to enter and leave voi
 
 A second test found that `65215917` requested an unmute before it knew whether the switch back to desktop audio had succeeded. If the switch failed, the voice path could still be open. The installed build `b369ea91` leaves mute alone during hang-up and reads the new input’s actual mute state. The simulator confirmed that rejected and failed switches issued no unmute request.
 
-On the phone, **mute carried over to the next voice session**. The D-Bus property and hardware gain agreed. Explicitly unmuting restored the original gain. Both sessions returned to the original desktop settings. This check used the audio service directly without a SIM.
+After a muted hang-up, the next voice session showed **Mute** on. A closer check on 27 December found that the old voice profile briefly inherited the desktop microphone gain. Four nonzero readings spanned 14.56 ms after both voice streams were prepared.
+
+The updated profile sets transmit gain to zero before connecting the microphone. Two dummy calls used the installed audio service and the actual microphone controls. Calls and Phosh ran on an isolated display. All 302 readings taken with the voice streams prepared on the second call showed zero gain before explicit unmute. Unmuting from Phosh restored gain to 84. Both hang-ups restored desktop audio. Sampling gaps reached 30.55 ms. This cannot exclude shorter changes or establish what a remote caller hears.
+
+The [virtual ALSA card test](tests/test-voice-ucm.py) also found that the headset microphone setup ran after voice startup. The profile now inserts it before startup. Run `python3 tests/test-voice-ucm.py` with alsa-utils and alsa-ucm-conf installed. The test substitutes marker commands for mixer writes and the voice helper. A physical headset remains untested.
 
 To run the [cross-build check](calls/test-transitions.sh), put both test files beside the extracted `source/` and configured Meson `rel/` directories. Generate the D-Bus headers by building the daemon. With ARM64 pkg-config paths and QEMU configured as in the script, run `bash test-transitions.sh baseline` after the first two patches and `bash test-transitions.sh` after the third.
 
