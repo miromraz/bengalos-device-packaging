@@ -198,7 +198,7 @@ def probe(path, *, silent=False):
     return video, *tracks
 
 
-def finish_hyperlapse(src, dest):
+def finish_hyperlapse(src, dest, mode):
     # All selected frames have already been timed for 30 fps. There is no
     # microphone interval to trim. Preserve the first keyframe and the tail.
     _, original = probe(src, silent=True)
@@ -210,17 +210,18 @@ def finish_hyperlapse(src, dest):
             or abs(video[1] - video[2] / 30) > .003
             or not any(d.get('rotation') == -90 for d in stream.get('side_data_list', []))):
         raise ValueError('Unexpected Hyperlapse format or length')
-    print(f'Hyperlapse 4x, {video[2]} frames, {video[1]:.3f}s silent')
+    speed = 'Auto' if mode == 'auto' else '4x'
+    print(f'Hyperlapse {speed}, {video[2]} frames, {video[1]:.3f}s silent')
 
 
 def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None):
     # The microphone starts before the sensor. Keep only the common interval,
     # preserving packet times and cropping the Venus alignment padding in the SPS.
     src, dest = str(capture or directory / 'capture.mkv'), str(directory / 'clip.mp4')
-    if seconds == 'x4':
+    if seconds in ('x4', 'auto'):
         if (height, camera) != (1080, 'main'):
             raise ValueError('Invalid Hyperlapse capture')
-        return finish_hyperlapse(src, dest)
+        return finish_hyperlapse(src, dest, seconds)
     _, v, a = probe(src)
     rotation = []
     overlap = min(v[1], a[1]) - v[0]
@@ -255,7 +256,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
 # A private file survives a failed pipeline, mux, publication or app exit.
 # Keep the trim and rotation settings with it, even when no more bytes can
 # be written. No sidecar or global database is required for a retry.
-RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(1080|2160)-(x4|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(1080|2160)-(x4|auto|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
 
 
 class InterruptedCapture(RuntimeError):
@@ -281,7 +282,7 @@ def pending(folder):
         match = RECOVERY.fullmatch(path.name)
         try:
             if match and private_capture(path):
-                label = 'Hyperlapse' if match[3] == 'x4' else CAMERAS[match[1]][0]
+                label = {'x4': 'Hyperlapse', 'auto': 'Auto Hyperlapse'}.get(match[3], CAMERAS[match[1]][0])
                 clips.append((path.stat().st_mtime, path, label))
         except OSError:
             continue
@@ -334,7 +335,7 @@ def discard(capture, expected):
 def recover(capture, output):
     output = check_output(output)
     with locked_capture(capture) as (raw, (camera, height, length)):
-        publish(raw, output, int(height), None if length == 'live' else ('x4' if length == 'x4' else int(length)), camera)
+        publish(raw, output, int(height), None if length == 'live' else (length if length in ('x4', 'auto') else int(length)), camera)
 
 
 def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None):
@@ -342,6 +343,10 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
     if not 1 <= seconds <= 60:
         raise ValueError('Choose 1 to 60 seconds')
     if hyperlapse:
+        if hyperlapse is not True and hyperlapse != 'auto':
+            raise ValueError('Invalid Hyperlapse speed')
+        if hyperlapse == 'auto' and not gyro_record.auto_available():
+            raise ValueError('Automatic Hyperlapse recorder is not installed')
         if not gyro_record.hyperlapse_available():
             raise ValueError('Hyperlapse recorder is not installed')
         stabilize = True
@@ -360,7 +365,9 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
     configure()
     if not stabilize:
         desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots))
-    length = 'x4' if hyperlapse else ('live' if on_frame else seconds)
+    length = 'live' if on_frame else seconds
+    if hyperlapse:
+        length = 'auto' if hyperlapse == 'auto' else 'x4'
     prefix = f'.a52-{camera}-{height}-{length}-'
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=prefix, suffix='.mkv',
                                      delete=False) as raw:

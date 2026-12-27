@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the 4x controller, interrupted save and MP4 with synthetic pictures."""
+"""Exercise fixed and automatic speed, interrupted save and MP4 with synthetic pictures."""
 import os
 from pathlib import Path
 import socket
@@ -19,9 +19,16 @@ import recorder
 class Worker:
     returncode = 0
 
-    def __init__(self, sources):
-        n = (sources + 3) // 4
-        self.data = (''.join(f'encode {i+1} {round(i*1e9/30)}\n' for i in range(n)) +
+    def __init__(self, sources, auto=False):
+        choices = []
+        index = 0
+        while index < sources:
+            step = 4 if not auto or index < 30 else 8 if index < 75 else 16
+            choices.append(f'auto {index} {step}\n')
+            index += step
+        n = len(choices)
+        prefix = ''.join(choices) if auto else ''
+        self.data = (prefix + ''.join(f'encode {i+1} {round(i*1e9/30)}\n' for i in range(n)) +
                      f'hyperlapse {sources} sources {n} encoded\n' +
                      f'{sources+9} inputs 0 projections {sources} crops 0 warps {sources} outputs \nLIVE PASS\n').encode()
 
@@ -75,33 +82,64 @@ class Tests(unittest.TestCase):
             self.assertIs(recorder.record(self.out, 1080, 4, hyperlapse=True, stop=stop), False)
         self.assertFalse(list(self.folder.iterdir()))
 
+    def test_auto_selection(self):
+        view, other = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with view, other:
+            for seconds, expected in ((1, 8), (4, 17), (60, 122)):
+                pts = gyro.drive(Worker(seconds*30, True), view, seconds, None, None, 'auto')
+                self.assertEqual(len(pts), expected)
+            for before, after in ((b'auto 0 4', b'auto 1 4'), (b'auto 0 4', b'auto 0 8'),
+                                  (b'auto 32 8', b'auto 32 6'), (b'auto 112 16', b''),
+                                  (b'auto 80 16', b'auto 80 16\nauto 80 16'),
+                                  (b'17 encoded', b'18 encoded')):
+                worker = Worker(120, True)
+                worker.data = worker.data.replace(before, after)
+                with self.assertRaises(ValueError):
+                    gyro.drive(worker, view, 4, None, None, 'auto')
+
+    def test_missing_auto(self):
+        with patch.object(gyro, 'hyperlapse_available', return_value=True), \
+                patch.object(gyro, 'auto_available', return_value=False):
+            with self.assertRaises(ValueError):
+                recorder.record(self.out, 1080, 4, hyperlapse='auto')
+            with self.assertRaises(ValueError):
+                recorder.record(self.out, 1080, 4, hyperlapse='unknown')
+
     def test_silent_recovery(self):
+        self.silent_recovery(True, 30, '--hyperlapse', 'Hyperlapse')
+
+    def test_auto_recovery(self):
+        self.silent_recovery('auto', 17, '--auto-hyperlapse', 'Auto Hyperlapse')
+
+    def silent_recovery(self, mode, frames, flag, title):
         helper = self.folder / '.local/lib/a52-vdis'
         helper.mkdir(parents=True)
         (helper / 'hyperlapse-v1').write_text('4\n')
+        if mode == 'auto':
+            (helper / 'hyperlapse-auto-v1').touch()
         (helper / 'record.py').write_text(
             "import sys, os\nfrom pathlib import Path\n"
-            "assert sys.argv[1] == '120' and sys.argv[4:] == ['--hyperlapse']\n"
+            f"assert sys.argv[1] == '120' and sys.argv[4:] == [{flag!r}]\n"
             "os.write(int(sys.argv[2]), Path(__file__).with_name('test.mkv').read_bytes())\n"
-            f"sys.stdout.buffer.write({Worker(120).data!r})\n")
+            f"sys.stdout.buffer.write({Worker(120, mode == 'auto').data!r})\n")
         env = dict(os.environ, HOME=str(self.folder))
-        command = [sys.executable, base / 'a52-record', '--seconds', '4', '--hyperlapse', self.out]
+        command = [sys.executable, base / 'a52-record', '--seconds', '4', flag, self.out]
         source = helper / 'test.mkv'
         sp.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=1920x1088:rate=30:duration=1',
-                '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', source], check=True)
+                '-frames:v', str(frames), '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', source], check=True)
         sp.run(command, env=env, check=True)
         self.assertEqual(self.out.stat().st_mode & 0o777, 0o600)
         stream, stats = recorder.probe(str(self.out), silent=True)
-        self.assertEqual((stats[2], stream['height']), (30, 1080))
+        self.assertEqual((stats[2], stream['height']), (frames, 1080))
         sp.run(['ffmpeg', '-v', 'error', '-xerror', '-threads', '1', '-noautorotate',
                 '-i', self.out, '-f', 'null', '-'], check=True)
         self.out.unlink()
         with patch.object(gyro, 'HELPER', helper / 'record.py'), \
                 patch.object(recorder.os, 'link', side_effect=OSError('full disk')), \
                 self.assertRaises(recorder.InterruptedCapture):
-            recorder.record(self.out, 1080, 4, hyperlapse=True, on_frame=lambda _: None)
+            recorder.record(self.out, 1080, 4, hyperlapse=mode, on_frame=lambda _: None)
         (_, raw, label), = recorder.pending(self.folder)
-        self.assertEqual(label, 'Hyperlapse')
+        self.assertEqual(label, title)
         self.assertEqual(raw.read_bytes(), source.read_bytes())
         sp.run([sys.executable, base / 'a52-record', '--recover', raw, self.out], env=env, check=True)
         self.assertFalse(raw.exists())

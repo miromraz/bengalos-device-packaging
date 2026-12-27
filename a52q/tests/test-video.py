@@ -6,8 +6,9 @@ import sys
 import tempfile
 import time
 
-lapse = sys.argv[1:] in (['--installed-hyperlapse'], ['--simulate-hyperlapse'])
-gyro = lapse or sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro'])
+automatic = sys.argv[1:] in (['--installed-auto-hyperlapse'], ['--simulate-auto-hyperlapse'])
+lapse = 'auto' if automatic else sys.argv[1:] in (['--installed-hyperlapse'], ['--simulate-hyperlapse'])
+gyro = bool(lapse) or sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro'])
 focus = sys.argv[1:] == ['--installed-focus']
 hide = sys.argv[1:] == ['--installed-hide']
 wb = sys.argv[1:] == ['--installed-wb']
@@ -16,7 +17,7 @@ if sys.argv[1:2] in (['--installed-lens'], ['--simulate-lens']):
     if len(sys.argv) != 3 or sys.argv[2] not in ('front', 'wide', 'macro'):
         raise SystemExit('Choose front, wide or macro')
     lens = sys.argv[2]
-installed = sys.argv[1:] in (['--installed-gyro'], ['--installed-hyperlapse']) or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
+installed = sys.argv[1:] == ['--installed-auto-hyperlapse'] or sys.argv[1:] in (['--installed-gyro'], ['--installed-hyperlapse']) or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
 base = Path.home() / '.local/lib/a52-video' if installed else Path(__file__).resolve().parents[1] / 'recording'
 sys.path.insert(0, str(base))
 from a52_video import Video, GLib, Gtk
@@ -106,7 +107,7 @@ def drive():
             if gyro:
                 if not device:
                     app.balance.set_selected(1)
-                app.resolution.set_selected(3 if lapse else 2)
+                app.resolution.set_selected(4 if automatic else 3 if lapse else 2)
                 assert app.hyperlapse == lapse
                 assert app.gyro and not app.balance.get_sensitive() and not app.balance.get_selected()
             if lens and len(app.presets) > 1:
@@ -141,6 +142,8 @@ def drive():
         elif steps[-1] == 'record' and app.mode == 'recording' and app.first:
             if time.monotonic() - app.first > (8 if lapse else 3):
                 if lapse:
+                    if automatic:
+                        assert 'Auto Hyperlapse' in app.status.get_text()
                     assert 'Silent' in app.status.get_text()
                     assert app.window.measure(Gtk.Orientation.HORIZONTAL, -1).minimum <= 360
                 assert app.picture.get_paintable().get_height() == (256 if gyro else 512)
@@ -205,7 +208,8 @@ with tempfile.TemporaryDirectory() as tmp:
     if gyro and not device:
         import gyro_record
         gyro_record.available = lambda: True
-        gyro_record.hyperlapse_available = lambda: lapse
+        gyro_record.hyperlapse_available = lambda: bool(lapse)
+        gyro_record.auto_available = lambda: automatic
     app = Video()
     app.video_folder = lambda: Path(tmp)
     app.destination = lambda: dest
@@ -230,7 +234,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if lapse:
             video, = result['streams']
             assert app.last_clip == dest and app.review.get_visible()
-            assert 55 <= int(video['nb_frames']) <= 80
+            assert (18 if automatic else 55) <= int(video['nb_frames']) <= 80
         else:
             video, audio = result['streams']
             assert audio['codec_name'] == 'aac' and audio['channels'] == 2

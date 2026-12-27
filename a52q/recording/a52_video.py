@@ -53,6 +53,8 @@ class Video(Gtk.Application):
             sizes.append('Gyro')
             if gyro_record.hyperlapse_available():
                 sizes.append('4×')
+                if gyro_record.auto_available():
+                    sizes.append('Auto TL')
         self.resolution = Gtk.DropDown.new_from_strings(sizes)
         self.resolution.connect('notify::selected', self.change_resolution)
         self.resolution.set_tooltip_text('Video mode and resolution')
@@ -262,11 +264,17 @@ class Video(Gtk.Application):
 
     @property
     def gyro(self):
-        return self.resolution.get_selected() in (2, 3)
+        return self.resolution.get_selected() in (2, 3, 4)
 
     @property
     def hyperlapse(self):
+        if self.resolution.get_selected() == 4:
+            return 'auto'
         return self.resolution.get_selected() == 3
+
+    @property
+    def lapse_label(self):
+        return 'Auto Hyperlapse' if self.hyperlapse == 'auto' else '4× Hyperlapse'
 
     def change_take(self, *_):
         if self.take.get_active():
@@ -285,7 +293,7 @@ class Video(Gtk.Application):
         if self.mode == 'preview':
             self.preview_status()
         elif self.mode == 'idle':
-            self.status.set_text('4× Hyperlapse · 1080p · Silent' if self.hyperlapse
+            self.status.set_text(f'{self.lapse_label} · 1080p · Silent' if self.hyperlapse
                                  else 'Camera off · Microphone off')
 
     def preview_status(self):
@@ -294,7 +302,7 @@ class Video(Gtk.Application):
             return
         mode = 'Experimental 1080p gyro during recording · ' if self.gyro else ''
         if self.hyperlapse:
-            mode = '4× Hyperlapse · 1080p · '
+            mode = f'{self.lapse_label} · 1080p · '
         self.status.set_text(mode + 'Microphone off · Up to 60 seconds')
 
     def change_camera(self, *_):
@@ -408,7 +416,7 @@ class Video(Gtk.Application):
                 self.preview_status()
         if self.mode == 'recording' and self.first is not None:
             elapsed = time.monotonic() - self.first
-            detail = '4× Hyperlapse · Silent' if self.hyperlapse else 'Microphone on'
+            detail = f'{self.lapse_label} · Silent' if self.hyperlapse else 'Microphone on'
             if self.photo_note:
                 detail += ' · ' + self.photo_note
             self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  {detail}')

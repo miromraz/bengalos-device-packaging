@@ -21,6 +21,29 @@ def hyperlapse_available():
     return available() and HELPER.with_name('hyperlapse-v1').is_file()
 
 
+def auto_available():
+    return hyperlapse_available() and HELPER.with_name('hyperlapse-auto-v1').is_file()
+
+
+def selected_frames(data, count):
+    # Replay the worker's next-frame decisions. Require a complete chain
+    # from frame zero to the last possible selection, including early stops.
+    choices = [line.split() for line in data.splitlines() if line.startswith(b'auto ')]
+    index = 0
+    rates = {4: 0, 8: 0, 16: 0}
+    for _, source, step in choices:
+        stride = int(step)
+        if (int(source) != index or index >= count or stride not in rates
+                or (index < 30 and stride != 4)):
+            raise ValueError('Invalid automatic Hyperlapse selection')
+        rates[stride] += 1
+        index += stride
+    if not choices or index < count:
+        raise ValueError('Incomplete automatic Hyperlapse selection')
+    print('Automatic Hyperlapse selections', *(f'{rate}x={n}' for rate, n in rates.items()))
+    return len(choices)
+
+
 def target_frames(seconds, on_frame, hyperlapse):
     # Only ordinary CLI video needs two extra frames for audio trimming.
     return seconds * 30 + (0 if on_frame or hyperlapse else 2)
@@ -62,6 +85,8 @@ def drive(child, view, seconds, on_frame, stop, hyperlapse=False):
     inputs, crops, warps, count = map(int, report.groups())
     target = target_frames(seconds, on_frame, hyperlapse)
     expected = (count + 3) // 4 if hyperlapse else count
+    if hyperlapse == 'auto':
+        expected = selected_frames(data, count)
     if hyperlapse:
         summary = f'hyperlapse {count} sources {expected} encoded'.encode()
         if summary not in data.splitlines() or any(abs(t - i / 30) > 1e-8 for i, t in enumerate(pts)):
@@ -80,7 +105,9 @@ def capture(raw, seconds, on_frame, stop, hyperlapse=False):
     view, remote = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     with view, remote:
         fds = raw.fileno(), remote.fileno()
-        mode = ['--hyperlapse'] if hyperlapse else []
+        mode = []
+        if hyperlapse:
+            mode.append('--auto-hyperlapse' if hyperlapse == 'auto' else '--hyperlapse')
         with sp.Popen([sys.executable, '-IB', HELPER, str(target), *map(str, fds), *mode],
                       pass_fds=fds, stdin=sp.DEVNULL, stdout=sp.PIPE, start_new_session=True) as child:
             remote.close()
