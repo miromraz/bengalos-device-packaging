@@ -93,7 +93,7 @@ The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gn
 
 ## JPEG photos
 
-On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. Choose a mode, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. For a single shot, choose a mode, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
 
 | Mode | When to use it |
 | --- | --- |
@@ -102,6 +102,15 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 | Main Photo · 16 MP | The rear camera chooses one, three or five frames according to the light. HDR stays off. |
 | Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
 | Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
+| Main Panorama | Tap **Open camera**, then **Start sweep**. Turn slowly left or right, then tap **Finish**. The app needs at least two matching views. It stops automatically after 12 views or 30 seconds. |
+
+To include Panorama in a fresh installation, build the [stitcher](photos/panorama.c) on an ARM64 builder or cross-compile it with an ARM64 compiler. Place the resulting file beside [panorama.py](photos/panorama.py) before running the installer. From this directory on the builder, run
+
+```sh
+aarch64-linux-gnu-gcc -std=c11 -O3 -fPIC -shared -Wl,-z,now,-z,relro -fstack-protector-strong -Wall -Wextra -Werror photos/panorama.c -lm -o photos/libpanorama.so
+```
+
+The [stitcher](photos/panorama.c) projects overlapping views onto a cylinder. The 1448-pixel focal length is an estimate. Hold the phone level and aim for detail in good light. The app discards a sweep if you switch away during capture. The [geometry test](tests/test-panorama.py) uses a generated scene. On 27 December the [GTK test](tests/test-pano-ui.py) on the A52 joined five generated views into a 2572 × 1708 JPEG with the first build. With the revised preview and actual camera, a stationary scene produced a single view and no file. A handheld sweep, visible seams and exposure changes still need assessment.
 
 The [launcher](photos/a52_photo.py) needs the installed command below. It uses GTK 4, PyGObject, GStreamer with the libcamera plugin and the [preview helper](recording/gst_run.py). With those in place, run [install-photo-ui.sh](photos/install-photo-ui.sh) as the desktop user. It validates the desktop entry and refuses to replace an existing installation. On 27 December the [GTK test](tests/test-photo-ui.py) switched from Main to Front and saved a 6528 × 4896 JPEG in temporary storage on the phone. The headless session simulated focus. In a separate test, Photo stopped its preview when another window took focus. Touch, physical app switching, screen locking and the normal Pictures folder remain untested.
 
