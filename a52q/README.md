@@ -27,6 +27,19 @@ On 27 December the bridge began checking each sentence in a batch individually. 
 
 Run `bash tests/test-gnss.sh` from this directory on a Linux build host with Python 3 and systemd. The [test](tests/test-gnss.sh) checks the declared packages, synthetic fixes, assistance messages and systemd configuration. It applies the socket and timer presets under a temporary root. The source profile and the profile prepared against the pinned BengalOS revision both passed offline.
 
+## Full-resolution JPEG photos
+
+On the test phone, close other camera apps and hold the phone upright. Run one command and keep still until it reports the saved file. Choose a new name each time.
+
+```sh
+~/.local/bin/a52-photo main.jpg
+~/.local/bin/a52-photo --camera front front.jpg
+```
+
+On 27 December 2026 both files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. The [command](photos/a52-photo) meters at preview size, then takes a single full-resolution frame without flash. It records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
+
+The command requires the updated review27 image processor driver, private camera files and the matching library in `~/.local/lib/a52-photo-8bd7283`. These are installed separately on the September system. The public script also needs Python 3, libcamera’s `cam`, FFmpeg and a destination that supports hard links. [Synthetic tests](tests/test-photo.py) cover orientation, exposure and incomplete or conflicting files. The usual camera app still has no full-resolution mode.
+
 ## Full-resolution raw photos
 
 On the tested September system, close other camera apps and run one of these commands in a terminal. Choose a new filename each time.

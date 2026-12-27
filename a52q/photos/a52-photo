@@ -1,0 +1,119 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Take one full-resolution A52 JPEG. Hold the phone upright."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+RUNTIME = Path(__file__).resolve().parents[1] / 'lib/a52-photo-8bd7283'
+CAMERAS = {
+    # Port, address, width, height, clockwise/counterclockwise EXIF orientation.
+    'main': ('ac4a000', '2d', 9248, 6936, 6),
+    'front': ('ac4b000', '1a', 6528, 4896, 8),
+}
+
+
+def exif(orientation, exposure):
+    """APP1 with just orientation and shutter time in seconds."""
+    if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_000:
+        raise ValueError('invalid orientation or shutter time')
+    # IFD0 at 8, EXIF IFD at 38, one unsigned rational at 56.
+    body = (b'Exif\0\0II' + struct.pack('<HIH', 42, 8, 2)
+            + struct.pack('<HHII', 274, 3, 1, orientation)
+            + struct.pack('<HHII', 34665, 4, 1, 38)
+            + struct.pack('<IH', 0, 1)
+            + struct.pack('<HHII', 33434, 5, 1, 56)
+            + struct.pack('<III', 0, exposure, 1_000_000))
+    return b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body
+
+
+def acquire(folder, camera):
+    port, addr, w, h, _ = CAMERAS[camera]
+    for part in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'ipa/ipa_camss.so',
+                 'ipa/ipa_camss.so.sign', 'camss_ipa_proxy', 'tools/cameras/cams4/still.py'):
+        if not (RUNTIME / part).is_file():
+            raise ValueError('the full-resolution A52 camera runtime is missing')
+    env = dict(PATH='/usr/bin:/bin', HOME=str(folder), TMPDIR=str(folder),
+               XDG_RUNTIME_DIR=os.environ.get('XDG_RUNTIME_DIR', str(folder)),
+               PYTHONDONTWRITEBYTECODE='1', LD_LIBRARY_PATH=str(RUNTIME),
+               LIBCAMERA_IPA_MODULE_PATH=str(RUNTIME / 'ipa'),
+               LIBCAMERA_IPA_PROXY_PATH=str(RUNTIME),
+               LIBCAMERA_A52Q_TOOLS=str(RUNTIME / 'tools'),
+               LIBCAMERA_A52Q_CACHE=str(folder), LIBCAMERA_CAMSS_CAMERAS='front',
+               LIBCAMERA_PIPELINES_MATCH_LIST='camss', LIBCAMERA_CAMSS_FULL_SIZE='native',
+               LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung')
+    camera_id = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
+    shot = subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream',
+                           f'role=still,width={w},height={h},pixelformat=NV12',
+                           '--strict-formats', '--capture=1', '--metadata', '--file=still.bin'],
+                          cwd=folder, env=env, timeout=60, capture_output=True,
+                          text=True, errors='replace')
+    if shot.returncode:
+        raise ValueError('capture failed, close other camera apps and check the ICP driver')
+    values = re.findall(r'\bExposureTime = ([1-9]\d*)\b', shot.stdout)
+    if f'Native RAW {w}x{h} ' not in shot.stderr or len(values) != 1:
+        raise ValueError('native capture was not confirmed')
+    if '3A converged after ' not in shot.stderr:
+        print('Warning: exposure did not settle before capture', file=sys.stderr)
+    return int(values[0])
+
+
+def develop(folder, w, h, orientation, exposure, dest):
+    if (folder / 'still.bin').stat().st_size != w * h * 3 // 2:
+        raise ValueError('incomplete NV12 picture')
+    subprocess.run(['/usr/bin/ffmpeg', '-v', 'error', '-nostdin', '-n', '-threads', '1',
+                    '-filter_threads', '1', '-f', 'rawvideo', '-pixel_format', 'nv12',
+                    '-video_size', f'{w}x{h}', '-color_range', 'pc', '-i', 'still.bin',
+                    '-frames:v', '1', '-vf', 'scale=in_range=full:out_range=full',
+                    '-c:v', 'mjpeg', '-threads', '1', '-pix_fmt', 'yuvj420p',
+                    '-q:v', '2', '-update', '1', 'frame.jpg'],
+                   cwd=folder, timeout=25, check=True)
+    with (folder / 'frame.jpg').open('rb') as src, dest.open('xb') as out:
+        if src.read(2) != b'\xff\xd8':
+            raise ValueError('invalid JPEG header')
+        src.seek(-2, 2)
+        if src.read(2) != b'\xff\xd9':
+            raise ValueError('incomplete JPEG')
+        src.seek(2)
+        out.write(b'\xff\xd8' + exif(orientation, exposure))
+        shutil.copyfileobj(src, out)
+        out.flush()
+        os.fchmod(out.fileno(), 0o600)
+        os.fsync(out.fileno())
+
+
+def capture(camera, output, landscape=False):
+    if output.suffix.lower() not in ('.jpg', '.jpeg'):
+        raise ValueError('choose a .jpg or .jpeg filename')
+    if os.path.lexists(output):
+        raise FileExistsError('destination already exists')
+    _, _, w, h, orientation = CAMERAS[camera]
+    scratch = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+    if shutil.disk_usage(scratch).free < w * h * 3:
+        raise OSError('insufficient temporary space')
+    with tempfile.TemporaryDirectory(dir=scratch, prefix='a52-photo-') as tmp, \
+            tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as stage:
+        folder = Path(tmp)
+        exposure = acquire(folder, camera)
+        dest = Path(stage) / 'new.jpg'
+        develop(folder, w, h, 1 if landscape else orientation, exposure, dest)
+        os.link(dest, output)
+    print(f'Saved {camera} {w} × {h} JPEG ({exposure} µs) to {output}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--camera', choices=CAMERAS, default='main')
+    parser.add_argument('--landscape', action='store_true', help='leave sensor orientation unchanged')
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    try:
+        capture(args.camera, args.output, args.landscape)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f'Photo failed: {error}\n')
