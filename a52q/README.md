@@ -33,6 +33,7 @@ patch -p1 --fuzz=0 < "$calls/external-profile.patch"
 patch -p1 --fuzz=0 < "$calls/source-mute.patch"
 patch -p1 --fuzz=0 < "$calls/reconnect.patch"
 patch -p1 --fuzz=0 < "$calls/resume-route.patch"
+patch -p1 --fuzz=0 < "$calls/process-route.patch"
 meson setup build --prefix=/usr -Dbuildtype=release
 ninja -C build -j1 src/callaudiod
 cc -Wall -Werror -O2 "$calls/test-speaker.c" -lasound -o build/test-speaker
@@ -50,6 +51,16 @@ On the regular December desktop, restarting `pipewire-pulse` with the voice micr
 After reboot into BengalOS 0.26.1225.2 on review27 with `1de67c08`, the same service process recognized speakerphone and the muted microphone after the restart. All 607 transmit gain readings were zero while muted. Unmute worked and hang-up restored the original Mic2 profile. Only the PulseAudio compatibility service restarted. No SIM, remote caller or continuous audio recording.
 
 The [ARM64 fixture](calls/test-transitions.c) covers device renumbering, replacement, an unavailable profile and a return to desktop audio. Use `bash test-transitions.sh recovery` in the [cross-build layout](calls/test-transitions.sh). The [loss injector](calls/test-loss.sh) uses a private, empty server with synthetic device IDs. Keep it away from desktop sockets.
+
+### When the call audio service exits
+
+On 27 December, both screens kept Mute and Speaker pressed after a simulated service exited. Even after its replacement reported an open microphone and speakerphone off, the buttons stayed pressed. Apply the [service owner patch](calls/owner.patch) in both copies of libcall-ui after their respective Resume patches. The controls clear and become unavailable during the outage. Each screen reads the replacement’s state and ignores late replies from the previous process.
+
+On the regular desktop, replacing callaudiod `1de67c08` during a muted speakerphone session left the microphone muted but selected Mic1 on hang-up instead of the original Mic2. The [route change](calls/process-route.patch) keeps the previous media profile in a private file in the user’s runtime directory during voice mode. The service checks that the profile is available on the A52 card before selecting it. Run `bash test-transitions.sh process` in the same cross-build layout to check the file permissions, replacement process and fallback behavior.
+
+On the A52 after reboot, Calls `d0e1ed3a` and Phosh `5539eaef` requested activation on a private bus during a simulated call. All four buttons cleared and became unavailable during the gap. After the replacement appeared, both screens followed changes from the other.
+
+In a separate test on the regular desktop, the test program requested activation of the replacement `0e60b1e1` process. Both amplifiers kept their speakerphone settings. Transmit gain was zero in all 985 readings while muted. Unmute worked and hang-up restored Mic2. No live call, remote audio or physical touch test.
 
 ### Repeated audio requests
 
