@@ -58,6 +58,7 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 | Front · 32 MP | Full resolution on the selfie camera. |
 | Main Photo · 16 MP | The rear camera chooses one, three or five frames according to the light. HDR stays off. |
 | Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
+| Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
 
 The [launcher](photos/a52_photo.py) needs the installed command below. It uses GTK 4, PyGObject, GStreamer with the libcamera plugin and the [preview helper](recording/gst_run.py). With those in place, run [install-photo-ui.sh](photos/install-photo-ui.sh) as the desktop user. It validates the desktop entry and refuses to replace an existing installation. On 27 December the [GTK test](tests/test-photo-ui.py) switched from Main to Front and saved a 6528 × 4896 JPEG in temporary storage on the phone. The headless session simulated focus. Touch, background behavior and the normal Pictures folder remain untested.
 
@@ -68,13 +69,18 @@ For terminal capture choose a new name each time.
 ~/.local/bin/a52-photo --camera front front.jpg
 ~/.local/bin/a52-photo --mode photo photo.jpg
 ~/.local/bin/a52-photo --mode night night.jpg
+~/.local/bin/a52-photo --mode hdr hdr.jpg
 ```
 
-On 27 December 2026 both full-resolution files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. The [command](photos/a52-photo) meters at preview size. The full-resolution modes use one frame. Flash stays off in all four modes. It records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
+On 27 December 2026 both full-resolution files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. The [command](photos/a52-photo) meters at preview size. The full-resolution modes use one frame. Flash stays off in every mode. The command records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
 
-On the same system Main Photo combined five frames from the command line. After a normal reboot the GTK Night shutter combined twelve frames. Both saved 4624 × 3468 JPEGs at 250.33 ms per frame. Shadows were still nearly black. This test used temporary storage and simulated window focus.
+On the September system Main Photo combined five frames from the command line. After a normal reboot the GTK Night shutter combined twelve frames. Both saved 4624 × 3468 JPEGs at 250.33 ms per frame. Shadows were still nearly black. This test used temporary storage and simulated window focus.
 
-The command requires the updated review27 image processor driver, private camera files and the matching library in `~/.local/lib/a52-photo-8bd7283`. These are installed separately on the September system. The 16 MP modes also need the separate still metering socket and merge service. They reject failed merges before saving. The public script needs Python 3, libcamera’s `cam`, FFmpeg and a destination that supports hard links. [Synthetic tests](tests/test-photo.py) cover orientation, exposure and incomplete or conflicting files. The usual camera app still has no full-resolution mode.
+On the December system, the [HDR shutter](photos/a52_photo.py) saved a 4624 × 3468 JPEG from six frames with a 20.023 ms reference exposure. The test used the installed GTK app on a headless display with simulated window focus. Only HDR requests three frames of delay for sensor settings. The command checks the capture order and completed merge. It refuses to save an ordinary fallback as HDR. Low-light HDR and image quality against Android remain open.
+
+The private December helper is selected by a service drop-in named `50-a52q-hdr.conf` under `/usr/lib/systemd/system/a52q-mf@.service.d/`. The app shows HDR only when that file exists. The public package does not include this helper or its vendor libraries.
+
+The command requires the updated review27 image processor driver, private camera files and the matching library in `~/.local/lib/a52-photo-8bd7283`. The library lives in the shared home. The kernel loads the updated driver separately. The 16 MP modes also need the separate still metering socket and merge service. They reject failed merges before saving. The public script needs Python 3, libcamera’s `cam`, FFmpeg and a destination that supports hard links. [Synthetic tests](tests/test-photo.py) cover orientation, exposure and incomplete or conflicting files. The usual camera app still has no full-resolution mode.
 
 ## Full-resolution raw photos
 
