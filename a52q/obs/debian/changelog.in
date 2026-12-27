@@ -3,6 +3,7 @@ iio-sensor-proxy-a52q (3.9-1+a52q1) UNRELEASED; urgency=medium
   * Package a separate ARM64 executable with Qualcomm SSC enabled.
   * Apply Jan-Michael Brummer's discovery change (!415) and Michael
     McAllister's availability change and regression test (!418).
+  * Close the input proximity device after the final client leaves.
   * Packaging prepared with AI assistance.
 
  -- @CONTACT@  Sat, 26 Dec 2026 00:00:00 +0000

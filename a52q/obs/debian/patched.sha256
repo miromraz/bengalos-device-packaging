@@ -1,2 +1,3 @@
 069288919eab44828aff93aa3a2cced165ffed1d9a6ca2b002dc8274de5f3ed6  src/iio-sensor-proxy.c
 f640d263de99f03c0573e49cef935e196a7828cdfc86d9fd2e862f93dfbc7514  tests/integration-test.py
+18f4fc75aee1e6b8c2e7fae1c39551c22289bd0dcd1e86d4ffcd06f05c4c6267  src/drv-input-proximity.c

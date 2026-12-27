@@ -45,6 +45,8 @@ make_patch() {
 make_patch "$discover" 415 'Jan-Michael Brummer' 'Discover sensors before D-Bus publication' 415-discovery.patch
 make_patch "$announce" 418 'Michael McAllister' 'Announce availability to waiting clients' 418-availability.patch
 
+cp "$here/../sensors/input-proximity.patch" debian/patches/
+echo input-proximity.patch >> debian/patches/series
 dpkg-source --before-build .
 sha256sum --strict -c debian/patched.sha256
 test "$(dpkg-parsechangelog -S Source)" = "$pkg"

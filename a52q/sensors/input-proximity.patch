@@ -1,0 +1,63 @@
+Description: Close the proximity input device when polling stops
+ The GLib watch owns a channel reference. Keep the creator's reference
+ only during setup so removing the watch releases the device, including
+ on the last client's disconnect. Discard partial events on stop and
+ free the copied sysfs path on teardown.
+Origin: vendor
+Forwarded: no
+
+--- a/src/drv-input-proximity.c
++++ b/src/drv-input-proximity.c
+@@ -25,7 +25,6 @@
+ 	GUdevDevice        *dev;
+ 	gchar              *native_path;
+ 	int                last_switch_state;
+-	GIOChannel         *channel;
+ 	struct input_event event;
+ 	gsize              offset;
+ 	guint              watcher_id;
+@@ -158,6 +157,7 @@
+ 	SensorDevice *sensor_device = user_data;
+ 	DrvData *drv_data = (DrvData *) sensor_device->priv;
+ 	int eventfd;
++	g_autoptr(GIOChannel) channel = NULL;
+ 	const gchar *device_file;
+ 	g_autoptr(GError) error = NULL;
+ 	GIOStatus status;
+@@ -183,16 +183,16 @@
+ 
+ 	/* configure I/O channel and watch it for events */
+ 	g_debug ("Watching %s (%i)", device_file, eventfd);
+-	drv_data->channel = g_io_channel_unix_new (eventfd);
+-	g_io_channel_set_close_on_unref (drv_data->channel, TRUE);
++	channel = g_io_channel_unix_new (eventfd);
++	g_io_channel_set_close_on_unref (channel, TRUE);
+ 
+-	status = g_io_channel_set_encoding (drv_data->channel, NULL, &error);
++	status = g_io_channel_set_encoding (channel, NULL, &error);
+ 	if (status != G_IO_STATUS_NORMAL) {
+ 		g_warning ("Failed to set encoding for binary data: %s", error->message);
+ 		return FALSE;
+ 	}
+ 
+-	drv_data->watcher_id = g_io_add_watch (drv_data->channel, G_IO_IN, proximity_changed, sensor_device);
++	drv_data->watcher_id = g_io_add_watch (channel, G_IO_IN, proximity_changed, sensor_device);
+ 	drv_data->last_switch_state = test_bit (SW_FRONT_PROXIMITY, bitmask);
+ 
+ 	/* Notify the initial reading to the manager */
+@@ -232,6 +232,7 @@
+ 		return;
+ 
+ 	g_clear_handle_id (&drv_data->watcher_id, g_source_remove);
++	drv_data->offset = 0;
+ 
+ 	if (state) {
+ 		/* start watching for proximity events */
+@@ -262,6 +263,7 @@
+ 	DrvData *drv_data = (DrvData *) sensor_device->priv;
+ 
+ 	g_clear_object (&drv_data->dev);
++	g_free (drv_data->native_path);
+ 	g_clear_pointer (&sensor_device->priv, g_free);
+ 	g_free (sensor_device);
+ }

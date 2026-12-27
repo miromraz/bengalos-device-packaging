@@ -16,10 +16,12 @@ git -C "$repo" archive "$base" | tar -xf - -C source
 for change in "$discover" "$announce"; do
     git -C "$repo" diff "$change^" "$change" | (cd source && git apply -)
 done
-# Check that both diffs were actually applied, including the regression test.
+(cd source && git apply "$here/input-proximity.patch")
+# Verify the three changes, including the discovery regression test.
 sha256sum --strict -c - <<'HASH'
 069288919eab44828aff93aa3a2cced165ffed1d9a6ca2b002dc8274de5f3ed6  source/src/iio-sensor-proxy.c
 f640d263de99f03c0573e49cef935e196a7828cdfc86d9fd2e862f93dfbc7514  source/tests/integration-test.py
+18f4fc75aee1e6b8c2e7fae1c39551c22289bd0dcd1e86d4ffcd06f05c4c6267  source/src/drv-input-proximity.c
 HASH
 meson setup arm64 source --cross-file "$here/arm64.ini" --prefix=/usr \
     -Dssc-support=enabled -Dudevrulesdir=/usr/lib/udev/rules.d \
