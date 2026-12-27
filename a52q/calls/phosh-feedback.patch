@@ -1,0 +1,30 @@
+--- a/src/shell.c
++++ b/src/shell.c
+@@ -628,8 +628,9 @@
+   g_clear_object (&priv->mount_manager);
+   g_clear_object (&priv->battery_manager);
+   g_clear_object (&priv->bt_manager);
+-  g_clear_object (&priv->feedback_manager);
++  /* Notifications can end feedback during disposal. Keep libfeedback alive. */
+   g_clear_object (&priv->notify_manager);
++  g_clear_object (&priv->feedback_manager);
+   g_clear_object (&priv->screen_saver_manager);
+   g_clear_object (&priv->polkit_auth_agent);
+   g_clear_object (&priv->wifi_manager);
+--- a/src/notifications/notify-feedback.c
++++ b/src/notifications/notify-feedback.c
+@@ -404,11 +404,10 @@
+ 
+   g_clear_object (&self->settings);
+ 
+-  if (self->inactive_event && self->active_event) {
++  if (lfb_is_initted ())
+     end_notify_feedback (self);
+-    g_clear_object (&self->active_event);
+-    g_clear_object (&self->inactive_event);
+-  }
++  g_clear_object (&self->active_event);
++  g_clear_object (&self->inactive_event);
+ 
+   g_signal_handlers_disconnect_by_data (self->list, self);
+   g_clear_object (&self->list);
