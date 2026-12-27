@@ -50,7 +50,7 @@ The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gn
 
 ## JPEG photos
 
-On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. Choose a mode, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. Choose a mode, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
 
 | Mode | When to use it |
 | --- | --- |
@@ -97,13 +97,15 @@ The test phone has a separate camera library in `~/.local/lib/a52-dng-09669f8`. 
 
 The public script alone uses the system’s simple pipeline without metering. Use `--unmetered` to select this mode on the test phone. It fills in a missing black level from the local sensor profile. [Synthetic tests](tests/test-dng.py) cover both paths, invalid shutter times, incomplete frames and filename collisions.
 
-Both modes produce raw files for development in a photo editor. Focus, brightness and color still need a scene comparison. The normal camera app has no full-resolution processed mode yet.
+Both modes produce raw files for development in a photo editor. Focus, brightness and color still need a scene comparison. Use A52 Photo for full-resolution JPEGs.
 
 ## A52 Video
 
 Open **A52 Video** from the app grid, choose **Main**, **Front**, **Ultra-wide** or **Macro** and tap **Open camera**. Switch cameras before recording. Switching away from Main selects 1080p and hides the main camera’s white balance controls. Main also offers 4K. The front preview is mirrored and the saved video is unmirrored.
 
-Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera with the microphone, which takes a few seconds. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app.
+Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera with the microphone, which takes a few seconds. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app. Tap **Play last clip** to watch the saved MP4 in Livi.
+
+Both [review buttons](recording/media_review.py) use GioUnix and remember the last successful save until you close the app. They leave the default file associations alone. On 27 December, the [viewer test](tests/test-camera-review.py) simulated saves on the December review27 phone. Loupe displayed a test JPEG and Livi showed red, then green, in a silent MP4. Livi used the Venus decoder for a separate 1080p sample and applied its portrait rotation. The test used a private display. Touch and opening a real capture from the normal folders remain untested.
 
 On 25 December, review27 launched the desktop entry in a headless Phoc session. GTK controls displayed preview frames and saved short H.264 and AAC clips on the handset. Closing the window saved 1080p. Hiding the updated window saved 4K. The tests used an isolated display and temporary storage. The first test of switching apps never activated the second window.
 
