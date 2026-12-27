@@ -1,0 +1,420 @@
+--- a/plugins/provider/mm/calls-mm-call.h
++++ b/plugins/provider/mm/calls-mm-call.h
+@@ -27,8 +27,9 @@
+ #include <libmm-glib.h>
+ #include <glib-object.h>
+
+ #include "calls-call.h"
++#include "calls-mm-origin.h"
+
+ G_BEGIN_DECLS
+
+ #define CALLS_TYPE_MM_CALL (calls_mm_call_get_type ())
+@@ -38,6 +39,15 @@
+ CallsMMCall *calls_mm_call_new                   (MMCall *mm_call);
+ const char  *calls_mm_call_get_object_path       (CallsMMCall *call);
+ const char  *calls_mm_call_get_disconnect_reason (CallsMMCall *call);
+
++G_GNUC_INTERNAL
++void           calls_mm_call_set_origin          (CallsMMCall   *call,
++                                                  CallsMMOrigin *origin);
++G_GNUC_INTERNAL
++MMCall        *calls_mm_call_get_proxy           (CallsMMCall *call);
++G_GNUC_INTERNAL
++void           calls_mm_origin_answer            (CallsMMOrigin *self,
++                                                  CallsMMCall   *call);
++
+ G_END_DECLS
+
+--- a/plugins/provider/mm/calls-mm-call.c
++++ b/plugins/provider/mm/calls-mm-call.c
+@@ -35,8 +35,9 @@
+
+ struct _CallsMMCall {
+   GObject parent_instance;
+   MMCall *mm_call;
++  CallsMMOrigin *origin;  /* weak, cleared on removal */
+   char   *disconnect_reason;
+ };
+
+ static void calls_mm_call_message_source_interface_init (CallsMessageSourceInterface *iface);
+@@ -219,8 +220,9 @@
+                error->code);
+     CALLS_ERROR (data->self, error);
+   }
+
++  g_object_unref (data->self);
+   g_free (data);
+ }
+
+ #define DEFINE_OPERATION(op,name,desc_str)              \
+@@ -231,9 +233,9 @@
+     struct CallsMMOperationData *data;                  \
+                                                         \
+     data = g_new0 (struct CallsMMOperationData, 1);     \
+     data->desc = desc_str;                              \
+-    data->self = self;                                  \
++    data->self = g_object_ref (self);                   \
+     data->finish_func = mm_call_##op##_finish;          \
+                                                         \
+     mm_call_##op                                        \
+       (self->mm_call,                                   \
+@@ -241,11 +243,45 @@
+        (GAsyncReadyCallback) operation_cb,              \
+        data);                                           \
+   }
+
+-DEFINE_OPERATION (accept, calls_mm_call_answer, "accepting");
+-DEFINE_OPERATION (hangup, calls_mm_call_hang_up, "hanging up");
++DEFINE_OPERATION (hangup, hang_up, "hanging up");
+ DEFINE_OPERATION (start, calls_mm_call_start_call, "starting outgoing call");
++
++
++void
++calls_mm_call_set_origin (CallsMMCall   *call,
++                          CallsMMOrigin *origin)
++{
++  g_set_weak_pointer (&call->origin, origin);
++}
++
++
++MMCall *
++calls_mm_call_get_proxy (CallsMMCall *call)
++{
++  return call->mm_call;
++}
++
++
++static void
++calls_mm_call_answer (CallsCall *call)
++{
++  CallsMMCall *self = CALLS_MM_CALL (call);
++
++  if (self->origin)
++    calls_mm_origin_answer (self->origin, self);
++}
++
++
++static void
++calls_mm_call_hang_up (CallsCall *call)
++{
++  CallsMMCall *self = CALLS_MM_CALL (call);
++
++  if (self->origin && mm_call_get_state (self->mm_call) != MM_CALL_STATE_TERMINATED)
++    hang_up (call);
++}
+
+
+ static void
+ calls_mm_call_send_dtmf_tone (CallsCall *call, char key)
+@@ -255,9 +291,9 @@
+   char key_str[2] = { key, '\0' };
+
+   data = g_new0 (struct CallsMMOperationData, 1);
+   data->desc = "sending DTMF";
+-  data->self = self;
++  data->self = g_object_ref (self);
+   data->finish_func = mm_call_send_dtmf_finish;
+
+   mm_call_send_dtmf
+     (self->mm_call,
+@@ -341,8 +377,9 @@
+ dispose (GObject *object)
+ {
+   CallsMMCall *self = CALLS_MM_CALL (object);
+
++  g_clear_weak_pointer (&self->origin);
+   g_clear_object (&self->mm_call);
+
+   G_OBJECT_CLASS (calls_mm_call_parent_class)->dispose (object);
+ }
+--- a/plugins/provider/mm/calls-mm-origin.c
++++ b/plugins/provider/mm/calls-mm-origin.c
+@@ -55,8 +55,9 @@
+
+   char            *id;
+   char            *name;
+   GHashTable      *calls;
++  gboolean         answering;
+   char            *country_code;
+   const char      *network_country_code;
+   GStrv            emergency_numbers;
+ };
+@@ -335,9 +336,9 @@
+   g_autoptr (MMCallProperties) call_props = NULL;
+
+   g_assert (self->voice != NULL);
+
+-  /* FIXME: remove once add_call doesn't hang up secondary calls */
++  /* Keep the single outgoing dial guard until add-call has a UI. */
+   if (g_hash_table_size (self->calls) >= 1)
+     return;
+
+   call_props = mm_call_properties_new ();
+@@ -393,8 +394,10 @@
+   paths = g_hash_table_get_keys (self->calls);
+
+   for (GList *node = paths; node != NULL; node = node->next) {
+     g_hash_table_steal_extended (self->calls, node->data, NULL, &call);
++    calls_mm_call_set_origin (call, NULL);
++    g_signal_handlers_disconnect_by_data (call, self);
+     g_signal_emit_by_name (self, "call-removed",
+                            CALLS_CALL (call), reason);
+     g_object_unref (call);
+   }
+@@ -471,13 +474,22 @@
+ {
+   CallsMMCall *call;
+   char *path;
+
++  const char * const *paths = mm_gdbus_modem_voice_get_calls (MM_GDBUS_MODEM_VOICE (self->voice));
++
++  /* An initial list and CallAdded can finish out of order. Never revive
++   * a removed object or replace the wrapper used by an existing row. */
++  if (!paths || !g_strv_contains (paths, mm_call_get_path (mm_call)) ||
++      g_hash_table_contains (self->calls, mm_call_get_path (mm_call)))
++    return;
++
+   call = calls_mm_call_new (mm_call);
+
+-  g_signal_connect (call, "notify::state",
+-                    G_CALLBACK (call_state_changed_cb),
+-                    self);
++  calls_mm_call_set_origin (call, self);
++  g_object_set_data (G_OBJECT (call), "calls-can-resume", GINT_TO_POINTER (1));
++  g_signal_connect_object (call, "notify::state",
++                           G_CALLBACK (call_state_changed_cb), self, 0);
+
+   path = mm_call_dup_path (mm_call);
+   g_hash_table_insert (self->calls, path, call);
+
+@@ -489,14 +501,8 @@
+     delete_call (self, call);
+   }
+
+   g_debug ("Call `%s' added", path);
+-
+-  /* FIXME: Hang up the call, since accepting a secondary call does not currently work.
+-   * CallsMMCall[28822]: WARNING: Error accepting ModemManager call to `+4916XXXXXXXX': GDBus.Error:org.freedesktop.ModemManager1.Error.Core.Failed: This call was not ringing, cannot accept
+-   */
+-  if (g_hash_table_size (self->calls) > 1)
+-    calls_call_hang_up (CALLS_CALL (call));
+ }
+
+
+ struct CallsMMOriginCallAddedData {
+@@ -601,8 +607,10 @@
+     g_warning ("Could not find removed call `%s'", path);
+     return;
+   }
+
++  calls_mm_call_set_origin (call, NULL);
++  g_signal_handlers_disconnect_by_data (call, self);
+   mm_reason = calls_mm_call_get_disconnect_reason (CALLS_MM_CALL (call));
+   g_signal_emit_by_name (self,
+                          "call-removed",
+                          call,
+@@ -913,58 +921,77 @@
+ }
+
+
+ static void
+-call_waiting_setup_cb (GObject      *obj,
+-                       GAsyncResult *res,
+-                       gpointer      user_data)
+-{
++answer_ready (GObject      *source,
++              GAsyncResult *result,
++              gpointer      user_data)
++{
++  g_autoptr (CallsMMOrigin) self = user_data;
+   g_autoptr (GError) error = NULL;
+-  g_autoptr (CallsMMOrigin) self = NULL;
+-  MMModemVoice *voice = MM_MODEM_VOICE (obj);
+-
+-  g_assert (CALLS_IS_MM_ORIGIN (user_data));
+-  self = CALLS_MM_ORIGIN (user_data);
+-  g_assert (voice == self->voice);
+-
+-  if (!mm_modem_voice_call_waiting_setup_finish (voice, res, &error)) {
+-    g_warning ("Could not disable call waiting: %s", error->message);
+-    return;
+-  }
+-
+-  g_info ("Disabled call waiting on modem '%s'", self->name);
+-}
+-
+-
+-static void
+-call_waiting_query_cb (GObject      *obj,
+-                       GAsyncResult *res,
+-                       gpointer      user_data)
+-{
+-  g_autoptr (GError) error = NULL;
+-  g_autoptr (CallsMMOrigin) self = NULL;
+-  MMModemVoice *voice = MM_MODEM_VOICE (obj);
+-  gboolean waiting;
+-
+-  g_assert (CALLS_IS_MM_ORIGIN (user_data));
+-  self = CALLS_MM_ORIGIN (user_data);
+-  g_assert (voice == self->voice);
+-
+-  if (!mm_modem_voice_call_waiting_query_finish (voice, res, &waiting, &error)) {
+-    g_warning ("Could not query call waiting status: %s", error->message);
+-    return;
+-  }
+-
+-  g_debug ("Call waiting is %sabled", waiting ? "en" : "dis");
+-  if (waiting) {
+-    g_info ("Disabling call waiting: Not implemented");
+-
+-    mm_modem_voice_call_waiting_setup (voice,
+-                                       FALSE,
+-                                       NULL,
+-                                       call_waiting_setup_cb,
+-                                       g_steal_pointer (&self));
+-  }
++  gboolean ok;
++
++  if (MM_IS_MODEM_VOICE (source))
++    ok = mm_modem_voice_hold_and_accept_finish (MM_MODEM_VOICE (source), result, &error);
++  else
++    ok = mm_call_accept_finish (MM_CALL (source), result, &error);
++
++  self->answering = FALSE;
++  if (!ok)
++    CALLS_ERROR (self, error);
++}
++
++
++void
++calls_mm_origin_answer (CallsMMOrigin *self,
++                        CallsMMCall   *call)
++{
++  const char * const *paths;
++  const char *target = calls_mm_call_get_object_path (call);
++  MMCall *proxy = calls_mm_call_get_proxy (call);
++  MMCallState state = mm_call_get_state (proxy);
++
++  if (!self->voice || self->answering ||
++      g_hash_table_lookup (self->calls, target) != call)
++    return;
++
++  paths = mm_gdbus_modem_voice_get_calls (MM_GDBUS_MODEM_VOICE (self->voice));
++  if (!paths || !g_strv_contains (paths, target))
++    return;
++
++  if (state == MM_CALL_STATE_RINGING_IN) {
++    self->answering = TRUE;
++    mm_call_accept (proxy, NULL, answer_ready, g_object_ref (self));
++    return;
++  }
++
++  if (state != MM_CALL_STATE_WAITING && state != MM_CALL_STATE_HELD)
++    return;
++
++  /* HoldAndAccept has no target parameter. MM chooses a waiting call
++   * before a held call. Refuse ambiguous, incomplete and changing lists.
++   * In particular, Resume must never answer an incoming call. */
++  for (guint i = 0; paths[i]; i++) {
++    CallsMMCall *other = g_hash_table_lookup (self->calls, paths[i]);
++    MMCallState peer;
++
++    if (!other)
++      goto unavailable;
++    if (other == call)
++      continue;
++
++    peer = mm_call_get_state (calls_mm_call_get_proxy (other));
++    if (peer != MM_CALL_STATE_ACTIVE && peer != MM_CALL_STATE_TERMINATED &&
++        !(peer == MM_CALL_STATE_HELD && state == MM_CALL_STATE_WAITING))
++      goto unavailable;
++  }
++
++  self->answering = TRUE;
++  mm_modem_voice_hold_and_accept (self->voice, NULL, answer_ready, g_object_ref (self));
++  return;
++
++unavailable:
++  CALLS_EMIT_MESSAGE (self, _("Cannot switch to this call right now"), GTK_MESSAGE_WARNING);
+ }
+
+
+ static void
+@@ -990,17 +1017,13 @@
+
+   self->voice = mm_object_get_modem_voice (self->mm_obj);
+   g_assert (self->voice != NULL);
+
+-  mm_modem_voice_call_waiting_query (self->voice,
+-                                     NULL,
+-                                     call_waiting_query_cb,
+-                                     g_object_ref (self));
+-
+-  g_signal_connect (self->voice, "call-added",
+-                    G_CALLBACK (call_added_cb), self);
+-  g_signal_connect (self->voice, "call-deleted",
+-                    G_CALLBACK (call_deleted_cb), self);
++  /* The carrier's call waiting setting belongs to the user. */
++  g_signal_connect_object (self->voice, "call-added",
++                           G_CALLBACK (call_added_cb), self, 0);
++  g_signal_connect_object (self->voice, "call-deleted",
++                           G_CALLBACK (call_deleted_cb), self, 0);
+
+   mm_modem_voice_list_calls (self->voice,
+                              NULL,
+                              (GAsyncReadyCallback) list_calls_cb,
+--- a/src/calls-ui-call-data.c
++++ b/src/calls-ui-call-data.c
+@@ -201,8 +201,11 @@
+   g_return_if_fail (CALLS_IS_UI_CALL_DATA (self));
+   g_return_if_fail (!!self->call);
+
+   if (!self->removed)
++    if (!self->removed && (self->state == CUI_CALL_STATE_INCOMING ||
++                         (self->state == CUI_CALL_STATE_HELD &&
++                          g_object_get_data (G_OBJECT (self), "calls-can-resume"))))
+     calls_call_answer (self->call);
+ }
+
+
+@@ -465,8 +468,10 @@
+   g_return_if_fail (CALLS_IS_UI_CALL_DATA (self));
+   g_return_if_fail (CALLS_IS_CALL (call));
+
+   self->call = call;
++  if (g_object_get_data (G_OBJECT (call), "calls-can-resume"))
++    g_object_set_data (G_OBJECT (self), "calls-can-resume", GINT_TO_POINTER (1));
+   g_signal_connect_object (self->call,
+                            "notify::state",
+                            G_CALLBACK (on_notify_state),
+                            self,
+--- a/src/calls-dbus-manager.c
++++ b/src/calls-dbus-manager.c
+@@ -215,8 +215,11 @@
+   g_variant_dict_init (&dict, NULL);
+
+   g_variant_dict_insert (&dict, "ui-active", "b",
+                          calls_ui_call_data_get_ui_active (call));
++
++  if (g_object_get_data (G_OBJECT (call), "calls-can-resume"))
++    g_variant_dict_insert (&dict, "can-resume", "b", TRUE);
+
+   return g_variant_dict_end (&dict);
+ }
+
+--- a/src/calls-call-window.c
++++ b/src/calls-call-window.c
+@@ -149,10 +149,10 @@
+   g_assert (CUI_IS_CALL (call));
+
+   display = cui_call_display_new (CUI_CALL (ui_call_data));
+   item = calls_call_selector_item_new (display);
+-  gtk_stack_add_named (self->call_stack, GTK_WIDGET (display),
+-                       cui_call_get_id (call));
++  /* Two callers may have the same or a withheld number. */
++  gtk_stack_add_child (self->call_stack, GTK_WIDGET (display));
+
+   g_list_store_append (self->calls, item);
+
+   update_visibility (self);

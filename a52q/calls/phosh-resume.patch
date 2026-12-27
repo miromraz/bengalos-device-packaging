@@ -1,0 +1,19 @@
+--- a/src/call.c
++++ b/src/call.c
+@@ -197,9 +197,16 @@
+
+ static void
+ phosh_call_set_dbus_proxy (PhoshCall *self, PhoshDBusCallsCall *proxy)
+ {
++  g_autoptr (GVariant) hints = NULL;
++  gboolean can_resume = FALSE;
++
+   self->proxy = g_object_ref (proxy);
++  hints = g_dbus_proxy_get_cached_property (G_DBUS_PROXY (proxy), "Hints");
++  if (hints && g_variant_is_of_type (hints, G_VARIANT_TYPE_VARDICT) &&
++      g_variant_lookup (hints, "can-resume", "b", &can_resume) && can_resume)
++    g_object_set_data (G_OBJECT (self), "calls-can-resume", GINT_TO_POINTER (1));
+
+   g_object_connect (self->proxy,
+                     "swapped-signal::notify::state", G_CALLBACK (on_state_changed), self,
+                     "swapped-signal::notify::encrypted", G_CALLBACK (on_prop_changed), self,

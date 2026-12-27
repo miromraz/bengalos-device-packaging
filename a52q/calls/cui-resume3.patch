@@ -1,0 +1,36 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -235,8 +235,15 @@
+ on_answer_clicked (CuiCallDisplay *self)
+ {
+   g_return_if_fail (CUI_IS_CALL_DISPLAY (self));
+
++  /* MM serializes answers. A refused switch need not emit a state
++   * change, so leave the action available for a deliberate retry. */
++  if (g_object_get_data (G_OBJECT (self->call), "calls-can-resume")) {
++    cui_call_accept (self->call);
++    return;
++  }
++
+   self->update_status_time = FALSE;
+   gtk_label_set_label (self->status,
+                        _("Accepting call…"));
+
+@@ -377,8 +384,17 @@
+
+   case CUI_CALL_STATE_UNKNOWN:
+   default:
+     g_warn_if_reached ();
++  }
++
++  if (g_object_get_data (G_OBJECT (call), "calls-can-resume")) {
++    gboolean held = state == CUI_CALL_STATE_HELD;
++    const char *label = held ? _("Resume call") : _("Answer");
++
++    gtk_widget_set_visible (GTK_WIDGET (self->answer), held || state == CUI_CALL_STATE_INCOMING);
++    gtk_widget_set_tooltip_text (GTK_WIDGET (self->answer), label);
++    atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (self->answer)), label);
+   }
+
+   /* Status text */
+   switch (state)
