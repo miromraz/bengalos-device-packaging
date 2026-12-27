@@ -1,0 +1,72 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Camera startup cancellation. All GStreamer pipelines use synthetic video."""
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'recording'))
+import gst_run
+import recorder
+
+
+class Stop(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.output = self.directory / 'test.mp4'
+        self.sink = self.directory / 'opened'
+        self.pipe = ('videotestsrc is-live=true ! video/x-raw,width=32,height=32,framerate=30/1'
+                     ' ! filesink location=' + str(self.sink))
+        self.stop = threading.Event()
+
+    def test_before_start(self):
+        self.stop.set()
+        result = gst_run.run(self.pipe, 1, stop=self.stop)
+        self.assertFalse(self.sink.exists(), 'opened output after losing focus')
+        self.assertIs(result, False)
+
+    def test_after_parse(self):
+        real_viewer = gst_run.viewer
+        def cancel(*args):
+            result = real_viewer(*args)
+            self.stop.set()
+            return result
+        with patch.object(gst_run, 'viewer', cancel):
+            result = gst_run.run(self.pipe + ' videotestsrc is-live=true ! appsink name=view wait-on-eos=false', 1,
+                                 stop=self.stop, on_frame=self.fail)
+        self.assertFalse(self.sink.exists(), 'entered PLAYING despite cancellation during setup')
+        self.assertIs(result, False)
+
+    def test_record_pending(self):
+        def cancel(*args, **kwargs):
+            self.stop.set()
+            return self.pipe
+        with patch.object(recorder, 'pipeline', cancel), patch.object(recorder, 'publish') as publish:
+            result = recorder.record(self.output, 1080, 1, stop=self.stop)
+            self.assertFalse(self.sink.exists())
+            publish.assert_not_called()
+            self.assertIs(result, False)
+            self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_active_stop(self):
+        frames = []
+        def frame(data):
+            frames.append(data)
+            self.stop.set()
+        desc = ('videotestsrc is-live=true ! video/x-raw,format=RGB,width=32,height=32 '
+                '! appsink name=view max-buffers=1 drop=true wait-on-eos=false')
+        ended = []
+        result = gst_run.run(desc, 2, stop=self.stop, on_frame=frame,
+                             frame_bytes=32*32*3, after_eos=lambda *_: ended.append(True))
+        self.assertIsNot(result, False)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(ended, [True])
+
+
+if __name__ == '__main__':
+    unittest.main()

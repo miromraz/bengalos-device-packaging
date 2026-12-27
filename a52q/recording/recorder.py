@@ -230,6 +230,8 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
             raise ValueError('Gyro video needs the main camera at 1080p with auto white balance')
         if not gyro_record.available():
             raise ValueError('Gyro recorder is not installed')
+    if stop is not None and stop.is_set():
+        return False
     budget = 5_000_000 if height == 1080 else 16_000_000
     if shutil.disk_usage(output.parent).free < (seconds + 5) * budget + 32_000_000:
         raise OSError('Insufficient space for capture and remux')
@@ -244,14 +246,15 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
         fcntl.flock(raw, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             if stabilize:
-                if not gyro_record.capture(raw, seconds, on_frame, stop):
-                    if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
-                        capture.unlink()
-                    return False
+                started = gyro_record.capture(raw, seconds, on_frame, stop)
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
-                gst_run.run(desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}'),
-                            seconds + 5, on_frame=on_frame, stop=stop)
+                target = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
+                started = gst_run.run(target, seconds + 5, on_frame=on_frame, stop=stop)
+            if started is False:
+                if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
+                    capture.unlink()
+                return False
             publish(raw, output, height, None if on_frame else seconds, camera)
         except Exception as exc:
             if not os.fstat(raw.fileno()).st_size:

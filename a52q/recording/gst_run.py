@@ -37,7 +37,9 @@ def viewer(pipe, bind, on_frame, frame_bytes):
 
 def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         frame_bytes=288 * 512 * 3):
-    """Wait for EOS, optionally requesting it after a bounded live capture."""
+    """Return False if cancelled before startup, otherwise wait for EOS."""
+    if stop is not None and stop.is_set():
+        return False
     g = c.CDLL("libgstreamer-1.0.so.0")
     ptr, err = c.c_void_p, c.POINTER(Error)()
 
@@ -62,6 +64,10 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         bus = bind('element_get_bus', ptr, ptr)(pipe)
         if on_frame:
             sink, refresh = viewer(pipe, bind, on_frame, frame_bytes)
+        # The window can lose focus during parsing or preview setup.
+        # Once playing, keep the normal EOS path so audio and video drain.
+        if stop is not None and stop.is_set():
+            return False
         ready = state(pipe, 4)  # PLAYING
         timeout = seconds if seconds is not None else 180
         start = time.monotonic()
