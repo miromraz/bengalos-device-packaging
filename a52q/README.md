@@ -12,9 +12,28 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
-| Call audio | Installed the ALSA profiles and voice helper as a system extension. One silent call-mode session selected the earpiece and closed cleanly. The modem reported no SIM. |
+| Call audio | [Speakerphone and mic changes](#call-audio) installed. Amplifier switching, hang-up state and local capture through mute and unmute passed. No SIM or live speech test. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
+
+## Call audio
+
+On 27 December, BengalOS 0.26.1225.2 on review27 reported speakerphone on while the lower amplifier remained muted. The [callaudiod patch](calls/speaker.patch) uses the [A52 amplifier controls](calls/a52-speaker.h) because speaker and earpiece are separate profiles. The first build (`e0587e45`) switched both amplifiers on and back to the earpiece while keeping the earpiece profile. It checks the active voice path and refuses to switch with headphones plugged in. The installed build (`6f87d9fc`) cleared stale D-Bus speaker status in a simulated hang-up with HiFi restored first. We did not test the visible button.
+
+The unmuted mic initially delivered digital silence. The [voice profile](device-a52q/mkosi.extra/usr/share/alsa/ucm2/Samsung/a52q/VoiceCall.conf) now opens the voice path after the mic is configured. Local capture worked, went silent on mute and resumed. The new file is installed as a system extension and mounted separately for this boot. Loading it at startup, headset changes, speech at the other end and echo cancellation still need hardware tests. The patched daemon is a separate user-session installation on the test phone. Building the profile alone does not install it.
+
+To build the daemon, use [Debian’s callaudiod 0.1.99 source](https://deb.debian.org/debian/pool/main/c/callaudiod/callaudiod_0.1.99.orig.tar.bz2) with SHA-256 `3938d8f7c03eef659120ad2549e9790d184ae586a744461d2b819127f5b8c2cc`. From the extracted source tree with `calls` pointing to this repository’s `a52q/calls` directory, run the following on an ARM64 builder with the upstream build dependencies.
+
+```sh
+cp "$calls/a52-speaker.h" src/
+patch -p1 --fuzz=0 < "$calls/speaker.patch"
+meson setup build --prefix=/usr -Dbuildtype=release
+ninja -C build -j1 src/callaudiod
+cc -Wall -Werror -O2 "$calls/test-speaker.c" -lasound -o build/test-speaker
+build/test-speaker
+```
+
+The [test](calls/test-speaker.c) simulates amplifier controls and injected faults. The ARM64 control test passed under QEMU. The patch targets the A52 only. AI assistance was used for implementation and verification.
 
 ## Satellite positioning
 
