@@ -1,0 +1,345 @@
+--- a/src/calls-manager.c
++++ b/src/calls-manager.c
+@@ -67,58 +67,47 @@
+                                                 phosh_calls_manager_list_model_iface_init))
+
+-static gboolean
+-is_active (PhoshCallState state)
+-{
+-  gboolean ret = FALSE;
+-
+-  if (state == PHOSH_CALL_STATE_ACTIVE ||
+-      state == PHOSH_CALL_STATE_INCOMING ||
+-      state == PHOSH_CALL_STATE_DIALING)
+-    ret = TRUE;
+-
+-  return ret;
+-}
+-
+-
++/* Prefer a waiting caller, then a connected call, then a held call.
++ * The newest leg breaks ties. Never publish an empty handle between
++ * two live calls: proximity tracks this property too. */
+ static void
+-on_call_state_changed (PhoshCallsManager *self, GParamSpec *pspec, PhoshDBusCallsCall *proxy)
++select_active_call (PhoshCallsManager *self)
+ {
+-  const char *path;
+-  PhoshCallState state;
+-  PhoshCall *call;
+-
+-  g_return_if_fail (PHOSH_IS_CALLS_MANAGER (self));
+-  g_return_if_fail (PHOSH_DBUS_IS_CALLS_CALL (proxy));
+-
+-  call = g_object_get_data (G_OBJECT (proxy), "call");
+-  g_return_if_fail (call);
+-
+-  path = g_dbus_proxy_get_object_path (G_DBUS_PROXY (proxy));
+-  state = phosh_dbus_calls_call_get_state (proxy);
++  GListModel *model = G_LIST_MODEL (self->calls_store);
++  const char *selected = NULL;
++  int best = 0;
++
++  for (guint i = 0; i < g_list_model_get_n_items (model); i++) {
++    g_autoptr (PhoshCall) call = g_list_model_get_item (model, i);
++    g_autoptr (GDBusProxy) proxy = NULL;
++    int rank;
++
++    g_object_get (call, "dbus-proxy", &proxy, NULL);
++    switch (phosh_dbus_calls_call_get_state (PHOSH_DBUS_CALLS_CALL (proxy))) {
++    case PHOSH_CALL_STATE_INCOMING:
++      rank = 3;
++      break;
++    case PHOSH_CALL_STATE_DIALING:
++    case PHOSH_CALL_STATE_ACTIVE:
++      rank = 2;
++      break;
++    case PHOSH_CALL_STATE_HELD:
++      rank = 1;
++      break;
++    default:
++      continue;
++    }
+
+-  g_debug ("Call %s, state %d", path, state);
+-  if (g_strcmp0 (path, self->active_call) == 0) {
+-
+-    self->incoming = state == PHOSH_CALL_STATE_INCOMING;
+-    /* current active call became inactive */
+-    if (!is_active (state)) {
+-      g_debug ("No active call, was %s", path);
+-
+-      g_clear_pointer (&self->active_call, g_free);
+-      g_object_notify_by_pspec (G_OBJECT (self), props[PROP_ACTIVE_CALL]);
+-      /* TODO: pick new active call from list once calls supports multiple active calls */
++    if (rank >= best) {
++      best = rank;
++      selected = g_dbus_proxy_get_object_path (proxy);
+     }
+-    return;
+   }
+
+-  if (!is_active (state))
++  self->incoming = best == 3;
++  if (g_strcmp0 (selected, self->active_call) == 0)
+     return;
+
+-  /* New active call */
+   g_free (self->active_call);
+-  self->active_call = g_strdup (path);
+-  g_debug ("New active call %s", path);
+-  self->incoming = state == PHOSH_CALL_STATE_INCOMING;
+-
++  self->active_call = g_strdup (selected);
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_ACTIVE_CALL]);
+ }
+@@ -126,42 +115,52 @@
+
+ static void
+-on_call_proxy_new_for_bus_finish (GObject *source_object, GAsyncResult *res, gpointer data)
++sync_call (PhoshCallsManager *self, PhoshDBusCallsCall *proxy)
+ {
+-  const char *path;
+-  gboolean inbound;
+-  PhoshCallsManager *self;
+-  g_autoptr (PhoshDBusCallsCall) proxy = NULL;
++  const char *path = g_dbus_proxy_get_object_path (G_DBUS_PROXY (proxy));
++  PhoshCallState state = phosh_dbus_calls_call_get_state (proxy);
++  g_autoptr (GVariant) hints = NULL;
+   g_autoptr (PhoshCall) call = NULL;
+-  g_autoptr (GError) err = NULL;
++  gboolean visible = TRUE;
+
+-  proxy = phosh_dbus_calls_call_proxy_new_for_bus_finish (res, &err);
+-  if (!proxy) {
+-    phosh_async_error_warn (err, "Failed to get call proxy");
++  if (g_hash_table_contains (self->calls, path)) {
++    select_active_call (self);
+     return;
+   }
+
+-  self = PHOSH_CALLS_MANAGER (data);
+-  path = g_dbus_proxy_get_object_path (G_DBUS_PROXY (proxy));
+-  if (g_hash_table_contains (self->calls, path)) {
+-    g_warning ("Already got a call with path %s", path);
++  /* Calls keeps a disconnected object around for the UI's grace
++   * period. Never alert on it, including on initial enumeration. */
++  if (state == PHOSH_CALL_STATE_DISCONNECTED || state == 0)
++    return;
++
++  /* Hints is optional on older versions of Calls. Read the proxy cache
++   * so the property and state come from the same ObjectManager update.
++   * Answering before the debounce timer fires must still show controls. */
++  hints = g_dbus_proxy_get_cached_property (G_DBUS_PROXY (proxy), "Hints");
++  if (hints && g_variant_is_of_type (hints, G_VARIANT_TYPE_VARDICT))
++    g_variant_lookup (hints, "ui-active", "b", &visible);
++  if (!visible && state == PHOSH_CALL_STATE_INCOMING)
+     return;
+-  }
+
+-  /* Wrap DBus proxy in PhoshCall */
+   call = phosh_call_new (proxy);
+-  g_object_set_data (G_OBJECT (proxy), "call", call);
+   g_hash_table_insert (self->calls, g_strdup (path), call);
+   g_list_store_append (self->calls_store, call);
++  select_active_call (self);
++  g_signal_emit (self, signals[CALL_ADDED], 0, path);
++}
+
+-  g_signal_connect_swapped (proxy,
+-                            "notify::state",
+-                            G_CALLBACK (on_call_state_changed),
+-                            self);
+-  on_call_state_changed (self, NULL, proxy);
+-
+-  inbound = phosh_dbus_calls_call_get_inbound (proxy);
+-  g_debug ("Added call %s, inbound: %d", path, inbound);
+
+-  g_signal_emit (self, signals[CALL_ADDED], 0, path);
++static void
++on_call_changed (PhoshCallsManager  *self,
++                 GVariant           *changed,
++                 const char * const *invalidated,
++                 PhoshDBusCallsCall *proxy)
++{
++  const char *path = g_dbus_proxy_get_object_path (G_DBUS_PROXY (proxy));
++  g_autoptr (GDBusInterface) current = NULL;
++
++  current = g_dbus_object_manager_get_interface (G_DBUS_OBJECT_MANAGER (self->om_client),
++                                                  path, "org.gnome.Calls.Call");
++  if (current == G_DBUS_INTERFACE (proxy))
++    sync_call (self, proxy);
+ }
+
+@@ -170,64 +169,40 @@
+ on_call_obj_added (PhoshCallsManager *self, GDBusObject *object)
+ {
+-  const char *path;
+-
+-  g_return_if_fail (PHOSH_IS_CALLS_MANAGER (self));
++  const char *path = g_dbus_object_get_object_path (object);
++  g_autoptr (PhoshDBusCallsCall) proxy = NULL;
+
+-  path = g_dbus_object_get_object_path (object);
+-  g_debug ("New call obj at %s", path);
+   if (!g_str_has_prefix (path, OBJECT_PATHS_CALLS_PREFIX))
+     return;
+
+-  phosh_dbus_calls_call_proxy_new_for_bus (G_BUS_TYPE_SESSION,
+-                                           G_DBUS_PROXY_FLAGS_NONE,
+-                                           BUS_NAME,
+-                                           path,
+-                                           self->cancel,
+-                                           on_call_proxy_new_for_bus_finish,
+-                                           self);
++  /* Reuse the managed proxy. A second asynchronous GetAll could arrive
++   * after removal, or even after the next owner reused this object path. */
++  proxy = phosh_dbus_object_get_calls_call (PHOSH_DBUS_OBJECT (object));
++  if (!proxy)
++    return;
++
++  /* Name-owner catch-up can enumerate objects already announced. */
++  g_signal_handlers_disconnect_by_func (proxy, on_call_changed, self);
++  g_signal_connect_object (proxy, "g-properties-changed",
++                           G_CALLBACK (on_call_changed), self, G_CONNECT_SWAPPED);
++  sync_call (self, proxy);
+ }
+
+
+ static void
+-remove_call_by_path (PhoshCallsManager *self, const char *path)
++on_call_obj_removed (PhoshCallsManager *self, GDBusObject *object)
+ {
++  const char *path = g_dbus_object_get_object_path (object);
+   PhoshCall *call;
+   guint pos;
+
+-  /* Disposes the call object by removing it from the list store and
+-     hash table thus disposing the proxy as well */
+   call = g_hash_table_lookup (self->calls, path);
+-  g_return_if_fail (call);
+-
+-  g_hash_table_remove (self->calls, path);
++  if (!call)
++    return;
+
+   g_return_if_fail (g_list_store_find (self->calls_store, call, &pos));
++  g_hash_table_remove (self->calls, path);
+   g_list_store_remove (self->calls_store, pos);
+-}
+-
+-
+-static void
+-on_call_obj_removed (PhoshCallsManager *self,
+-                     GDBusObject       *object)
+-{
+-  const char *path;
+-
+-  g_return_if_fail (PHOSH_IS_CALLS_MANAGER (self));
+-
+-  path = g_dbus_object_get_object_path (object);
+-  g_debug ("Call obj at %s gone", path);
+-  if (!g_str_has_prefix (path, OBJECT_PATHS_CALLS_PREFIX))
+-    return;
+-
+-  if (g_strcmp0 (path, self->active_call) == 0) {
+-    g_clear_pointer (&self->active_call, g_free);
+-    g_object_notify_by_pspec (G_OBJECT (self), props[PROP_ACTIVE_CALL]);
+-    /* TODO: pick new active call from list once calls supports multiple active calls */
+-  }
+-
+-  g_debug ("Removed call %s", path);
++  select_active_call (self);
+   g_signal_emit (self, signals[CALL_REMOVED], 0, path);
+-
+-  remove_call_by_path (self, path);
+ }
+
+--- a/src/lockscreen.c
++++ b/src/lockscreen.c
+@@ -671,14 +671,13 @@
+
+ static void
+-on_calls_call_added (PhoshLockscreen *self, const char *path)
++on_active_call_changed (PhoshLockscreen *self, GParamSpec *pspec, PhoshCallsManager *manager)
+ {
+-  PhoshLockscreenPrivate *priv;
++  PhoshLockscreenPrivate *priv = phosh_lockscreen_get_instance_private (self);
++  const char *path = phosh_calls_manager_get_active_call_handle (manager);
+
+-  g_return_if_fail (PHOSH_IS_LOCKSCREEN (self));
+-  priv = phosh_lockscreen_get_instance_private (self);
+-  g_return_if_fail (PHOSH_IS_CALLS_MANAGER (priv->calls_manager));
++  if (!path || g_strcmp0 (priv->active, path) == 0)
++    return;
+
+   update_active_call (self, path);
+-
+   hdy_deck_set_visible_child (priv->deck, GTK_WIDGET (priv->box_call_display));
+ }
+@@ -699,6 +698,11 @@
+     return;
+
+-  g_clear_pointer (&priv->active, g_free);
++  if (phosh_calls_manager_get_active_call_handle (priv->calls_manager)) {
++    on_active_call_changed (self, NULL, priv->calls_manager);
++    return;
++  }
+
++  g_clear_pointer (&priv->active, g_free);
++  cui_call_display_set_call (priv->call_display, NULL);
+   hdy_deck_set_visible_child (priv->deck, GTK_WIDGET (priv->box_info));
+ }
+@@ -808,9 +812,21 @@
+                                 GtkListBox      *list)
+ {
+-  PhoshLockscreenPrivate *priv;
++  PhoshLockscreenPrivate *priv = phosh_lockscreen_get_instance_private (self);
++  g_autoptr (PhoshCall) call = NULL;
++  g_autoptr (GDBusProxy) proxy = NULL;
++  const char *path;
++
++  /* A row may represent a different caller than the foreground call.
++   * Check identity as well as the path in case the service restarted. */
++  g_object_get (row, "call", &call, NULL);
++  if (!call || cui_call_get_state (CUI_CALL (call)) == CUI_CALL_STATE_DISCONNECTED)
++    return;
+
+-  g_return_if_fail (PHOSH_IS_LOCKSCREEN (self));
+-  priv = phosh_lockscreen_get_instance_private (self);
++  g_object_get (call, "dbus-proxy", &proxy, NULL);
++  path = g_dbus_proxy_get_object_path (proxy);
++  if (phosh_calls_manager_get_call (priv->calls_manager, path) != call)
++    return;
+
++  update_active_call (self, path);
+   hdy_deck_set_visible_child (priv->deck, GTK_WIDGET (priv->box_call_display));
+ }
+@@ -924,6 +940,6 @@
+
+   g_signal_connect_object (priv->calls_manager,
+-                           "call-added",
+-                           G_CALLBACK (on_calls_call_added),
++                           "notify::active-call",
++                           G_CALLBACK (on_active_call_changed),
+                            self,
+                            G_CONNECT_SWAPPED);
+--- a/src/call.c
++++ b/src/call.c
+@@ -155,5 +155,5 @@
+       g_strcmp0 (name, "id") == 0 ||
+       g_strcmp0 (name, "display-name") == 0 ||
+-      g_strcmp0 (name, "can-dtmf")) {
++      g_strcmp0 (name, "can-dtmf") == 0) {
+     g_object_notify (G_OBJECT (self), name);
+   }
+--- a/src/call-notification.c
++++ b/src/call-notification.c
+@@ -215,4 +215,7 @@
+
+   switch (property_id) {
++  case PROP_CALL:
++    g_value_set_object (value, self->call);
++    break;
+   case PROP_ACTIVE:
+     g_value_set_boolean (value, self->active);
