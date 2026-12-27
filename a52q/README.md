@@ -104,7 +104,14 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 | Main Photo · 16 MP | The rear camera chooses one, three or five frames according to the light. HDR stays off. |
 | Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
 | Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
+| Main Pro · 16 MP | Choose a shutter speed and ISO together. Set focus and white balance if needed. |
 | Main Panorama | Tap **Open camera**, then **Start sweep**. Turn slowly left or right, then tap **Finish**. The app needs at least two matching views. It stops automatically after 12 views or 30 seconds. |
+
+In **Main Pro**, select 1/40 to 1/4000 s and ISO 50 to 800 from the menus. The preview restarts when a setting changes. **Reset** selects 1/50 s, ISO 200, autofocus and automatic white balance. Focus distances are estimates. The [helper](photos/pro.py) checks exposure, gain, manual lens commands and selected white balance gains before saving. The JPEG records the measured exposure time and selected ISO.
+
+The installer copies the helper. The app only offers Pro with a valid private `pro.json` beside it in `~/.local/lib/a52-photo-ui`. The conversion between ISO and gain and the focus endpoints are specific to the installed driver. The optional [white balance presets](recording/white_balance.py) use the existing private A52 Video profile. Neither profile is included here.
+
+On 27 December the [installed app test](tests/test-photo-pro-ui.py) on December review27 changed the preview from 1/1000 to 1/100 s and saved a 4624 × 3468 JPEG at ISO 400. The reported exposure was 9.997 ms. The last focus write matched the 1 m setting and the processing gains matched the 6500 K preset. A separate command used 1/40 s, ISO 800 and the closest focus setting. Both JPEGs decoded. This checks settings and file output. Sharpness, color accuracy, touch and longer exposures remain open. [Offline tests](tests/test-photo-pro.py) cover mismatched settings and EXIF.
 
 To include Panorama in a fresh installation, build the [stitcher](photos/panorama.c) on an ARM64 builder or cross-compile it with an ARM64 compiler. Place the resulting file beside [panorama.py](photos/panorama.py) before running the installer. From this directory on the builder, run
 
@@ -128,6 +135,7 @@ For terminal capture choose a new name each time.
 ~/.local/bin/a52-photo --mode photo photo.jpg
 ~/.local/bin/a52-photo --mode night night.jpg
 ~/.local/bin/a52-photo --mode hdr hdr.jpg
+~/.local/bin/a52-photo --mode pro --shutter 100 --iso 400 --focus 1 --kelvin 6500 pro.jpg
 ```
 
 On 27 December 2026 the Main and Front full-resolution files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. For Main and Front, the [command](photos/a52-photo) meters at preview size before switching to the full sensor mode. The full-resolution modes use one frame. Flash stays off in every mode. The command records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
@@ -138,7 +146,7 @@ On the December system, the [HDR shutter](photos/a52_photo.py) saved a 4624 × 3
 
 The private December helper is selected by a service drop-in named `50-a52q-hdr.conf` under `/usr/lib/systemd/system/a52q-mf@.service.d/`. The app shows HDR only when that file exists. The public package does not include this helper or its vendor libraries.
 
-The command requires the updated review27 image processor driver, private camera files and the matching library in `~/.local/lib/a52-photo-8bd7283`. The library lives in the shared home. The kernel loads the updated driver separately. The 16 MP modes also need the separate still metering socket and merge service. They reject failed merges before saving. The public script needs Python 3, libcamera’s `cam`, FFmpeg and a destination that supports hard links. [Synthetic tests](tests/test-photo.py) cover orientation, exposure and incomplete or conflicting files. The usual camera app still has no full-resolution mode.
+The command requires the updated review27 image processor driver, private camera files and the matching library in `~/.local/lib/a52-photo-8bd7283`. The library lives in the shared home. The kernel loads the updated driver separately. The Photo, Night and HDR modes also need the separate still metering socket and merge service. They reject failed merges before saving. The public script needs Python 3, libcamera’s `cam`, FFmpeg and a destination that supports hard links. [Synthetic tests](tests/test-photo.py) cover orientation, exposure and incomplete or conflicting files. The usual camera app still has no full-resolution mode.
 
 ## Full-resolution raw photos
 
