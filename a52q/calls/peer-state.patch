@@ -25,16 +25,16 @@
 +               gpointer         data)
 +{
 +  CuiCallDisplay *self = data;
-+  g_autoptr (GVariant) props = NULL;
++  g_autoptr (GVariant) changed = NULL;
 +  guint value;
 +
 +  if (!self->call || !g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sa{sv}as)")))
 +    return;
 +
-+  props = g_variant_get_child_value (parameters, 1);
-+  if (g_variant_lookup (props, "MicState", "u", &value))
++  changed = g_variant_get_child_value (parameters, 1);
++  if (g_variant_lookup (changed, "MicState", "u", &value))
 +    show_audio_state (self, self->mute, value == CALL_AUDIO_MIC_OFF);
-+  if (g_variant_lookup (props, "SpeakerState", "u", &value))
++  if (g_variant_lookup (changed, "SpeakerState", "u", &value))
 +    show_audio_state (self, self->speaker, value == CALL_AUDIO_SPEAKER_ON);
 +}
 +

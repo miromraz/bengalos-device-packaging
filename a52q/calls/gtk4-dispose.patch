@@ -1,0 +1,13 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -607,5 +607,5 @@
+-  CuiCallDisplay *self = CUI_CALL_DISPLAY (object);
+-
+-  unwatch_audio (self);
+-
+-  GtkWidget *overlay = GTK_WIDGET (self->overlay);
++  CuiCallDisplay *self = CUI_CALL_DISPLAY (object);
++  GtkWidget *overlay;
++  unwatch_audio (self);
++
++  overlay = GTK_WIDGET (self->overlay);
