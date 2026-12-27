@@ -1,0 +1,213 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -80,4 +80,8 @@
+   GDBusConnection        *audio_bus;
+   guint                   audio_watch;
++  guint                   owner_watch;
++  char                   *audio_owner;
++  guint                   mic_revision;
++  guint                   speaker_revision;
+ };
+
+@@ -89,4 +93,6 @@
+   GWeakRef display;
+   guint generation;
++  guint mic_revision;
++  guint speaker_revision;
+   gboolean speaker;
+   gboolean requested;
+@@ -120,7 +126,10 @@
+     GtkToggleButton *button = request->speaker ? self->speaker : self->mute;
+
+-    if (success)
+-      show_audio_state (self, button, request->requested);
+-    gtk_widget_set_sensitive (GTK_WIDGET (button), TRUE);
++    if (request->speaker ? request->speaker_revision == self->speaker_revision :
++                           request->mic_revision == self->mic_revision) {
++      if (success)
++        show_audio_state (self, button, request->requested);
++      gtk_widget_set_sensitive (GTK_WIDGET (button), TRUE);
++    }
+   }
+   g_weak_ref_clear (&request->display);
+@@ -134,4 +143,103 @@
+ #define CALL_AUDIO_BUS "org.mobian_project.CallAudio"
+
++#define CALL_AUDIO_PATH "/org/mobian_project/CallAudio"
++
++static void
++audio_value (CuiCallDisplay *self, gboolean speaker, guint value)
++{
++  GtkToggleButton *button = speaker ? self->speaker : self->mute;
++
++  if (speaker)
++    self->speaker_revision++;
++  else
++    self->mic_revision++;
++
++  show_audio_state (self, button, speaker ? value == CALL_AUDIO_SPEAKER_ON :
++                                          value == CALL_AUDIO_MIC_OFF);
++  gtk_widget_set_sensitive (GTK_WIDGET (button), value == 0 || value == 1);
++}
++
++
++static void
++audio_snapshot (GObject *object, GAsyncResult *result, gpointer data)
++{
++  AudioRequest *request = data;
++  g_autoptr (CuiCallDisplay) self = g_weak_ref_get (&request->display);
++  g_autoptr (GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (object), result, NULL);
++
++  if (reply && self && self->call && self->audio_generation == request->generation) {
++    g_autoptr (GVariant) snapshot = g_variant_get_child_value (reply, 0);
++    guint value;
++
++    if (request->mic_revision == self->mic_revision &&
++        g_variant_lookup (snapshot, "MicState", "u", &value))
++      audio_value (self, FALSE, value);
++    if (request->speaker_revision == self->speaker_revision &&
++        g_variant_lookup (snapshot, "SpeakerState", "u", &value))
++      audio_value (self, TRUE, value);
++  }
++  g_weak_ref_clear (&request->display);
++  g_free (request);
++}
++
++
++static void
++sync_audio_buttons (CuiCallDisplay *self)
++{
++  AudioRequest *request;
++
++  self->audio_generation++;
++  audio_value (self, FALSE, CALL_AUDIO_MIC_UNKNOWN);
++  audio_value (self, TRUE, CALL_AUDIO_SPEAKER_UNKNOWN);
++  if (!self->audio_owner)
++    return;
++
++  /* A replacement need not emit a signal for the initial values. Read
++   * only from this owner. A newer signal wins for its own property. */
++  request = g_new0 (AudioRequest, 1);
++  g_weak_ref_init (&request->display, self);
++  request->generation = self->audio_generation;
++  request->mic_revision = self->mic_revision;
++  request->speaker_revision = self->speaker_revision;
++  g_dbus_connection_call (self->audio_bus, self->audio_owner, CALL_AUDIO_PATH,
++                          "org.freedesktop.DBus.Properties", "GetAll",
++                          g_variant_new ("(s)", CALL_AUDIO_BUS), G_VARIANT_TYPE ("(a{sv})"),
++                          G_DBUS_CALL_FLAGS_NO_AUTO_START, 3000, NULL, audio_snapshot, request);
++}
++
++
++static void
++audio_appeared (GDBusConnection *bus, const char *name, const char *owner, gpointer data)
++{
++  CuiCallDisplay *self = data;
++
++  g_free (self->audio_owner);
++  self->audio_owner = g_strdup (owner);
++  sync_audio_buttons (self);
++}
++
++
++static void
++audio_vanished (GDBusConnection *bus, const char *name, gpointer data)
++{
++  CuiCallDisplay *self = data;
++  static gint64 last_attempt;
++  gint64 now = g_get_monotonic_time ();
++
++  g_clear_pointer (&self->audio_owner, g_free);
++  sync_audio_buttons (self);
++
++  /* One activation per outage, shared across the visible and held calls.
++   * Do not spin if the activated service exits immediately. */
++  if (bus && self->call && (!last_attempt || now - last_attempt >= 3 * G_USEC_PER_SEC)) {
++    last_attempt = now;
++    g_dbus_connection_call (bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++                            "org.freedesktop.DBus", "StartServiceByName",
++                            g_variant_new ("(su)", CALL_AUDIO_BUS, 0u), G_VARIANT_TYPE ("(u)"),
++                            G_DBUS_CALL_FLAGS_NONE, 3000, NULL, NULL, NULL);
++  }
++}
++
++
+ static void
+ audio_changed (GDBusConnection *bus,
+@@ -145,14 +253,27 @@
+   CuiCallDisplay *self = data;
+   g_autoptr (GVariant) changed = NULL;
++  g_autoptr (GVariant) invalid = NULL;
++  GVariantIter iter;
++  const char *key;
+   guint value;
+
+-  if (!self->call || !g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sa{sv}as)")))
++  if (!self->call || !self->audio_owner || g_strcmp0 (sender, self->audio_owner) ||
++      !g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sa{sv}as)")))
+     return;
+
++  invalid = g_variant_get_child_value (parameters, 2);
++  g_variant_iter_init (&iter, invalid);
++  while (g_variant_iter_next (&iter, "&s", &key)) {
++    if (g_str_equal (key, "MicState") || g_str_equal (key, "SpeakerState")) {
++      sync_audio_buttons (self);
++      break;
++    }
++  }
++
+   changed = g_variant_get_child_value (parameters, 1);
+   if (g_variant_lookup (changed, "MicState", "u", &value))
+-    show_audio_state (self, self->mute, value == CALL_AUDIO_MIC_OFF);
++    audio_value (self, FALSE, value);
+   if (g_variant_lookup (changed, "SpeakerState", "u", &value))
+-    show_audio_state (self, self->speaker, value == CALL_AUDIO_SPEAKER_ON);
++    audio_value (self, TRUE, value);
+ }
+
+@@ -171,6 +292,9 @@
+     g_dbus_connection_signal_subscribe (self->audio_bus, CALL_AUDIO_BUS,
+                                         "org.freedesktop.DBus.Properties", "PropertiesChanged",
+-                                        "/org/mobian_project/CallAudio", CALL_AUDIO_BUS,
++                                        CALL_AUDIO_PATH, CALL_AUDIO_BUS,
+                                         G_DBUS_SIGNAL_FLAGS_NONE, audio_changed, self, NULL);
++  self->owner_watch =
++    g_bus_watch_name_on_connection (self->audio_bus, CALL_AUDIO_BUS, G_BUS_NAME_WATCHER_FLAGS_NONE,
++                                    audio_appeared, audio_vanished, self, NULL);
+ }
+
+@@ -179,4 +303,7 @@
+ unwatch_audio (CuiCallDisplay *self)
+ {
++  self->audio_generation++;
++  g_clear_handle_id (&self->owner_watch, g_bus_unwatch_name);
++  g_clear_pointer (&self->audio_owner, g_free);
+   if (self->audio_watch) {
+     g_dbus_connection_signal_unsubscribe (self->audio_bus, self->audio_watch);
+@@ -189,19 +316,4 @@
+ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+ static void
+-sync_audio_buttons (CuiCallDisplay *self)
+-{
+-  gboolean ready = call_audio_is_inited ();
+-
+-  self->audio_generation++;
+-  show_audio_state (self, self->speaker,
+-                    ready && call_audio_get_speaker_state () == CALL_AUDIO_SPEAKER_ON);
+-  show_audio_state (self, self->mute,
+-                    ready && call_audio_get_mic_state () == CALL_AUDIO_MIC_OFF);
+-  gtk_widget_set_sensitive (GTK_WIDGET (self->speaker), ready);
+-  gtk_widget_set_sensitive (GTK_WIDGET (self->mute), ready);
+-}
+-
+-
+-static void
+ request_audio (CuiCallDisplay *self, GtkToggleButton *button)
+ {
+@@ -222,4 +334,6 @@
+   g_weak_ref_init (&request->display, self);
+   request->generation = self->audio_generation;
++  request->mic_revision = self->mic_revision;
++  request->speaker_revision = self->speaker_revision;
+   request->requested = active;
+   request->speaker = button == self->speaker;

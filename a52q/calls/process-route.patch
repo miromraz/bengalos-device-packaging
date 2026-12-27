@@ -1,0 +1,126 @@
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -11,6 +11,9 @@
+ #include "cad-pulse.h"
+
+ #include <glib/gi18n.h>
++#include <glib/gstdio.h>
++#include <fcntl.h>
++#include <unistd.h>
+ #include <glib-object.h>
+ #include <pulse/pulseaudio.h>
+ #include <pulse/glib-mainloop.h>
+@@ -558,6 +561,67 @@
+  * sound card
+  ******************************************************************************/
+
++/* A new daemon has no in-memory history. Store only a media profile
++ * name while this A52 card is in voice mode. Never persist mute, gain,
++ * Pulse indices or caller information. */
++static char *voice_return_file(CadPulse *self)
++{
++    const char *runtime = g_getenv("XDG_RUNTIME_DIR");
++
++    if (!runtime || !g_path_is_absolute(runtime) ||
++        g_strcmp0(self->card_name, "alsa_card.platform-sound"))
++        return NULL;
++    return g_build_filename(runtime, "a52q-call-return", NULL);
++}
++
++static void save_return(CadPulse *self)
++{
++    const char *name = self->saved_hifi ? self->saved_hifi : self->observed_hifi;
++    g_autofree char *path = voice_return_file(self);
++
++    if (path && name && g_str_has_prefix(name, SND_USE_CASE_VERB_HIFI) &&
++        strlen(name) < 256 &&
++        !g_file_set_contents_full(path, name, -1, G_FILE_SET_CONTENTS_CONSISTENT,
++                                  0600, NULL))
++        g_debug("Could not save the previous media profile");
++}
++
++static void clear_return(CadPulse *self)
++{
++    g_autofree char *path = voice_return_file(self);
++
++    if (path)
++        g_unlink(path);
++}
++
++static void load_return(CadPulse *self)
++{
++    g_autofree char *path = voice_return_file(self);
++    char name[257];
++    ssize_t len;
++    int fd;
++    struct stat st;
++
++    if (!path || self->saved_hifi || !self->has_voice_profile ||
++        self->audio_mode != CALL_AUDIO_MODE_CALL)
++        return;
++
++    fd = g_open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0);
++    if (fd < 0)
++        return;
++    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
++        !(st.st_mode & 0077) && st.st_size > 0 && st.st_size < 256) {
++        len = read(fd, name, sizeof(name) - 1);
++        if (len == st.st_size) {
++            name[len] = '\0';
++            /* select_profile also checks exact membership and availability. */
++            if (g_str_has_prefix(name, SND_USE_CASE_VERB_HIFI) && strlen(name) == len)
++                self->saved_hifi = g_strdup(name);
++        }
++    }
++    close(fd);
++}
++
+ /* WirePlumber can select Voice Call before the dialler enters call
+  * mode. Keep the last observed media route separately from any
+  * in-flight request. Do not select ports from this notification. */
+@@ -578,6 +642,7 @@
+             g_free(self->observed_hifi);
+             self->observed_hifi = g_strdup(name);
+         }
++        clear_return(self);
+         /* An external return supersedes the dialler's old route. */
+         g_clear_pointer(&self->saved_hifi, g_free);
+         if (self->speaker_state == CALL_AUDIO_SPEAKER_ON) {
+@@ -586,6 +651,8 @@
+         }
+         mode = CALL_AUDIO_MODE_DEFAULT;
+     } else if (g_str_has_prefix(name, SND_USE_CASE_VERB_VOICECALL)) {
++        if (self->audio_mode != CALL_AUDIO_MODE_CALL)
++            save_return(self);
+         mode = CALL_AUDIO_MODE_CALL;
+     } else {
+         return;
+@@ -694,6 +761,7 @@
+     }
+
+     resume_route(self);
++    load_return(self);
+     g_debug("CARD:   %s voice profile", self->has_voice_profile ? "has" : "doesn't have");
+
+     /* Found a suitable card, let's prepare the sink/source */
+@@ -817,6 +885,7 @@
+         break;
+     case PA_SUBSCRIPTION_EVENT_CARD:
+         if (idx == self->card_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++            clear_return(self);
+             forget_card(self);
+         } else if (self->card_id < 0 && kind == PA_SUBSCRIPTION_EVENT_NEW) {
+             g_debug("card %u added, but no valid card detected yet, retrying...", idx);
+@@ -1090,9 +1159,12 @@
+     guint mode = first->value;
+     CadPulseOperation *next;
+
++    if (ok && mode == CALL_AUDIO_MODE_DEFAULT)
++        clear_return(self);
+     if (ok && self->prior_hifi) {
+         g_free(self->saved_hifi);
+         self->saved_hifi = g_steal_pointer(&self->prior_hifi);
++        save_return(self);
+     }
+     g_clear_pointer(&self->prior_hifi, g_free);
+     g_clear_pointer(&self->target_profile, g_free);

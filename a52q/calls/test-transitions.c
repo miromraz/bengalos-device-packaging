@@ -384,6 +384,54 @@ int main(void)
         state.card_name = g_strdup("internal");
     }
     forget_card(&state);
+#ifdef PROCESS_ROUTE
+    {
+        g_autofree char *dir = g_dir_make_tmp("cad-owner-XXXXXX", NULL);
+        g_autofree char *path = NULL;
+        struct stat st;
+
+        assert(dir && g_setenv("XDG_RUNTIME_DIR", dir, TRUE));
+        state.card_name = g_strdup("alsa_card.platform-sound");
+        state.card_id = 17;
+        state.has_voice_profile = TRUE;
+        state.audio_mode = CALL_AUDIO_MODE_DEFAULT;
+        state.observed_hifi = g_strdup(two.name);
+        path = voice_return_file(&state);
+        assert(path && !g_file_test(path, G_FILE_TEST_EXISTS));
+        observe_profile(state.ctx, &card, 0, &state);
+        assert(g_stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
+        forget_card(&state);
+        state.card_name = g_strdup("another-card");
+        state.audio_mode = CALL_AUDIO_MODE_CALL;
+        state.has_voice_profile = TRUE;
+        load_return(&state);
+        assert(!state.saved_hifi);
+        g_free(state.card_name);
+        state.card_name = g_strdup("alsa_card.platform-sound");
+        state.card_id = 17;
+        state.audio_mode = CALL_AUDIO_MODE_DEFAULT;
+        load_return(&state);
+        assert(!state.saved_hifi);
+        state.audio_mode = CALL_AUDIO_MODE_CALL;
+        load_return(&state);
+        assert(!g_strcmp0(state.saved_hifi, two.name));
+        g_clear_pointer(&state.saved_hifi, g_free);
+        assert(g_chmod(path, 0644) == 0);
+        load_return(&state);
+        assert(!state.saved_hifi);
+        assert(g_chmod(path, 0600) == 0);
+        assert(g_file_set_contents(path, "Voice Call", -1, NULL));
+        load_return(&state);
+        assert(!state.saved_hifi);
+        save_return(&state);
+        card.active_profile2 = &one;
+        observe_profile(state.ctx, &card, 0, &state);
+        assert(!g_file_test(path, G_FILE_TEST_EXISTS));
+        forget_card(&state);
+        assert(g_rmdir(dir) == 0);
+        puts("PASS process replacement, private route, wrong card, desktop and invalid state");
+    }
+#endif
     puts("PASS route recovery, changed index, unavailable profile, other card and fresh desktop");
 #endif
 #else
