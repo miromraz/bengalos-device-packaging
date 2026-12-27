@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Take one full-resolution A52 JPEG. Hold the phone upright."""
+"""Take one A52 JPEG. Hold the phone upright and still."""
 import argparse
 import os
 from pathlib import Path
@@ -17,6 +17,8 @@ CAMERAS = {
     'main': ('ac4a000', '2d', 9248, 6936, 6),
     'front': ('ac4b000', '1a', 6528, 4896, 8),
 }
+HDR_MODE = {'photo': 0, 'night': 4}
+PHOTO_SIZE = (4624, 3468)
 
 
 def exif(orientation, exposure):
@@ -33,12 +35,49 @@ def exif(orientation, exposure):
     return b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body
 
 
-def acquire(folder, camera):
-    port, addr, w, h, _ = CAMERAS[camera]
+def confirmed_frames(mode, log, exposure):
+    """Check the decision and the completed image path in the pinned CAMSS runtime."""
+    if ('Stock 3A daemon, pipeline delay ' not in log
+            or 'using the built-in AE' in log or 'keeping the preview exposure' in log):
+        raise ValueError('Samsung exposure control was unavailable')
+    if re.search(r'taking (?:one|the first)|No photos merged|invalid file descriptor|'
+                 r'\bERROR\b|\bFATAL\b|Native RAW ', log):
+        raise ValueError('camera reported an error or used a fallback')
+    choices = re.findall(r'Photo type 0x([0-9a-fA-F]+) at lux ', log)
+    if len(choices) != 1:
+        raise ValueError('expected one photo decision')
+    kind = int(choices[0], 16)
+    icp = log.count('ICP still: gain ')
+    if mode == 'photo' and kind == 0:
+        if icp != 1 or ' photo: ' in log:
+            raise ValueError('single frame was not confirmed')
+        return 1
+    if mode == 'night' and kind == 0xbc:
+        # The decision precedes the memory check, which can reduce 12 to 6.
+        path, allowed, done = 'Night', (6, 12), 'merged in'
+    elif mode == 'photo' and kind in (0x53, 0x55):
+        path, allowed, done = 'MFNR', (kind & 15,), 'finished'
+    else:
+        raise ValueError(f'camera did not select {mode} mode, try a different light level')
+
+    bursts = re.findall(r'(\w+) photo: (\d+) frames of (\d+(?:\.\d+)?) ms, ISO ', log)
+    completed = re.findall(r'(\w+) photo: (merged in|finished) \d+ ms\b', log)
+    # Night still needs ICP processing after the raw merge. MFNR outputs NV12 directly.
+    if (len(bursts) != 1 or completed != [(path, done)] or icp != int(mode == 'night')
+            or 'HDR photo: ' in log):
+        raise ValueError(f'{path} merge was not confirmed')
+    name, frames, shutter = bursts[0]
+    if name != path or int(frames) not in allowed or round(float(shutter) * 1000) != exposure:
+        raise ValueError(f'{path} frame count or exposure mismatch')
+    return int(frames)
+
+
+def acquire(folder, camera, mode, w, h):
+    port, addr, *_ = CAMERAS[camera]
     for part in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'ipa/ipa_camss.so',
                  'ipa/ipa_camss.so.sign', 'camss_ipa_proxy', 'tools/cameras/cams4/still.py'):
         if not (RUNTIME / part).is_file():
-            raise ValueError('the full-resolution A52 camera runtime is missing')
+            raise ValueError('the A52 camera runtime is missing')
     env = dict(PATH='/usr/bin:/bin', HOME=str(folder), TMPDIR=str(folder),
                XDG_RUNTIME_DIR=os.environ.get('XDG_RUNTIME_DIR', str(folder)),
                PYTHONDONTWRITEBYTECODE='1', LD_LIBRARY_PATH=str(RUNTIME),
@@ -46,22 +85,38 @@ def acquire(folder, camera):
                LIBCAMERA_IPA_PROXY_PATH=str(RUNTIME),
                LIBCAMERA_A52Q_TOOLS=str(RUNTIME / 'tools'),
                LIBCAMERA_A52Q_CACHE=str(folder), LIBCAMERA_CAMSS_CAMERAS='front',
-               LIBCAMERA_PIPELINES_MATCH_LIST='camss', LIBCAMERA_CAMSS_FULL_SIZE='native',
+               LIBCAMERA_PIPELINES_MATCH_LIST='camss',
                LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung')
+    options = []
+    if mode == 'native':
+        env['LIBCAMERA_CAMSS_FULL_SIZE'] = 'native'
+    else:
+        env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock',
+                   LIBCAMERA_CAMSS_PHOTO='auto', LIBCAMERA_A52Q_IPE='multi',
+                   LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
+        (folder / 'mode.yaml').write_text(f'frames:\n  - 0:\n      HdrMode: {HDR_MODE[mode]}\n')
+        options.append('--script=mode.yaml')
     camera_id = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
     shot = subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream',
                            f'role=still,width={w},height={h},pixelformat=NV12',
-                           '--strict-formats', '--capture=1', '--metadata', '--file=still.bin'],
+                           '--strict-formats', *options, '--capture=1', '--metadata', '--file=still.bin'],
                           cwd=folder, env=env, timeout=60, capture_output=True,
                           text=True, errors='replace')
     if shot.returncode:
         raise ValueError('capture failed, close other camera apps and check the ICP driver')
-    values = re.findall(r'\bExposureTime = ([1-9]\d*)\b', shot.stdout)
-    if f'Native RAW {w}x{h} ' not in shot.stderr or len(values) != 1:
-        raise ValueError('native capture was not confirmed')
+    values = re.findall(r'^[ \t]*ExposureTime = (.*)$', shot.stdout, re.M)
+    if len(values) != 1 or not re.fullmatch(r'[1-9]\d*', values[0]):
+        raise ValueError('missing or ambiguous exposure time')
+    exposure = int(values[0])
+    if mode == 'native':
+        if f'Native RAW {w}x{h} ' not in shot.stderr:
+            raise ValueError('native capture was not confirmed')
+        frames = 1
+    else:
+        frames = confirmed_frames(mode, shot.stderr, exposure)
     if '3A converged after ' not in shot.stderr:
         print('Warning: exposure did not settle before capture', file=sys.stderr)
-    return int(values[0])
+    return exposure, frames
 
 
 def develop(folder, w, h, orientation, exposure, dest):
@@ -88,32 +143,40 @@ def develop(folder, w, h, orientation, exposure, dest):
         os.fsync(out.fileno())
 
 
-def capture(camera, output, landscape=False):
+def capture(camera, output, landscape=False, mode='native'):
+    if mode != 'native' and camera != 'main':
+        raise ValueError('photo and night modes require the main camera')
     if output.suffix.lower() not in ('.jpg', '.jpeg'):
         raise ValueError('choose a .jpg or .jpeg filename')
     if os.path.lexists(output):
         raise FileExistsError('destination already exists')
     _, _, w, h, orientation = CAMERAS[camera]
+    if mode != 'native':
+        w, h = PHOTO_SIZE
     scratch = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
     if shutil.disk_usage(scratch).free < w * h * 3:
         raise OSError('insufficient temporary space')
     with tempfile.TemporaryDirectory(dir=scratch, prefix='a52-photo-') as tmp, \
             tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as stage:
         folder = Path(tmp)
-        exposure = acquire(folder, camera)
+        exposure, frames = acquire(folder, camera, mode, w, h)
         dest = Path(stage) / 'new.jpg'
         develop(folder, w, h, 1 if landscape else orientation, exposure, dest)
         os.link(dest, output)
-    print(f'Saved {camera} {w} × {h} JPEG ({exposure} µs) to {output}')
+    count = '1 frame' if frames == 1 else f'{frames} frames'
+    print(f'Saved {camera} {mode} {w} × {h} JPEG ({count}, {exposure} µs) to {output}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera', choices=CAMERAS, default='main')
+    parser.add_argument('--mode', choices=('native', *HDR_MODE), default='native',
+                        help='native (default) uses full resolution. Main camera at 16 MP '
+                             'supports photo (1, 3 or 5 frames) and night (12 or 6 in low light).')
     parser.add_argument('--landscape', action='store_true', help='leave sensor orientation unchanged')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     try:
-        capture(args.camera, args.output, args.landscape)
+        capture(args.camera, args.output, args.landscape, args.mode)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Photo failed: {error}\n')

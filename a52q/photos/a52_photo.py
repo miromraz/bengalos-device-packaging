@@ -16,13 +16,17 @@ from gi.repository import Gdk, GLib, Gtk
 import gst_run
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
-LENSES = {'main': ('Main · 64 MP', 'ac4a000', '2d'),
-          'front': ('Front · 32 MP', 'ac4b000', '1a')}
+LENSES = {'main': ('ac4a000', '2d'), 'front': ('ac4b000', '1a')}
+# Label, preview lens, optional JPEG helper mode. Keep native as the default.
+CHOICES = (('Main · 64 MP', 'main', None),
+           ('Front · 32 MP', 'front', None),
+           ('Main Photo · 16 MP', 'main', 'photo'),
+           ('Main Night · 16 MP', 'main', 'night'))
 WIDTH, HEIGHT = 360, 480
 
 
 def viewfinder(lens):
-    _, port, addr = LENSES[lens]
+    port, addr = LENSES[lens]
     path = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
     rotate = '90r' if lens == 'main' else '90l ! videoflip video-direction=horiz'
     return f'''libcamerasrc camera-name="{path}" !
@@ -39,14 +43,17 @@ def pictures():
     return Path(folder or Path.home() / 'Pictures') / 'A52 Photo'
 
 
-def save(lens):
+def save(lens, mode=None):
     folder = pictures()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    name = datetime.now().strftime(f'A52-{lens}-%Y%m%d-%H%M%S-%f.jpg')
+    prefix = f'{lens}-{mode}' if mode else lens
+    name = datetime.now().strftime(f'A52-{prefix}-%Y%m%d-%H%M%S-%f.jpg')
     output = folder / name
     # The helper bounds the camera and encoder separately and cleans its scratch.
-    subprocess.run([COMMAND, '--camera', lens, output], check=True,
-                   stdout=subprocess.DEVNULL)
+    args = [COMMAND, '--camera', lens]
+    if mode:
+        args.extend(['--mode', mode])
+    subprocess.run([*args, output], check=True, stdout=subprocess.DEVNULL)
     return output
 
 
@@ -70,7 +77,7 @@ class Photo(Gtk.Application):
         self.window.connect('unmap', self.hidden)
         self.window.connect('realize', self.watch)
         bar = Gtk.HeaderBar()
-        self.lens = Gtk.DropDown.new_from_strings([v[0] for v in LENSES.values()])
+        self.lens = Gtk.DropDown.new_from_strings([label for label, _, _ in CHOICES])
         self.lens.connect('notify::selected', self.switch)
         bar.set_title_widget(self.lens)
         self.window.set_titlebar(bar)
@@ -121,7 +128,12 @@ class Photo(Gtk.Application):
 
     def switch(self, *_):
         if self.mode == 'preview':
-            self.halt('switch', 'Switching camera…')
+            _, lens, mode = CHOICES[self.lens.get_selected()]
+            if lens == self.camera:
+                # All Main still modes use the same live stream.
+                self.capture_mode = mode
+            else:
+                self.halt('switch', 'Switching camera…')
 
     def halt(self, mode, text):
         self.mode = mode
@@ -139,7 +151,7 @@ class Photo(Gtk.Application):
 
     def open_preview(self):
         self.controls(False)
-        self.camera = tuple(LENSES)[self.lens.get_selected()]
+        _, self.camera, self.capture_mode = CHOICES[self.lens.get_selected()]
         self.stop = threading.Event()
         self.last = self.frame = None
         self.mode = 'preview'
@@ -151,7 +163,7 @@ class Photo(Gtk.Application):
         text = None
         try:
             if capture:
-                output = save(self.camera)
+                output = save(self.camera, self.capture_mode)
                 text = 'Saved in ' + output.parent.name + '\n' + output.name
             else:
                 os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front'

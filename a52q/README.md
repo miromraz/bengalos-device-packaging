@@ -45,9 +45,18 @@ aarch64-linux-gnu-strip --strip-unneeded -o libgeoclue-2.so.0 client-build/libge
 
 The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gnome-maps/`. Keep the distribution’s system copy intact. The patch applies to Red Hat’s LGPL-2.1-or-later client code by Zeeshan Ali (Khattak). AI assistance was used to develop and test the change.
 
-## Full-resolution JPEG photos
+<a id="full-resolution-jpeg-photos"></a>
 
-On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. Select **Main · 64 MP** or **Front · 32 MP**, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+## JPEG photos
+
+On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. Choose a mode, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+
+| Mode | When to use it |
+| --- | --- |
+| Main · 64 MP | Full resolution on the rear camera. This is the default. |
+| Front · 32 MP | Full resolution on the selfie camera. |
+| Main Photo · 16 MP | The rear camera chooses one, three or five frames according to the light. HDR stays off. |
+| Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
 
 The [launcher](photos/a52_photo.py) needs the installed command below. It uses GTK 4, PyGObject, GStreamer with the libcamera plugin and the [preview helper](recording/gst_run.py). With those in place, run [install-photo-ui.sh](photos/install-photo-ui.sh) as the desktop user. It validates the desktop entry and refuses to replace an existing installation. On 27 December the [GTK test](tests/test-photo-ui.py) switched from Main to Front and saved a 6528 × 4896 JPEG in temporary storage on the phone. The headless session simulated focus. Touch, background behavior and the normal Pictures folder remain untested.
 
@@ -56,11 +65,15 @@ For terminal capture choose a new name each time.
 ```sh
 ~/.local/bin/a52-photo main.jpg
 ~/.local/bin/a52-photo --camera front front.jpg
+~/.local/bin/a52-photo --mode photo photo.jpg
+~/.local/bin/a52-photo --mode night night.jpg
 ```
 
-On 27 December 2026 both files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. The [command](photos/a52-photo) meters at preview size, then takes a single full-resolution frame without flash. It records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
+On 27 December 2026 both full-resolution files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. The [command](photos/a52-photo) meters at preview size. The full-resolution modes use one frame. Flash stays off in all four modes. It records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
 
-The command requires the updated review27 image processor driver, private camera files and the matching library in `~/.local/lib/a52-photo-8bd7283`. These are installed separately on the September system. The public script also needs Python 3, libcamera’s `cam`, FFmpeg and a destination that supports hard links. [Synthetic tests](tests/test-photo.py) cover orientation, exposure and incomplete or conflicting files. The usual camera app still has no full-resolution mode.
+On the same system Main Photo combined five frames from the command line. After a normal reboot the GTK Night shutter combined twelve frames. Both saved 4624 × 3468 JPEGs at 250.33 ms per frame. Shadows were still nearly black. This test used temporary storage and simulated window focus.
+
+The command requires the updated review27 image processor driver, private camera files and the matching library in `~/.local/lib/a52-photo-8bd7283`. These are installed separately on the September system. The 16 MP modes also need the separate still metering socket and merge service. They reject failed merges before saving. The public script needs Python 3, libcamera’s `cam`, FFmpeg and a destination that supports hard links. [Synthetic tests](tests/test-photo.py) cover orientation, exposure and incomplete or conflicting files. The usual camera app still has no full-resolution mode.
 
 ## Full-resolution raw photos
 

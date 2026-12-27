@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Use synthetic frames, the real FFmpeg encoder and Pillow's independent decoder."""
+from contextlib import redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
 import runpy
@@ -14,6 +16,17 @@ from PIL import Image, ImageOps
 tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'photos/a52-photo'))
 capture = tool['capture']
 CAMERAS = {k: (v[0], v[1], 320, 240, v[4]) for k, v in tool['CAMERAS'].items()}
+METER = 'Stock 3A daemon, pipeline delay 3\n3A converged after 22 warm-up frames\n'
+ICP = 'ICP still: gain 2 lux 380\n'
+SINGLE = METER + 'Photo type 0x000 at lux 180\n' + ICP
+THREE = METER + '''Photo type 0x053 at lux 380
+MFNR photo: 3 frames of 80.001 ms, ISO 400
+MFNR photo: finished 1234 ms after its first frame
+'''
+NIGHT = METER + '''Photo type 0x0bc at lux 610
+Night photo: 12 frames of 250.33 ms, ISO 3200
+Night photo: merged in 1001 ms
+''' + ICP
 
 
 class Photo(unittest.TestCase):
@@ -26,9 +39,9 @@ class Photo(unittest.TestCase):
         self.enterContext(patch.dict(capture.__globals__, CAMERAS=CAMERAS))
 
     @staticmethod
-    def synth(folder, camera):
-        (folder / 'still.bin').write_bytes(bytes(range(240)) * 320 + bytes([128]) * 38400)
-        return 80001
+    def synth(folder, camera, mode, w, h):
+        (folder / 'still.bin').write_bytes(bytes(range(h)) * w + bytes([128]) * (w * h // 2))
+        return 80001, 1
 
     def test_round_trip(self):
         with patch.dict(capture.__globals__, acquire=self.synth):
@@ -55,18 +68,22 @@ class Photo(unittest.TestCase):
         with patch.dict(capture.__globals__, RUNTIME=self.root):
             with self.assertRaisesRegex(ValueError, 'runtime'):
                 capture('main', self.target)
-        def short(folder, camera):
+        for mode in ('photo', 'night'):
+            with self.assertRaisesRegex(ValueError, 'main camera'):
+                capture('front', self.target, mode=mode)
+
+        def short(folder, camera, mode, w, h):
             (folder / 'still.bin').write_bytes(b'x')
-            return 50000
+            return 50000, 1
         with patch.dict(capture.__globals__, acquire=short):
             with self.assertRaisesRegex(ValueError, 'incomplete'):
                 capture('main', self.target)
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_race(self):
-        def collision(folder, camera):
+        def collision(*args):
             self.target.write_bytes(b'owner')
-            return self.synth(folder, camera)
+            return self.synth(*args)
         with patch.dict(capture.__globals__, acquire=collision):
             with self.assertRaises(FileExistsError):
                 capture('main', self.target)
@@ -75,18 +92,94 @@ class Photo(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b'owner')
         self.assertEqual(list(self.root.iterdir()), [self.target])
 
-    def test_reject_binned(self):
+    def runtime(self):
+        runtime = self.root / 'runtime'
         for file in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'ipa/ipa_camss.so',
                      'ipa/ipa_camss.so.sign', 'camss_ipa_proxy', 'tools/cameras/cams4/still.py'):
-            (self.root / file).parent.mkdir(exist_ok=True, parents=True)
-            (self.root / file).touch()
+            (runtime / file).parent.mkdir(exist_ok=True, parents=True)
+            (runtime / file).touch()
+        self.enterContext(patch.dict(capture.__globals__, RUNTIME=runtime))
+        return runtime
+
+    def test_reject_binned(self):
+        self.runtime()
         shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 50000', 'Native RAW 160x120 ')
-        with patch.dict(capture.__globals__, RUNTIME=self.root), \
-                patch('subprocess.run', return_value=shot) as cam:
+        with patch('subprocess.run', return_value=shot) as cam:
             with self.assertRaisesRegex(ValueError, 'native'):
                 capture('front', self.target)
-            self.assertEqual(cam.call_args.kwargs['env']['LIBCAMERA_CAMSS_FULL_SIZE'], 'native')
+            env = cam.call_args.kwargs['env']
+            self.assertEqual(env['LIBCAMERA_CAMSS_FULL_SIZE'], 'native')
+            self.assertNotIn('LIBCAMERA_CAMSS_3A_SOCKET', env)
+            self.assertNotIn('LIBCAMERA_CAMSS_PHOTO', env)
             self.assertIn('--strict-formats', cam.call_args.args[0])
+
+    def test_modes(self):
+        runtime = self.runtime()
+        self.assertEqual(tool['PHOTO_SIZE'], (4624, 3468))
+        self.enterContext(patch.dict(capture.__globals__, PHOTO_SIZE=(160, 120)))
+        run = subprocess.run
+
+        def camera(cmd, **kwargs):
+            if cmd[0] == '/usr/bin/ffmpeg':
+                return run(cmd, **kwargs)
+            env = kwargs['env']
+            self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
+            self.assertEqual(env['LIBCAMERA_CAMSS_3A_SOCKET'], '/run/a52q-night/3a-samsung.sock')
+            self.assertEqual(env['LIBCAMERA_CAMSS_PHOTO'], 'auto')
+            self.assertEqual(env['LIBCAMERA_A52Q_IPE'], 'multi')
+            self.assertIn('IPACamss:INFO', env['LIBCAMERA_LOG_LEVELS'])
+            self.assertIn('--script=mode.yaml', cmd)
+            self.assertIn('--strict-formats', cmd)
+            self.assertIn('role=still,width=160,height=120,pixelformat=NV12', cmd)
+            folder = kwargs['cwd']
+            self.assertEqual((folder / 'mode.yaml').read_text(),
+                             f'frames:\n  - 0:\n      HdrMode: {hdr}\n')
+            self.synth(folder, 'main', mode, 160, 120)
+            return subprocess.CompletedProcess(cmd, 0, f'\tExposureTime = {us}\n', log)
+
+        five = THREE.replace('053', '055').replace('380', '450').replace('3 frames', '5 frames')
+        for mode, hdr, count, us, log in [('photo', 0, 1, 80001, SINGLE),
+                                           ('photo', 0, 3, 80001, THREE),
+                                           ('photo', 0, 5, 80001, five),
+                                           ('night', 4, 12, 250330, NIGHT),
+                                           ('night', 4, 6, 250330, NIGHT.replace('12 frames', '6 frames'))]:
+            with self.subTest(mode=mode, count=count), patch('subprocess.run', side_effect=camera), \
+                    redirect_stdout(StringIO()) as out:
+                capture('main', self.target, mode=mode)
+                self.assertIn(f'{count} frame', out.getvalue())
+                self.assertIn(f'{us} µs', out.getvalue())
+                with Image.open(self.target) as jpg:
+                    self.assertEqual(jpg.size, (160, 120))
+                    exif = jpg.getexif()
+                    self.assertEqual(exif[274], 6)
+                    self.assertAlmostEqual(float(exif.get_ifd(34665)[33434]), us / 1e6)
+                self.target.unlink()
+                self.assertEqual(list(self.root.iterdir()), [runtime])
+
+    def test_reject_unconfirmed(self):
+        runtime = self.runtime()
+        for value in ('', '0', '-1', '250330.5', '250330\nExposureTime = 0'):
+            shot = subprocess.CompletedProcess([], 0, f'ExposureTime = {value}', NIGHT)
+            with self.subTest(value=value), patch('subprocess.run', return_value=shot):
+                with self.assertRaisesRegex(ValueError, 'exposure time'):
+                    capture('main', self.target, mode='night')
+        for log in (NIGHT.replace('merged in', 'failed'), NIGHT.replace('12 frames', '5 frames'),
+                    NIGHT.replace('0bc', '055'), NIGHT.replace('250.33', '125.33'),
+                    NIGHT.replace(ICP, ''), NIGHT.replace(METER, ''), NIGHT * 2,
+                    NIGHT + 'taking the first', NIGHT + 'No photos merged', NIGHT + ' ERROR',
+                    NIGHT + 'keeping the preview exposure', NIGHT + 'Night photo: merged in 5 ms',
+                    NIGHT.replace('Night', 'MFNR'), SINGLE):
+            shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 250330', log)
+            with self.subTest(log=log), patch('subprocess.run', return_value=shot) as cam:
+                with self.assertRaises(ValueError):
+                    capture('main', self.target, mode='night')
+                cam.assert_called_once()
+                self.assertEqual(list(self.root.iterdir()), [runtime])
+        for log in (THREE.replace('finished', 'failed'), THREE.replace('053', '055'),
+                    THREE + ICP, THREE + 'taking one frame', SINGLE.replace(ICP, ''),
+                    SINGLE.replace('000', '053'), SINGLE + 'using the built-in AE and AWB'):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                tool['confirmed_frames']('photo', log, 80001)
 
 
 if __name__ == '__main__':
