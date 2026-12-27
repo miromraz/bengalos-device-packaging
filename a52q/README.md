@@ -20,7 +20,7 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 
 On 27 December, BengalOS 0.26.1225.2 on review27 reported speakerphone on while the lower amplifier remained muted. The [callaudiod patch](calls/speaker.patch) uses the [A52 amplifier controls](calls/a52-speaker.h) because speaker and earpiece are separate profiles. The first build (`e0587e45`) switched both amplifiers on and back to the earpiece while keeping the earpiece profile. It checks the active voice path and refuses to switch with headphones plugged in. The next build (`6f87d9fc`) cleared stale D-Bus speaker status in a simulated hang-up with HiFi restored first.
 
-The unmuted mic initially delivered digital silence. The [voice profile](device-a52q/mkosi.extra/usr/share/alsa/ucm2/Samsung/a52q/VoiceCall.conf) now opens the voice path after the mic is configured. Local capture worked, went silent on mute and resumed. The new file is installed as a system extension and mounted separately for this boot. Loading it at startup, headset changes, speech at the other end and echo cancellation still need hardware tests. The patched daemon is a separate user-session installation on the test phone. Building the profile alone does not install it.
+The unmuted mic initially delivered digital silence. The [voice profile](device-a52q/mkosi.extra/usr/share/alsa/ucm2/Samsung/a52q/VoiceCall.conf) now opens the voice path after the mic is configured. Local capture worked, went silent on mute and resumed. The phone loaded the voice profile from its system extension at boot. Headset changes, speech at the other end and echo cancellation still need hardware tests. The patched daemon is a separate user-session installation on the test phone. Building the profile alone does not install it.
 
 To build the daemon, use [Debian’s callaudiod 0.1.99 source](https://deb.debian.org/debian/pool/main/c/callaudiod/callaudiod_0.1.99.orig.tar.bz2) with SHA-256 `3938d8f7c03eef659120ad2549e9790d184ae586a744461d2b819127f5b8c2cc`. From the extracted source tree with `calls` pointing to this repository’s `a52q/calls` directory, run the following on an ARM64 builder with the upstream build dependencies.
 
@@ -40,11 +40,24 @@ The [test](calls/test-speaker.c) simulates amplifier controls and injected fault
 
 On 27 December, builds of the original GTK 4 and GTK 3 call screens kept the Mute and Speaker buttons pressed after a simulated refusal. The [UI patch](calls/call-ui.patch) waits for confirmation and ignores replies for replaced calls. Both controls now have accessible names. The [widget fixture](calls/test-call-ui.c) uses the upstream dummy call and provides its own audio callbacks.
 
-The phone now runs GNOME Calls `71ccdb39` from the [installed source revision](https://gitlab.gnome.org/GNOME/calls/-/commit/469920879396600f45dfa4b2390a8c9443b16d77). Apply the UI patch with `patch -p1 --fuzz=0` from the root of its [pinned libcall-ui](https://gitlab.gnome.org/World/Phosh/libcall-ui/-/commit/3a2044f8e7c45387954ed35d22c6b6309e6751d6) before building Calls. The phone retains its original plugins. A user service override selects the patched executable on the matching December installation. The app and daemon changes are separate from the image recipe.
+The first patched build of GNOME Calls was `71ccdb39` from the [installed source revision](https://gitlab.gnome.org/GNOME/calls/-/commit/469920879396600f45dfa4b2390a8c9443b16d77). Apply the UI patch with `patch -p1 --fuzz=0` from the root of its [pinned libcall-ui](https://gitlab.gnome.org/World/Phosh/libcall-ui/-/commit/3a2044f8e7c45387954ed35d22c6b6309e6751d6) before building Calls. The phone retains its original plugins. A user service override selects the patched executable on the matching December installation. The app and daemon changes are separate from the image recipe.
 
 In a private desktop session on that phone the dummy provider received a simulated incoming call. With simulated replies, both controls stayed off after refusal and switched on after acceptance. With requests relayed to audio service `6f87d9fc`, Mute reduced microphone gain to the minimum. Speaker enabled both amplifiers and switching back restored the earpiece. The first hang-up selected Mic1 instead of the previous Mic2. In a separate dummy call without button changes, the [profile fix](calls/restore-profile.patch) in callaudiod `b82bad16` restored the original devices, gains and mute settings on hang-up. The [profile test](calls/test-profile.c) also covers the fallback when the saved profile becomes unavailable.
 
-The separate GTK 3 screen in Phosh 0.59.0 passed the widget test in isolation. The running shell is unchanged. No SIM, remote speech, ringtone, lock-screen or touch test was involved.
+### Lock-screen calls
+
+On an isolated display on the A52, Phosh `7cef4633` answered and ended a dummy call through the accessibility interface. Muting in Calls left the lock screen showing a live mic. Switching on Speaker in Phosh left Calls showing it off. Both programs also requested the same audio profile at the start and end of the call.
+
+The phone now starts Phosh `0b3647fc` and Calls `6633f4a8`. Both followed the audio service’s state changes in the simulation. Each change could be reversed on the other screen. Calls selected voice mode once and restored the normal mode once. The test used simulated audio replies. Touch, ringing, real callers and interaction with the live lock screen remain untested.
+
+For these builds, apply each patch with `patch -p1 --fuzz=0` inside the corresponding libcall-ui source directory, in the order shown.
+
+| Consumer | Source and patches |
+| --- | --- |
+| GNOME Calls 51.1 | Use the revision and libcall-ui pin above. Apply [call controls](calls/call-ui.patch), [state updates](calls/peer-state.patch) and [GTK 4 cleanup](calls/gtk4-dispose.patch). |
+| [Phosh 0.59.0](https://gitlab.gnome.org/World/Phosh/phosh/-/commit/8aea91172d696e8310cf1f7accd8abad396dff9a) | Use its libcall-ui v0.1.5. Apply [call controls](calls/call-ui.patch), [accessible names](calls/phosh-actions.patch), [profile ownership](calls/phosh-mode.patch) and [state updates](calls/peer-state.patch). Only use this combination with Calls managing audio profiles. |
+
+The [nightly build job](https://salsa.debian.org/BengalOS-team/bengalos-debs/-/jobs/10912494) recorded the clone time but could not describe the Phosh commit. The selected revision was the latest on main at that time. All 109 embedded resources, 127 exported symbols and 39 shared library names matched the installed shell. The phone retains the original shell for fallback.
 
 ## Satellite positioning
 
