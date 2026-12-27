@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 
+gyro = sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro'])
 focus = sys.argv[1:] == ['--installed-focus']
 hide = sys.argv[1:] == ['--installed-hide']
 wb = sys.argv[1:] == ['--installed-wb']
@@ -14,7 +15,7 @@ if sys.argv[1:2] in (['--installed-lens'], ['--simulate-lens']):
     if len(sys.argv) != 3 or sys.argv[2] not in ('front', 'wide', 'macro'):
         raise SystemExit('Choose front, wide or macro')
     lens = sys.argv[2]
-installed = sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
+installed = sys.argv[1:] == ['--installed-gyro'] or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
 base = Path.home() / '.local/lib/a52-video' if installed else Path(__file__).resolve().parents[1] / 'recording'
 sys.path.insert(0, str(base))
 from a52_video import Video, GLib, Gtk
@@ -22,7 +23,7 @@ import gst_run
 import recorder
 
 device = installed or sys.argv[1:] == ['--device']
-if not __debug__ or not (device or lens or len(sys.argv) == 1):
+if not __debug__ or not (device or gyro or lens or len(sys.argv) == 1):
     raise SystemExit('Unexpected arguments or disabled assertions')
 started = time.monotonic()
 steps = []
@@ -34,8 +35,14 @@ def mock_source(height, point=None, *, camera='main'):
     return 'videotestsrc is-live=true ! video/x-raw,format=NV12,width=640,height=360,framerate=30/1 ! '
 
 
-def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main'):
-    assert seconds == 60
+def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False):
+    assert seconds == 60 and stabilize == gyro
+    if stabilize:
+        assert (height, point, camera) == (1080, None, 'main')
+        on_frame(bytes(144 * 256 * 3))
+        assert stop.wait(10)
+        output.touch(mode=0o600)
+        return
     assert (height, point, camera) == ((1080, None, lens) if lens else (2160, app.presets[-1], 'main'))
     gst_run.run(mock_source(height) + recorder.preview(camera), 12, on_frame=on_frame, stop=stop)
     assert stop.is_set()
@@ -95,6 +102,11 @@ def drive():
                     raise RuntimeError('No focus from compositor')
                 return True
             app.resolution.set_selected(0 if installed and not (hide or focus or lens) else 1)
+            if gyro:
+                if not device:
+                    app.balance.set_selected(1)
+                app.resolution.set_selected(2)
+                assert app.gyro and not app.balance.get_sensitive() and not app.balance.get_selected()
             if lens and len(app.presets) > 1:
                 app.balance.set_selected(len(app.presets) - 1)
             app.button.emit('clicked')
@@ -106,7 +118,7 @@ def drive():
                 app.camera.set_selected(tuple(recorder.CAMERAS).index(lens))
                 assert not app.camera.get_sensitive()
                 steps.append(lens)
-            elif wb or not device:
+            elif wb or (not device and not gyro):
                 assert len(app.presets) > 1 and app.balance.get_sensitive()
                 app.balance.set_selected(len(app.presets) - 1)
                 steps.append('white balance')
@@ -126,10 +138,10 @@ def drive():
             steps.append('record')
         elif steps[-1] == 'record' and app.mode == 'recording' and app.first:
             if time.monotonic() - app.first > 3:
-                assert app.picture.get_paintable().get_height() == 512
+                assert app.picture.get_paintable().get_height() == (256 if gyro else 512)
                 assert not app.resolution.get_sensitive()
                 assert not app.camera.get_sensitive()
-                if wb or lens or not device:
+                if wb or lens or gyro or not device:
                     assert not app.balance.get_sensitive()
                     app.button.emit('clicked')
                 elif hide:
@@ -185,11 +197,15 @@ with tempfile.TemporaryDirectory() as tmp:
         matches = []
         run = gst_run.run
         gst_run.run = lambda *a, **kw: run(*a, **kw, after_eos=observe_controls)
+    if gyro and not device:
+        import gyro_record
+        gyro_record.available = lambda: True
     app = Video()
+    app.video_folder = lambda: Path(tmp)
     app.destination = lambda: dest
     GLib.timeout_add(100, drive)
     assert app.run([]) == 0
-    if installed and not (hide or focus or wb or lens):
+    if installed and not (hide or focus or wb or lens or gyro):
         assert steps[-1] == 'stop' and dest.stat().st_mode & 0o777 == 0o600
         assert app.mode == 'idle' and app.picture.get_paintable() is None
         steps.append('saved on close')

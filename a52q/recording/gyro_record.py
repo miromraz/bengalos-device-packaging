@@ -1,0 +1,92 @@
+"""Control an optional, device-local gyro recorder without loading its libraries."""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess as sp
+import sys
+import time
+
+HELPER = Path.home() / '.local/lib/a52-vdis/record.py'
+SIZE = 144 * 256 * 3
+
+
+def available():
+    return HELPER.is_file()
+
+
+def drive(child, view, seconds, on_frame, stop):
+    deadline = time.monotonic() + seconds + 25
+    sent = False
+    while True:
+        if stop and stop.is_set() and not sent:
+            try:
+                view.sendall(b'S')
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The worker may already be draining at the time limit.
+            deadline = min(deadline, time.monotonic() + 10)
+            sent = True
+        if time.monotonic() > deadline:
+            raise TimeoutError('Gyro recorder did not finish')
+        try:
+            frame = view.recv(SIZE + 1, socket.MSG_DONTWAIT)
+        except (BlockingIOError, ConnectionResetError):
+            frame = None
+        if frame:
+            if len(frame) != SIZE:
+                raise ValueError('Invalid gyro preview')
+            if on_frame and not sent:
+                on_frame(frame)
+        try:
+            data, _ = child.communicate(timeout=.04)
+            break
+        except sp.TimeoutExpired:
+            continue
+    if child.returncode or b'LIVE PASS' not in data.splitlines():
+        raise RuntimeError('Gyro recording failed')
+    pts = [int(x)/1e9 for x in re.findall(rb'^encode \d+ (\d+)$', data, re.M)]
+    report = re.search(rb'^(\d+) inputs \d+ projections (\d+) crops (\d+) warps (\d+) outputs ', data, re.M)
+    if not report:
+        raise ValueError('Missing gyro recording results')
+    inputs, crops, warps, count = map(int, report.groups())
+    target = seconds * 30 + (0 if on_frame else 2)
+    if (count != len(pts) or crops + warps != count or inputs != count + 9
+            or not 2 <= count <= target or (count != target and not sent)):
+        raise ValueError('Incomplete gyro recording')
+    print(f'Gyro video {inputs} inputs, {crops} crops, {warps} warps, {count} outputs')
+    return pts
+
+
+def capture(raw, seconds, on_frame, stop):
+    if stop and stop.is_set():
+        return False
+    target = seconds * 30 + (0 if on_frame else 2)
+    view, remote = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with view, remote:
+        fds = raw.fileno(), remote.fileno()
+        with sp.Popen([sys.executable, '-IB', HELPER, str(target), *map(str, fds)],
+                      pass_fds=fds, stdin=sp.DEVNULL, stdout=sp.PIPE, start_new_session=True) as child:
+            remote.close()
+            try:
+                pts = drive(child, view, seconds, on_frame, stop)
+            finally:
+                if child.poll() is None:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+    if len(pts) < 10:
+        return False
+    packets = json.loads(sp.check_output([
+        'ffprobe', '-v', 'error', '-f', 'matroska', '-protocol_whitelist', 'file',
+        '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'json',
+        raw.name], timeout=10))['packets']
+    if len(packets) != len(pts):
+        raise ValueError('Encoder dropped gyro frames')
+    error = max(abs(float(p['pts_time']) - t) for p, t in zip(packets, pts))
+    if error > .0011:
+        raise ValueError('Gyro frame timestamps changed')
+    print(f'Gyro timestamp error at most {error * 1000:.3f} ms')
+    return True

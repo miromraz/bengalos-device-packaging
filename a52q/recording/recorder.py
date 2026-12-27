@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import gst_run
+import gyro_record
 from white_balance import camera_controls
 
 
@@ -220,15 +221,21 @@ def recover(capture, output):
         publish(raw, output, int(height), None if length == 'live' else int(length), camera)
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main'):
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False):
     output = check_output(output)
     if not 1 <= seconds <= 60:
         raise ValueError('Choose 1 to 60 seconds')
+    if stabilize:
+        if camera != 'main' or height != 1080 or point is not None:
+            raise ValueError('Gyro video needs the main camera at 1080p with auto white balance')
+        if not gyro_record.available():
+            raise ValueError('Gyro recorder is not installed')
     budget = 5_000_000 if height == 1080 else 16_000_000
     if shutil.disk_usage(output.parent).free < (seconds + 5) * budget + 32_000_000:
         raise OSError('Insufficient space for capture and remux')
     configure()
-    desc = pipeline(height, live=bool(on_frame), point=point, camera=camera)
+    if not stabilize:
+        desc = pipeline(height, live=bool(on_frame), point=point, camera=camera)
     length = 'live' if on_frame else seconds
     prefix = f'.a52-{camera}-{height}-{length}-'
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=prefix, suffix='.mkv',
@@ -236,9 +243,15 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
         capture = Path(raw.name)
         fcntl.flock(raw, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            # Keep user paths out of the pipeline, including spaces or quotes.
-            gst_run.run(desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}'),
-                        seconds + 5, on_frame=on_frame, stop=stop)
+            if stabilize:
+                if not gyro_record.capture(raw, seconds, on_frame, stop):
+                    if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
+                        capture.unlink()
+                    return False
+            else:
+                # Keep user paths out of the pipeline, including spaces or quotes.
+                gst_run.run(desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}'),
+                            seconds + 5, on_frame=on_frame, stop=stop)
             publish(raw, output, height, None if on_frame else seconds, camera)
         except Exception as exc:
             if not os.fstat(raw.fileno()).st_size:

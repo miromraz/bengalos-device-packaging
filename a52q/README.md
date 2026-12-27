@@ -129,6 +129,14 @@ The [desktop installer](recording/install-video.sh) runs as the logged-in user. 
 
 [GTK checks](tests/test-video.py) use a synthetic preview and simulated save by default. Use `--simulate-lens front`, `wide` or `macro` for lens switching. The explicit device options such as `--installed-lens front` start the real camera and microphone and remove the temporary recording after checking it. Run them only in a private test session.
 
+### Experimental gyro video
+
+On the December test phone, choose **Main** and then **Gyro** in the resolution menu. This selects 1080p and automatic white balance. Before recording, the ordinary viewfinder shows the scene. When you tap **Record**, the preview switches to the processed video with an eight-frame delay. **Stop and save** captures eight more frames for processing. The microphone stays on while recording finishes.
+
+From the command line, use `a52-record --stabilize --seconds 5 clip.mp4`. The option needs a separate private helper installed for the current user. The public installer ships only the [controller](recording/gyro_record.py). Without that helper, the app hides Gyro and the command rejects the option. [Controller tests](tests/test-gyro.py) and `tests/test-video.py --simulate-gyro` run without camera hardware.
+
+On 27 December the stationary A52 on review27 with BengalOS 0.26.1225.2 produced 152 center crops before trimming a five-second clip. In a separate headless GTK session, **Stop and save** produced 103 center crops and a portrait MP4 with two-channel AAC. Both clips decoded. Neither recording applied a motion correction. Handheld performance and physical audio synchronization remain unverified.
+
 ### Recover an interrupted recording
 
 If saving fails, reopen **A52 Video**. Select the time and camera, then tap **Recover clip**. A successful retry writes a new MP4 in Videos and removes the private source. The camera and microphone stay off during recovery. If you have run out of space, free space for the MP4 first. **Discard…** asks before permanently deleting the selected source.
@@ -153,7 +161,7 @@ The [host test](tests/test-frames.sh) covers variable frame spacing, reordered f
 
 ## Record a short rear-camera clip
 
-On the installed September system, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gst_run.py](recording/gst_run.py), [recorder.py](recording/recorder.py) and [white_balance.py](recording/white_balance.py) beside the command.
+On the test phone, run the [recorder](recording/a52-record) as the logged-in user with the camera free. It needs the matching GStreamer libcamera plugin, the Venus encoder, PipeWire’s PulseAudio service, AAC, Matroska, FFmpeg and Python 3. Keep [gyro_record.py](recording/gyro_record.py), [gst_run.py](recording/gst_run.py), [recorder.py](recording/recorder.py) and [white_balance.py](recording/white_balance.py) beside the command.
 
 ```sh
 ./recording/a52-record --seconds 5 rear.mp4

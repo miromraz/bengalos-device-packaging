@@ -13,6 +13,7 @@ from gi.repository import Gdk, GLib, Gtk
 
 from frame_picker import FramePicker
 import gst_run
+import gyro_record
 import recorder
 import white_balance
 
@@ -44,7 +45,11 @@ class Video(Gtk.Application):
         self.camera = Gtk.DropDown.new_from_strings([c[0] for c in recorder.CAMERAS.values()])
         self.camera.set_tooltip_text('Camera')
         self.camera.connect('notify::selected', self.change_camera)
-        self.resolution = Gtk.DropDown.new_from_strings(['1080p', '4K'])
+        sizes = ['1080p', '4K']
+        if gyro_record.available():
+            sizes.append('Gyro')
+        self.resolution = Gtk.DropDown.new_from_strings(sizes)
+        self.resolution.connect('notify::selected', self.change_resolution)
         self.resolution.set_tooltip_text('Video resolution')
         choices = Gtk.Box(spacing=6)
         choices.append(self.camera)
@@ -198,7 +203,22 @@ class Video(Gtk.Application):
         self.camera.set_sensitive(enabled)
         self.resolution.set_sensitive(enabled and main)
         self.balance_row.set_visible(main and len(self.presets) > 1)
-        self.balance.set_sensitive(enabled and main)
+        self.balance.set_sensitive(enabled and main and not self.gyro)
+
+    @property
+    def gyro(self):
+        return self.resolution.get_selected() == 2
+
+    def change_resolution(self, *_):
+        if self.gyro:
+            self.balance.set_selected(0)
+        self.choices(self.mode in ('idle', 'preview'))
+        if self.mode == 'preview':
+            self.preview_status()
+
+    def preview_status(self):
+        mode = 'Experimental 1080p gyro during recording · ' if self.gyro else ''
+        self.status.set_text(mode + 'Microphone off · Up to 60 seconds')
 
     def change_camera(self, *_):
         if self.lens != 'main':
@@ -274,20 +294,21 @@ class Video(Gtk.Application):
         if recording:
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
-        height = (1080, 2160)[self.resolution.get_selected()]
+        height = (1080, 2160, 1080)[self.resolution.get_selected()]
         point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
-        threading.Thread(target=self.worker, args=(recording, height, point, self.lens)).start()
+        threading.Thread(target=self.worker, args=(recording, height, point, self.lens, self.gyro)).start()
 
     def display(self):
         if self.frame and self.mode in ('preview', 'recording'):
             frame, self.frame = self.frame, None
+            width, height = (144, 256) if len(frame) == gyro_record.SIZE else (288, 512)
             self.picture.set_paintable(Gdk.MemoryTexture.new(
-                288, 512, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(frame), 288 * 3))
+                width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(frame), width * 3))
             if self.first is None:
                 self.first = time.monotonic()
                 self.button.set_sensitive(True)
                 self.choices(self.mode == 'preview')
-                self.status.set_text('Microphone off · Up to 60 seconds')
+                self.preview_status()
         if self.mode == 'recording' and self.first is not None:
             elapsed = time.monotonic() - self.first
             self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  Microphone on')
@@ -304,7 +325,7 @@ class Video(Gtk.Application):
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
-    def worker(self, recording, height, point, camera):
+    def worker(self, recording, height, point, camera, gyro):
         output = error = None
         try:
             def frame(data):
@@ -312,7 +333,11 @@ class Video(Gtk.Application):
 
             if recording:
                 output = self.destination()
-                recorder.record(output, height, 60, on_frame=frame, stop=self.stop, point=point, camera=camera)
+                saved = recorder.record(output, height, 60, on_frame=frame, stop=self.stop,
+                                        point=point, camera=camera, stabilize=gyro)
+                if saved is False:
+                    output = None
+                    error = 'Stopped before enough frames arrived to save a clip'
             else:
                 recorder.configure()
                 gst_run.run(recorder.source(1080, point, camera=camera) + recorder.preview(camera), 120,
