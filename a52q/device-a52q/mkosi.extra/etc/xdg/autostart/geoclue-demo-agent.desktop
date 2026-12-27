@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=GeoClue Demo Agent
+# Phosh registers its own agent and follows the desktop Location switch.
+Hidden=true

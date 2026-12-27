@@ -23,6 +23,20 @@ done
 python3 -B "$lib/gnss-assist.py" selftest
 python3 -B "$here/test_fixgate.py" "$lib/loc-follow.py"
 
+# The stock demo agent also registers with GeoClue and ignores Location.
+mask=$src/etc/xdg/autostart/geoclue-demo-agent.desktop
+python3 -B - "$mask" <<'PY'
+import configparser
+import sys
+entry = configparser.ConfigParser(interpolation=None)
+entry.optionxform = str
+with open(sys.argv[1]) as f:
+    entry.read_file(f)
+desktop = entry['Desktop Entry']
+if desktop.get('Type') != 'Application' or desktop.get('Hidden') != 'true':
+    raise SystemExit('GeoClue demo agent must be masked on Phosh')
+PY
+
 grep -Fxq 'enable a52q-gnss.socket' "$preset"
 grep -Fxq 'enable a52q-gnss-assist.timer' "$preset"
 grep -Fxq 'SocketGroup=geoclue' "$sys/system/a52q-gnss.socket"
