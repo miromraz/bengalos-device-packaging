@@ -12,13 +12,13 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
-| Call audio | [Speakerphone and mic changes](#call-audio) installed. Amplifier switching, hang-up state and local capture through mute and unmute passed. No SIM or live speech test. |
+| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. A second call verified the fix for restoring the previous mic. No SIM or live speech test. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
 
 ## Call audio
 
-On 27 December, BengalOS 0.26.1225.2 on review27 reported speakerphone on while the lower amplifier remained muted. The [callaudiod patch](calls/speaker.patch) uses the [A52 amplifier controls](calls/a52-speaker.h) because speaker and earpiece are separate profiles. The first build (`e0587e45`) switched both amplifiers on and back to the earpiece while keeping the earpiece profile. It checks the active voice path and refuses to switch with headphones plugged in. The installed build (`6f87d9fc`) cleared stale D-Bus speaker status in a simulated hang-up with HiFi restored first. We did not test the visible button.
+On 27 December, BengalOS 0.26.1225.2 on review27 reported speakerphone on while the lower amplifier remained muted. The [callaudiod patch](calls/speaker.patch) uses the [A52 amplifier controls](calls/a52-speaker.h) because speaker and earpiece are separate profiles. The first build (`e0587e45`) switched both amplifiers on and back to the earpiece while keeping the earpiece profile. It checks the active voice path and refuses to switch with headphones plugged in. The next build (`6f87d9fc`) cleared stale D-Bus speaker status in a simulated hang-up with HiFi restored first.
 
 The unmuted mic initially delivered digital silence. The [voice profile](device-a52q/mkosi.extra/usr/share/alsa/ucm2/Samsung/a52q/VoiceCall.conf) now opens the voice path after the mic is configured. Local capture worked, went silent on mute and resumed. The new file is installed as a system extension and mounted separately for this boot. Loading it at startup, headset changes, speech at the other end and echo cancellation still need hardware tests. The patched daemon is a separate user-session installation on the test phone. Building the profile alone does not install it.
 
@@ -27,6 +27,7 @@ To build the daemon, use [Debian’s callaudiod 0.1.99 source](https://deb.debia
 ```sh
 cp "$calls/a52-speaker.h" src/
 patch -p1 --fuzz=0 < "$calls/speaker.patch"
+patch -p1 --fuzz=0 < "$calls/restore-profile.patch"
 meson setup build --prefix=/usr -Dbuildtype=release
 ninja -C build -j1 src/callaudiod
 cc -Wall -Werror -O2 "$calls/test-speaker.c" -lasound -o build/test-speaker
@@ -34,6 +35,16 @@ build/test-speaker
 ```
 
 The [test](calls/test-speaker.c) simulates amplifier controls and injected faults. The ARM64 control test passed under QEMU. The patch targets the A52 only. AI assistance was used for implementation and verification.
+
+### GNOME Calls
+
+On 27 December, builds of the original GTK 4 and GTK 3 call screens kept the Mute and Speaker buttons pressed after a simulated refusal. The [UI patch](calls/call-ui.patch) waits for confirmation and ignores replies for replaced calls. Both controls now have accessible names. The [widget fixture](calls/test-call-ui.c) uses the upstream dummy call and provides its own audio callbacks.
+
+The phone now runs GNOME Calls `71ccdb39` from the [installed source revision](https://gitlab.gnome.org/GNOME/calls/-/commit/469920879396600f45dfa4b2390a8c9443b16d77). Apply the UI patch with `patch -p1 --fuzz=0` from the root of its [pinned libcall-ui](https://gitlab.gnome.org/World/Phosh/libcall-ui/-/commit/3a2044f8e7c45387954ed35d22c6b6309e6751d6) before building Calls. The phone retains its original plugins. A user service override selects the patched executable on the matching December installation. The app and daemon changes are separate from the image recipe.
+
+In a private desktop session on that phone the dummy provider received a simulated incoming call. With simulated replies, both controls stayed off after refusal and switched on after acceptance. With requests relayed to audio service `6f87d9fc`, Mute reduced microphone gain to the minimum. Speaker enabled both amplifiers and switching back restored the earpiece. The first hang-up selected Mic1 instead of the previous Mic2. In a separate dummy call without button changes, the [profile fix](calls/restore-profile.patch) in callaudiod `b82bad16` restored the original devices, gains and mute settings on hang-up. The [profile test](calls/test-profile.c) also covers the fallback when the saved profile becomes unavailable.
+
+The separate GTK 3 screen in Phosh 0.59.0 passed the widget test in isolation. The running shell is unchanged. No SIM, remote speech, ringtone, lock-screen or touch test was involved.
 
 ## Satellite positioning
 
