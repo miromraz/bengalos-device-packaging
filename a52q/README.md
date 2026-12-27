@@ -34,6 +34,7 @@ patch -p1 --fuzz=0 < "$calls/source-mute.patch"
 patch -p1 --fuzz=0 < "$calls/reconnect.patch"
 patch -p1 --fuzz=0 < "$calls/resume-route.patch"
 patch -p1 --fuzz=0 < "$calls/process-route.patch"
+patch -p1 --fuzz=0 < "$calls/ready.patch"
 meson setup build --prefix=/usr -Dbuildtype=release
 ninja -C build -j1 src/callaudiod
 cc -Wall -Werror -O2 "$calls/test-speaker.c" -lasound -o build/test-speaker
@@ -51,6 +52,18 @@ On the regular December desktop, restarting `pipewire-pulse` with the voice micr
 After reboot into BengalOS 0.26.1225.2 on review27 with `1de67c08`, the same service process recognized speakerphone and the muted microphone after the restart. All 607 transmit gain readings were zero while muted. Unmute worked and hang-up restored the original Mic2 profile. Only the PulseAudio compatibility service restarted. No SIM, remote caller or continuous audio recording.
 
 The [ARM64 fixture](calls/test-transitions.c) covers device renumbering, replacement, an unavailable profile and a return to desktop audio. Use `bash test-transitions.sh recovery` in the [cross-build layout](calls/test-transitions.sh). The [loss injector](calls/test-loss.sh) uses a private, empty server with synthetic device IDs. Keep it away from desktop sockets.
+
+### Answering and hanging up during an audio outage
+
+Apply [interrupted mode changes](calls/interrupted.patch) after `owner.patch` in the GTK 4 copy of libcall-ui used by GNOME Calls. Phosh only observes these switches.
+
+On 27 December, when a private audio service exited before applying each switch, Calls `d0e1ed3a` left desktop audio active after answer and voice audio active after hang-up. Calls `5ef625e0` read the replacement’s mode and completed each missing change once. The dialler cancels pending recovery when the last call ends or a new call starts. It allows up to six checks for a replacement still discovering its sound card.
+
+In further private sessions on the A52, a lost reply after a successful switch caused no duplicate write. A quick hang-up cancelled recovery of a pending answer. A delayed sound card became usable and an explicit refusal caused no retry.
+
+With the real `0e60b1e1` daemon and a dummy call, answer recovered but hang-up left voice mode active. On a private bus without any audio server, that daemon reported desktop mode and a muted microphone at startup. The [startup fix](calls/ready.patch) reports all three settings as unknown until device discovery.
+
+After reboot with callaudiod `fe2c2238`, a relay stopped the real service just before forwarding the dummy call’s hang-up switch. The dialler read unknown, then voice mode. It requested desktop mode once, closed both voice paths and restored Mic2 without manual intervention. The relay simulated a missing D-Bus reply. No SIM or remote speech test.
 
 ### When the call audio service exits
 
@@ -133,7 +146,7 @@ On 27 December, Calls `78f6149b` (51.1-4699208+a52q3) started alongside Phosh `3
 
 The new dialler counts calls that need voice audio. Incoming calls start using it on answer. A held call keeps it. The ARM simulation checked the state label, an answer within the 100 ms alert delay and cancellation during that delay. These cases still need a modem test.
 
-For the [offline checks](calls/test-overlap.sh), use two copies of the same Calls source with the first three GTK 4 patches applied. Apply the last GTK 4 patch and `selector.patch` to the second copy only. From `a52q/calls`, run `bash test-overlap.sh /path/to/first /path/to/second` with GCC and GLib development files. The test extracts the affected functions. It uses real GLib notifications and timers with simulated labels and audio replies.
+For the [offline checks](calls/test-overlap.sh), use two copies of the same Calls source with the first three GTK 4 patches applied. Apply `overlap.patch` and `selector.patch` to the second copy only. To include interruption checks, use the fully patched dialler as the second copy. From `a52q/calls`, run `bash test-overlap.sh /path/to/first /path/to/second` with GCC and GLib development files. The test extracts the affected functions. It uses real GLib notifications and timers with simulated labels and audio replies.
 
 On 27 December, [Calls `37dd44cf`](https://github.com/miromraz/bengalos-device-packaging/commit/b2369048c5baa1df505fccc842f9d57537bcc4ef) (51.1-4699208+a52q4) started with the same Phosh and audio service on review27. In the two-call test, **Show calls** exposed a row with the dummy number and another with **Unknown**. Previously the button had no accessible name. The older dialler sent two missed-call alerts after two local declines. The candidate sent none. After installation, activating **Hang up** on an incoming dummy call also produced no missed-call alert. These tests used an isolated display, simulated sound service and a private notification receiver. No carrier call or touch input was involved.
 
