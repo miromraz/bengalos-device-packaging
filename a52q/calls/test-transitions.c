@@ -95,6 +95,9 @@ pa_operation *pa_context_get_sink_info_by_index(pa_context *ctx, uint32_t i,
 #ifndef BASELINE
 static void complete(int i, pa_card_profile_info2 *target, int success)
 {
+    if (i >= writes || strcmp(targets[i], target->name))
+        fprintf(stderr, "write %d of %d: expected %s, got %s\n", i, writes,
+                target->name, i < writes ? targets[i] : "none");
     assert(i < writes && !strcmp(targets[i], target->name));
     if (success)
         card.active_profile2 = target;
@@ -204,6 +207,62 @@ int main(void)
     assert(!unmute && replies == 24 && refused == 15 && !strcmp(state.saved_hifi, one.name));
     g_clear_pointer(&state.saved_hifi, g_free);
     puts("PASS ordered replies, cleanup, exact restore, fallback, errors and cancellation");
+
+    /* Card already in voice mode before the first dialler request. */
+    reject_set = FALSE;
+    card.active_profile2 = &two;
+    headset.available = 0;
+    two.available = 1;
+    state.audio_mode = CALL_AUDIO_MODE_DEFAULT;
+#ifdef EXTERNAL
+    observe_profile(state.ctx, &card, 0, &state);
+    assert(!strcmp(state.observed_hifi, two.name));
+    card.active_profile2 = &one;
+    observe_profile(NULL, &card, 0, &state);
+    observe_profile(state.ctx, &card, -1, &state);
+    card.index++;
+    observe_profile(state.ctx, &card, 0, &state);
+    card.index--;
+    card.active_profile2 = NULL;
+    observe_profile(state.ctx, &card, 0, &state);
+    assert(!strcmp(state.observed_hifi, two.name));
+#endif
+    card.active_profile2 = &call;
+#ifdef EXTERNAL
+    observe_profile(state.ctx, &card, 0, &state);
+    assert(state.audio_mode == CALL_AUDIO_MODE_CALL);
+#else
+    assert(state.audio_mode == CALL_AUDIO_MODE_DEFAULT);
+#endif
+    request(1);
+    deliver(19, &card, 1);
+    assert(writes == 8);
+    request(0);
+    deliver(20, &card, 1);
+#ifdef EXTERNAL
+    complete(8, &two, 1);
+    assert(!unmute && !refs && replies == 26 && refused == 15);
+
+    /* A third party changed the desktop and then selected voice. */
+    state.saved_hifi = g_strdup(two.name);
+    state.speaker_state = CALL_AUDIO_SPEAKER_ON;
+    card.active_profile2 = &one;
+    observe_profile(state.ctx, &card, 0, &state);
+    assert(!state.saved_hifi && !strcmp(state.observed_hifi, one.name));
+    assert(state.speaker_state == CALL_AUDIO_SPEAKER_OFF);
+    card.active_profile2 = &call;
+    observe_profile(state.ctx, &card, 0, &state);
+    one.available = 0;
+    request(0);
+    deliver(21, &card, 1);
+    complete(9, &two, 1);
+    assert(!unmute && !refs && replies == 27 && refused == 15);
+    g_clear_pointer(&state.observed_hifi, g_free);
+    puts("PASS external call first, exact return, stale notifications and unplug");
+#else
+    complete(8, &one, 1);
+    puts("Reproduced external call first returning Mic1 instead of Mic2");
+#endif
     return 0;
 #endif
 }

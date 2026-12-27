@@ -1,0 +1,95 @@
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -48,2 +48,3 @@
+     gchar *saved_hifi;
++    gchar *observed_hifi;
+     GQueue modes;
+@@ -454,2 +455,40 @@
+
++/* WirePlumber can select Voice Call before the dialler enters call
++ * mode. Keep the last observed media route separately from any
++ * in-flight request. Do not select ports from this notification. */
++static void observe_profile(pa_context *ctx, const pa_card_info *info, int eol, void *data)
++{
++    CadPulse *self = data;
++    const char *name;
++    CallAudioMode mode;
++
++    if (eol || !info || self->ctx != ctx || self->card_id < 0 ||
++        self->card_id != info->index || !self->has_voice_profile ||
++        !info->active_profile2 || !info->active_profile2->name)
++        return;
++
++    name = info->active_profile2->name;
++    if (g_str_has_prefix(name, SND_USE_CASE_VERB_HIFI)) {
++        if (g_strcmp0(self->observed_hifi, name) != 0) {
++            g_free(self->observed_hifi);
++            self->observed_hifi = g_strdup(name);
++        }
++        /* An external return supersedes the dialler's old route. */
++        g_clear_pointer(&self->saved_hifi, g_free);
++        if (self->speaker_state == CALL_AUDIO_SPEAKER_ON) {
++            self->speaker_state = CALL_AUDIO_SPEAKER_OFF;
++            g_object_set(self->manager, "speaker-state", self->speaker_state, NULL);
++        }
++        mode = CALL_AUDIO_MODE_DEFAULT;
++    } else if (g_str_has_prefix(name, SND_USE_CASE_VERB_VOICECALL)) {
++        mode = CALL_AUDIO_MODE_CALL;
++    } else {
++        return;
++    }
++    if (self->audio_mode != mode) {
++        self->audio_mode = mode;
++        g_object_set(self->manager, "audio-mode", mode, NULL);
++    }
++}
++
+ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, void *data)
+@@ -511,2 +550,3 @@
+         g_clear_pointer(&self->saved_hifi, g_free);
++        g_clear_pointer(&self->observed_hifi, g_free);
+     }
+@@ -522,6 +562,3 @@
+             self->has_voice_profile = TRUE;
+-            if (info->active_profile2 == profile)
+-                self->audio_mode = CALL_AUDIO_MODE_CALL;
+-            else
+-                self->audio_mode = CALL_AUDIO_MODE_DEFAULT;
++            observe_profile(ctx, info, 0, self);
+             break;
+@@ -530,6 +567,2 @@
+
+-    // We were able determine the current mode, set the corresponding D-Bus property
+-    if (self->audio_mode != CALL_AUDIO_MODE_UNKNOWN)
+-        g_object_set(self->manager, "audio-mode", self->audio_mode, NULL);
+-
+     g_debug("CARD:   %s voice profile", self->has_voice_profile ? "has" : "doesn't have");
+@@ -608,2 +641,3 @@
+     g_clear_pointer(&self->saved_hifi, g_free);
++    g_clear_pointer(&self->observed_hifi, g_free);
+     self->sink_ports = self->source_ports = NULL;
+@@ -661,2 +695,3 @@
+             g_clear_pointer(&self->saved_hifi, g_free);
++            g_clear_pointer(&self->observed_hifi, g_free);
+         } else if (self->card_id < 0 && kind == PA_SUBSCRIPTION_EVENT_NEW) {
+@@ -666,2 +701,7 @@
+             g_debug("card %u changed", idx);
++            if (self->has_voice_profile) {
++                op = pa_context_get_card_info_by_index(ctx, idx, observe_profile, self);
++                if (op)
++                    pa_operation_unref(op);
++            }
+             if (self->sink_id != -1) {
+@@ -782,2 +822,3 @@
+     g_clear_pointer(&self->saved_hifi, g_free);
++    g_clear_pointer(&self->observed_hifi, g_free);
+     g_clear_pointer(&self->earpiece_port, g_free);
+@@ -941,2 +982,3 @@
+     const char *active;
++    const char *previous = self->saved_hifi ? self->saved_hifi : self->observed_hifi;
+     const pa_card_profile_info2 *best = NULL;
+@@ -960,3 +1002,3 @@
+             continue;
+-        if (!entering && g_strcmp0(self->saved_hifi, p->name) == 0) {
++        if (!entering && g_strcmp0(previous, p->name) == 0) {
+             best = p;
