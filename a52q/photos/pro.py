@@ -10,6 +10,7 @@ import white_balance
 PROFILE = Path(__file__).with_name('pro.json')
 SPEEDS = (40, 50, 60, 100, 125, 250, 500, 1000, 2000, 4000)
 ISO = (50, 100, 200, 400, 800)
+EV = tuple(i / 2 for i in range(-4, 5))
 FOCUS = (None, 0, 0.5, 1, 2, 4, 6, 8, 10)
 
 
@@ -34,18 +35,54 @@ def presets():
 
 
 @dataclass(frozen=True)
-class Shot:
-    shutter: int
-    iso: int
-    focus: float | None = None
-    kelvin: int | None = None
+class AutoExposure:
+    ev: float
 
     def __post_init__(self):
-        if self.shutter not in SPEEDS or self.iso not in ISO or self.focus not in FOCUS:
-            raise ValueError('Unsupported Pro shutter speed, ISO or focus')
+        if self.ev not in EV:
+            raise ValueError('Choose an EV from -2 to +2 in half stops')
+
+    def options(self):
+        return ['--ev', f'{self.ev:g}']
+
+    def preview(self):
+        return f'ae-enable=true exposure-value={self.ev:g} '
+
+    def controls(self):
+        return ['AeEnable: true', f'ExposureValue: {self.ev:g}']
+
+    def confirm(self, metadata, log):
+        for name in ('ExposureTimeMode', 'AnalogueGainMode'):
+            if re.findall(rf'^[ \t]*{name} = (.*)$', metadata, re.M) != ['0']:
+                raise ValueError('Automatic exposure was not confirmed')
+        if (log.count('Stock 3A daemon, pipeline delay ') != 1
+                or 'using the built-in AE' in log or '3A converged after ' not in log
+                or re.search(r'(?:Unsupported|Ignoring|Unknown).*ExposureValue', log, re.I)):
+            raise ValueError('Automatic exposure did not settle with stock metering')
+
+
+@dataclass(frozen=True)
+class Shot:
+    shutter: int | None
+    iso: int | None
+    focus: float | None = None
+    kelvin: int | None = None
+    ev: float | None = None
+
+    def __post_init__(self):
+        if self.focus not in FOCUS:
+            raise ValueError('Unsupported Pro focus')
         gain, far, near = profile()
-        object.__setattr__(self, 'us', round(1_000_000 / self.shutter))
-        object.__setattr__(self, 'gain', gain * self.iso / 100)
+        auto = AutoExposure(self.ev) if self.ev is not None else None
+        object.__setattr__(self, 'auto', auto)
+        if auto:
+            if self.shutter is not None or self.iso is not None:
+                raise ValueError('EV requires automatic shutter and ISO')
+        else:
+            if self.shutter not in SPEEDS or self.iso not in ISO:
+                raise ValueError('Choose Pro shutter and ISO together or use --ev 0 for automatic exposure')
+            object.__setattr__(self, 'us', round(1_000_000 / self.shutter))
+            object.__setattr__(self, 'gain', gain * self.iso / 100)
         code = None if self.focus is None else int(far + self.focus * (near - far) / 10 + .5)
         object.__setattr__(self, 'code', code)
         point = None
@@ -56,7 +93,8 @@ class Shot:
         object.__setattr__(self, 'point', point)
 
     def options(self):
-        args = ['--shutter', str(self.shutter), '--iso', str(self.iso)]
+        args = self.auto.options() if self.auto else [
+            '--shutter', str(self.shutter), '--iso', str(self.iso)]
         if self.focus is not None:
             args.extend(['--focus', str(self.focus)])
         if self.point:
@@ -64,13 +102,15 @@ class Shot:
         return args
 
     def preview(self):
-        props = f'ae-enable=false exposure-time={self.us} analogue-gain={self.gain:.6f} '
+        props = self.auto.preview() if self.auto else (
+            f'ae-enable=false exposure-time={self.us} analogue-gain={self.gain:.6f} ')
         if self.focus is not None:
             props += f'af-mode=manual lens-position={self.focus:g} '
         return props + white_balance.camera_controls(self.point)
 
     def script(self):
-        values = ['AeEnable: false', f'ExposureTime: {self.us}', f'AnalogueGain: {self.gain:.6f}']
+        values = self.auto.controls() if self.auto else [
+            'AeEnable: false', f'ExposureTime: {self.us}', f'AnalogueGain: {self.gain:.6f}']
         if self.focus is not None:
             values.extend(['AfMode: 0', f'LensPosition: {self.focus:g}'])
         if self.point:
@@ -87,18 +127,26 @@ class Shot:
 
         if re.search(r'\bERROR\b|\bFATAL\b|Native RAW |Photo type |Failed to set the lens', log):
             raise ValueError('Pro capture failed or used a fallback')
-        match('ExposureTimeMode', '1')
-        match('AnalogueGainMode', '1')
-        # One sensor line and one gain code of rounding, no digital boost.
-        if abs(exposure - self.us) > 10:
-            raise ValueError('Pro shutter speed mismatch')
         number = r'[0-9]+(?:\.[0-9]+)?'
         actual = float(match('AnalogueGain', number))
-        if abs(actual - self.gain) > .03126 or float(match('DigitalGain', number)) != 1:
-            raise ValueError('Pro sensor gain mismatch')
+        digital = float(match('DigitalGain', number))
+        if self.auto:
+            self.auto.confirm(metadata, log)
+            if actual <= 0 or digital <= 0:
+                raise ValueError('Invalid automatic gain')
+        else:
+            match('ExposureTimeMode', '1')
+            match('AnalogueGainMode', '1')
+            # One sensor line and one gain code of rounding, no digital boost.
+            if abs(exposure - self.us) > 10:
+                raise ValueError('Pro shutter speed mismatch')
+            if abs(actual - self.gain) > .03126 or digital != 1:
+                raise ValueError('Pro sensor gain mismatch')
         frames = re.findall(rf'ICP still: gain ({number}) lux {number} cct {number} '
                             rf'wb ({number}) 1 ({number})(?=\s|$)', log)
-        if len(frames) != 1 or log.count('ICP still:') != 1 or abs(float(frames[0][0]) - actual) > .001:
+        # Auto uses the stock noise model's safe gain, which can differ from sensor gain.
+        if (len(frames) != 1 or log.count('ICP still:') != 1 or float(frames[0][0]) <= 0
+                or (not self.auto and abs(float(frames[0][0]) - actual) > .001)):
             raise ValueError('Pro processing gain mismatch')
         if self.point:
             match('AwbEnable', 'false')

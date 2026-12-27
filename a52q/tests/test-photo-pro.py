@@ -65,6 +65,36 @@ class Manual(unittest.TestCase):
             with self.assertRaises(ValueError):
                 capture('main', self.work / 'out.jpg', **kwargs)
 
+    def test_auto_exposure(self):
+        meta = META.replace('Mode = 1', 'Mode = 0')
+        log = 'Stock 3A daemon, pipeline delay 3\n' + LOG.replace('gain 14', 'gain 19')
+        for ev in pro.EV:
+            shot = pro.Shot(None, None, 1, 6500, ev)
+            shot.confirm(9999, meta, log)
+            self.assertEqual(shot.options()[:2], ['--ev', f'{ev:g}'])
+            self.assertIn(f'exposure-value={ev:g} ', shot.preview())
+            self.assertIn(f'ExposureValue: {ev:g}\n', shot.script())
+            self.assertIn('AeEnable: true', shot.script())
+            self.assertIn('LensPosition: 1', shot.script())
+            self.assertNotIn('AnalogueGain:', shot.script())
+            self.assertNotIn('exposure-time=', shot.preview())
+        for invalid in (-3, .2, 2.5, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                pro.AutoExposure(invalid)
+        for args in [(50, 200), (None, 100), (40, None)]:
+            with self.assertRaises(ValueError):
+                pro.Shot(*args, ev=0)
+        for mode in ('hdr', 'night', 'native'):
+            with self.assertRaises(ValueError):
+                capture('main', self.work / 'bad.jpg', mode=mode, ev=1)
+        for bad in (meta + meta, META, meta.replace('GainMode = 0', 'GainMode = 1')):
+            with self.assertRaises(ValueError):
+                shot.confirm(9999, bad, log)
+        for bad in (LOG, log.replace('converged', 'not converged'), log + 'using the built-in AE',
+                    log + 'Ignoring unsupported control ExposureValue'):
+            with self.assertRaises(ValueError):
+                shot.confirm(9999, meta, bad)
+
     def test_confirmation(self):
         self.shot.confirm(9999, META, LOG)
         for meta in (META + META, META.replace('= 1\n', '= 0\n'), META.replace('false', 'true'),
@@ -111,6 +141,31 @@ class Manual(unittest.TestCase):
             self.assertEqual(tags[34855], 400)
             self.assertAlmostEqual(float(tags[33434]), .009999)
             self.assertEqual(img.getexif()[274], 6)
+
+        def metered(cmd, **kwargs):
+            if cmd[0] != '/usr/bin/cam':
+                return real(cmd, **kwargs)
+            tmp = kwargs['cwd']
+            script = (tmp / 'mode.yaml').read_text()
+            self.assertIn(f'ExposureValue: {ev:g}\n', script)
+            self.assertIn('AeEnable: true\n', script)
+            self.assertEqual('HdrMode: 0' in script, mode == 'photo')
+            self.assertEqual('LIBCAMERA_CAMSS_PHOTO' in kwargs['env'], mode == 'photo')
+            (tmp / 'still.bin').write_bytes(bytes([128]) * 320 * 360)
+            log = 'Stock 3A daemon, pipeline delay 3\n' + LOG
+            if mode == 'photo':
+                log += 'Photo type 0x000 at lux 180\n'
+            return subprocess.CompletedProcess(cmd, 0, META.replace('Mode = 1', 'Mode = 0'), log)
+        for mode in ('photo', 'pro'):
+            for ev in (-2, -.5, 0, 1.5, 2):
+                out.unlink()
+                with patch('subprocess.run', side_effect=metered):
+                    capture('main', out, mode=mode, ev=ev)
+                with Image.open(out) as img:
+                    tags = img.getexif().get_ifd(34665)
+                    self.assertNotIn(34855, tags)
+                    self.assertEqual(float(tags[37380]), ev)
+                    self.assertAlmostEqual(float(tags[33434]), .009999)
 
 
 if __name__ == '__main__':

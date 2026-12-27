@@ -134,7 +134,7 @@ class Photo(Gtk.Application):
         self.panel = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
         self.panel.set_visible(False)
         self.temps = (None, *(p[0] for p in pro.presets()))
-        fields = [('Shutter', [f'1/{d} s' for d in pro.SPEEDS], 1),
+        fields = [('Shutter', [f'1/{d} s' for d in pro.SPEEDS] + ['Auto'], 1),
                   ('ISO', [str(i) for i in pro.ISO], 2),
                   ('Focus', ['Auto', '∞', '2 m', '1 m', '50 cm', '25 cm', '17 cm', '13 cm', '10 cm'], 0),
                   ('White balance', ['Auto'] + [f'{t} K' for t in self.temps[1:]], 0)]
@@ -148,10 +148,20 @@ class Photo(Gtk.Application):
             field.append(Gtk.Label(label=name))
             field.append(picker)
             self.panel.attach(field, i % 2, i // 2, 1, 1)
+            if name == 'ISO':
+                self.iso_field = field
+        self.auto_iso = Gtk.Label(label='ISO\nAuto', visible=False)
+        self.panel.attach(self.auto_iso, 1, 0, 1, 1)
+        self.ev_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
+        self.ev_bar.append(Gtk.Label(label='Brightness'))
+        self.bias = Gtk.DropDown.new_from_strings([f'{v:+g} EV' if v else '0 EV' for v in pro.EV])
+        self.bias.set_selected(pro.EV.index(0))
+        self.bias.connect('notify::selected', self.adjust)
+        self.ev_bar.append(self.bias)
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
         self.panel.attach(reset, 2, 0, 1, 2)
-        for widget in (self.preview, self.panel, self.status, self.shutter, self.review):
+        for widget in (self.preview, self.panel, self.ev_bar, self.status, self.shutter, self.review):
             box.append(widget)
         self.window.set_child(box)
         self.window.present()
@@ -187,28 +197,49 @@ class Photo(Gtk.Application):
         self.shutter.set_sensitive(enabled)
         self.lens.set_sensitive(enabled)
         self.panel.set_sensitive(enabled)
+        self.ev_bar.set_sensitive(enabled)
+
+    def auto_shutter(self):
+        return self.pickers[0][0].get_selected() == len(pro.SPEEDS)
+
+    def show_exposure(self):
+        mode = CHOICES[self.lens.get_selected()][2]
+        auto = self.auto_shutter()
+        self.iso_field.set_visible(not auto)
+        self.auto_iso.set_visible(auto)
+        self.ev_bar.set_visible(mode == 'photo' or (mode == 'pro' and auto))
 
     def adjust(self, *_):
-        if self.mode == 'preview' and self.capture_mode == 'pro':
+        self.show_exposure()
+        if self.mode == 'preview' and self.capture_mode in ('pro', 'photo'):
             self.halt('switch', 'Applying settings…')
 
     def reset_pro(self, *_):
+        self.bias.set_selected(pro.EV.index(0))
         for picker, default in self.pickers:
             picker.set_selected(default)
 
     def settings(self):
-        if self.capture_mode != 'pro':
+        mode = CHOICES[self.lens.get_selected()][2]
+        ev = pro.EV[self.bias.get_selected()]
+        if mode == 'photo' and ev:
+            return pro.AutoExposure(ev)
+        if mode != 'pro':
             return None
-        values = (pro.SPEEDS, pro.ISO, pro.FOCUS, self.temps)
-        return pro.Shot(*(options[picker.get_selected()] for options, (picker, _) in
-                          zip(values, self.pickers)))
+        speed, iso, focus, wb = [picker.get_selected() for picker, _ in self.pickers]
+        auto = self.auto_shutter()
+        return pro.Shot(None if auto else pro.SPEEDS[speed], None if auto else pro.ISO[iso],
+                        pro.FOCUS[focus], self.temps[wb], ev if auto else None)
 
     def switch(self, *_):
         _, lens, mode = CHOICES[self.lens.get_selected()]
         self.panel.set_visible(mode == 'pro')
+        self.show_exposure()
         if self.mode == 'preview':
-            if lens == self.camera and not {'pro', 'panorama'}.intersection((mode, self.capture_mode)):
-                # Automatic Main still modes use the same live stream.
+            modes = (mode, self.capture_mode)
+            biased = 'photo' in modes and pro.EV[self.bias.get_selected()]
+            if lens == self.camera and not biased and not {'pro', 'panorama'}.intersection(modes):
+                # Only uncompensated automatic Main still modes share the live stream.
                 self.capture_mode = mode
             else:
                 self.halt('switch', 'Switching camera…')
@@ -309,6 +340,7 @@ class Photo(Gtk.Application):
                     width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
                 self.lens.set_sensitive(self.mode == 'preview')
                 self.panel.set_sensitive(self.mode == 'preview')
+                self.ev_bar.set_sensitive(self.mode == 'preview')
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)
                 self.status.set_text(f'{count} / {panorama.LIMIT} · {self.sweep.hint}')
