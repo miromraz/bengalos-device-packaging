@@ -31,6 +31,8 @@ patch -p1 --fuzz=0 < "$calls/restore-profile.patch"
 patch -p1 --fuzz=0 < "$calls/transitions.patch"
 patch -p1 --fuzz=0 < "$calls/external-profile.patch"
 patch -p1 --fuzz=0 < "$calls/source-mute.patch"
+patch -p1 --fuzz=0 < "$calls/reconnect.patch"
+patch -p1 --fuzz=0 < "$calls/resume-route.patch"
 meson setup build --prefix=/usr -Dbuildtype=release
 ninja -C build -j1 src/callaudiod
 cc -Wall -Werror -O2 "$calls/test-speaker.c" -lasound -o build/test-speaker
@@ -38,6 +40,16 @@ build/test-speaker
 ```
 
 The [test](calls/test-speaker.c) simulates amplifier controls and injected faults. The ARM64 control test passed under QEMU. The patch targets the A52 only. AI assistance was used for implementation and verification.
+
+### Sound server restarts
+
+On 27 December an [isolated test](calls/test-loss.c) on the A52 interrupted three requests before PulseAudio could reply. With the earlier code, the mode request failed promptly but the mute and speaker requests got no reply. Both device numbers remained cached. The [connection fix](calls/reconnect.patch) cancels pending requests, reports unknown state, and looks up the devices again. With `850e64f8`, all three requests returned failure on disconnect, card removal or removal of both endpoints. A private instance of the daemon reconnected to an empty PipeWire server.
+
+On the regular December desktop, restarting `pipewire-pulse` with the voice microphone muted kept transmit gain at zero in 586 readings. After hang-up the service selected the wrong desktop microphone. The [route fix](calls/resume-route.patch) keeps the previous profile name for the same card if voice mode is still active, then checks availability before choosing it. Both speakerphone and earpiece use the same PulseAudio port on this phone. The service now checks the amplifier settings as well.
+
+After reboot into BengalOS 0.26.1225.2 on review27 with `1de67c08`, the same service process recognized speakerphone and the muted microphone after the restart. All 607 transmit gain readings were zero while muted. Unmute worked and hang-up restored the original Mic2 profile. Only the PulseAudio compatibility service restarted. No SIM, remote caller or continuous audio recording.
+
+The [ARM64 fixture](calls/test-transitions.c) covers device renumbering, replacement, an unavailable profile and a return to desktop audio. Use `bash test-transitions.sh recovery` in the [cross-build layout](calls/test-transitions.sh). The [loss injector](calls/test-loss.sh) uses a private, empty server with synthetic device IDs. Keep it away from desktop sockets.
 
 ### Repeated audio requests
 
