@@ -1,0 +1,106 @@
+--- a/src/calls-call-window.c
++++ b/src/calls-call-window.c
+@@ -115,8 +115,57 @@
+   gtk_stack_set_visible_child (self->call_stack, GTK_WIDGET (display));
+ }
+
+
++/* GTK clears the visible child on removal. Select a live display as
++ * soon as the foreground call ends, including the three-second interval
++ * when the old call remains in the list. Keep the selector open if the
++ * user is choosing a call and leave other live selections alone. */
++static void
++restore_display (CallsCallWindow *self)
++{
++  GtkWidget *visible = gtk_stack_get_visible_child (self->call_stack);
++  CuiCallDisplay *best = NULL;
++  int priority = 0;
++
++  if (visible && cui_call_get_state (cui_call_display_get_call (CUI_CALL_DISPLAY (visible))) !=
++                 CUI_CALL_STATE_DISCONNECTED)
++    return;
++
++  for (guint i = 0; i < g_list_model_get_n_items (G_LIST_MODEL (self->calls)); i++) {
++    g_autoptr (CallsCallSelectorItem) item = g_list_model_get_item (G_LIST_MODEL (self->calls), i);
++    CuiCallDisplay *display = calls_call_selector_item_get_display (item);
++    CuiCallState state = cui_call_get_state (cui_call_display_get_call (display));
++    int rank = 0;
++
++    if (state == CUI_CALL_STATE_INCOMING)
++      rank = 3;
++    else if (state == CUI_CALL_STATE_ACTIVE || state == CUI_CALL_STATE_CALLING)
++      rank = 2;
++    else if (state == CUI_CALL_STATE_HELD)
++      rank = 1;
++
++    if (rank > 0 && rank >= priority) {
++      best = display;
++      priority = rank;
++    }
++  }
++
++  if (best)
++    gtk_stack_set_visible_child (self->call_stack, GTK_WIDGET (best));
++}
++
++
++static void
++on_display_state_changed (CallsCallWindow *self,
++                          GParamSpec      *pspec,
++                          CuiCall         *call)
++{
++  if (self->calls && cui_call_get_state (call) == CUI_CALL_STATE_DISCONNECTED)
++    restore_display (self);
++}
++
++
+ static void
+ show_calls_clicked_cb (GtkButton       *button,
+                        CallsCallWindow *self)
+ {
+@@ -153,8 +202,10 @@
+   /* Two callers may have the same or a withheld number. */
+   gtk_stack_add_child (self->call_stack, GTK_WIDGET (display));
+
+   g_list_store_append (self->calls, item);
++  g_signal_connect_object (call, "notify::state",
++                           G_CALLBACK (on_display_state_changed), self, G_CONNECT_SWAPPED);
+
+   update_visibility (self);
+   set_focus (self, display);
+ }
+@@ -197,10 +248,9 @@
+
+
+ static void
+ remove_call (CallsCallWindow *self,
+-             CallsUiCallData *ui_call_data,
+-             const gchar     *reason)
++             CallsUiCallData *ui_call_data)
+ {
+   guint n_calls;
+
+   g_assert (CALLS_IS_CALL_WINDOW (self));
+@@ -218,8 +268,9 @@
+
+     if (display_call_data == ui_call_data) {
+       g_list_store_remove (self->calls, i);
+       gtk_stack_remove (self->call_stack, GTK_WIDGET (display));
++      restore_display (self);
+       break;
+     }
+   }
+
+@@ -232,11 +283,11 @@
+ {
+   GtkWidget *child;
+
+   /* Safely remove the call stack's children. */
+-  while ((child = gtk_stack_get_visible_child (self->call_stack)))
++  while ((child = gtk_widget_get_first_child (GTK_WIDGET (self->call_stack))))
+     gtk_stack_remove (self->call_stack, child);
+
+   g_list_store_remove_all (self->calls);
+
+   update_visibility (self);
+ }
