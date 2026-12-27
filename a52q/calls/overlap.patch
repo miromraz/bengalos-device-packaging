@@ -1,0 +1,124 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -74,5 +74,5 @@
+   GBinding               *encryption_bind;
+
+-  gboolean                needs_cam_reset; /* cam = Call Audio Mode */
++  gboolean                owns_voice_route;
+   gboolean                update_status_time;
+   gboolean                syncing_audio;
+@@ -318,4 +318,54 @@
+
+
++/* Calls keeps one GTK4 display per call on the GTK thread. The profile
++ * belongs to the whole process, including calls hidden in the stack.
++ * The GTK3 shell observes the profile and never requests it. */
++static guint voice_users;
++static guint voice_generation;
++static gboolean voice_requested;
++
++
++static void
++voice_reply (gboolean success, GError *error, gpointer data)
++{
++  /* A slow failure for a previous group must not invalidate a new one. */
++  if (!success && GPOINTER_TO_UINT (data) == voice_generation)
++    voice_requested = FALSE;
++  on_libcallaudio_async_finished (success, error, NULL);
++}
++
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++static void
++set_voice_route (CuiCallDisplay *self, gboolean needed)
++{
++  if (needed) {
++    if (!self->owns_voice_route) {
++      self->owns_voice_route = TRUE;
++      voice_users++;
++    }
++
++    /* Retry on the next eligible transition after a failed request. */
++    if (!voice_requested && call_audio_is_inited ()) {
++      voice_generation++;
++      voice_requested = call_audio_select_mode_async (CALL_AUDIO_MODE_CALL,
++                                                      voice_reply,
++                                                      GUINT_TO_POINTER (voice_generation));
++    }
++  } else if (self->owns_voice_route) {
++    self->owns_voice_route = FALSE;
++    if (--voice_users == 0) {
++      voice_generation++;
++      voice_requested = FALSE;
++      if (call_audio_is_inited ())
++        call_audio_select_mode_async (CALL_AUDIO_MODE_DEFAULT,
++                                      on_libcallaudio_async_finished,
++                                      NULL);
++    }
++  }
++}
++G_GNUC_END_IGNORE_DEPRECATIONS
++
++
+ static void
+ on_call_state_changed (CuiCallDisplay *self,
+@@ -339,5 +389,11 @@
+   gtk_widget_set_sensitive (GTK_WIDGET (self->hang_up), TRUE);
+
+-  /* Widgets and call audio mode*/
++  set_voice_route (self,
++                   (state == CUI_CALL_STATE_ACTIVE || state == CUI_CALL_STATE_CALLING ||
++                    state == CUI_CALL_STATE_HELD) &&
++                   (cui_call_get_call_type (call) == CUI_CALL_TYPE_CELLULAR ||
++                    cui_call_get_call_type (call) == CUI_CALL_TYPE_UNKNOWN));
++
++  /* Widgets */
+   switch (state)
+   {
+@@ -364,25 +420,7 @@
+       (GTK_WIDGET (self->gsm_controls),
+       state != CUI_CALL_STATE_CALLING);
+-
+-    /* TODO: remove CUI_CALL_TYPE_UNKNOWN when all library users are recent enough */
+-    if (cui_call_get_call_type(call) == CUI_CALL_TYPE_CELLULAR ||
+-        cui_call_get_call_type(call) == CUI_CALL_TYPE_UNKNOWN) {
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-      call_audio_select_mode_async (CALL_AUDIO_MODE_CALL,
+-                                    on_libcallaudio_async_finished,
+-                                    NULL);
+-G_GNUC_END_IGNORE_DEPRECATIONS
+-      self->needs_cam_reset = TRUE;
+-    }
+     break;
+
+   case CUI_CALL_STATE_DISCONNECTED:
+-    if (self->needs_cam_reset)
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-      call_audio_select_mode_async (CALL_AUDIO_MODE_DEFAULT,
+-                                    on_libcallaudio_async_finished,
+-                                    NULL);
+-G_GNUC_END_IGNORE_DEPRECATIONS
+-
+     gtk_widget_set_sensitive (GTK_WIDGET (self), FALSE);
+     break;
+@@ -510,4 +548,5 @@
+   g_assert (CUI_IS_CALL_DISPLAY (self));
+
++  set_voice_route (self, FALSE);
+   g_debug ("Dropping call %p", call);
+
+@@ -607,4 +646,6 @@
+   CuiCallDisplay *self = CUI_CALL_DISPLAY (object);
+   GtkWidget *overlay;
++
++  set_voice_route (self, FALSE);
+   unwatch_audio (self);
+
+@@ -775,5 +816,6 @@
+
+   self->update_status_time = TRUE;
+-  self->needs_cam_reset = FALSE;
++  if (!call)
++    set_voice_route (self, FALSE);
+
+   self->call = call;
