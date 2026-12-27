@@ -99,6 +99,8 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 | --- | --- |
 | Main · 64 MP | Full resolution on the rear camera. This is the default. |
 | Front · 32 MP | Full resolution on the selfie camera. |
+| Ultra-wide · 12 MP | Fit more of the scene into one frame. |
+| Macro · 5 MP | Try a close-up about 4 cm away in good light. |
 | Main Photo · 16 MP | The rear camera chooses one, three or five frames according to the light. HDR stays off. |
 | Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
 | Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
@@ -114,17 +116,21 @@ The [stitcher](photos/panorama.c) projects overlapping views onto a cylinder. Th
 
 The [launcher](photos/a52_photo.py) needs the installed command below. It uses GTK 4, PyGObject, GStreamer with the libcamera plugin and the [preview helper](recording/gst_run.py). With those in place, run [install-photo-ui.sh](photos/install-photo-ui.sh) as the desktop user. It validates the desktop entry and refuses to replace an existing installation. On 27 December the [GTK test](tests/test-photo-ui.py) switched from Main to Front and saved a 6528 × 4896 JPEG in temporary storage on the phone. The headless session simulated focus. In a separate test, Photo stopped its preview when another window took focus. Touch, physical app switching, screen locking and the normal Pictures folder remain untested.
 
+On 27 December the [lens switching test](tests/test-photo-lenses.py) used the installed app on December review27. One run switched from Macro to Ultra-wide. A separate run switched from Ultra-wide to Macro. The app saved one JPEG per lens in temporary storage. Ultra-wide decoded at 4000 × 3000 and Macro at 2576 × 1932. Both used the lens-specific Samsung metering service and hardware still processor. The test used automated controls on a private display. Color, edge geometry and close-up sharpness need a comparison with Android.
+
 For terminal capture choose a new name each time.
 
 ```sh
 ~/.local/bin/a52-photo main.jpg
 ~/.local/bin/a52-photo --camera front front.jpg
+~/.local/bin/a52-photo --camera wide ultrawide.jpg
+~/.local/bin/a52-photo --camera macro macro.jpg
 ~/.local/bin/a52-photo --mode photo photo.jpg
 ~/.local/bin/a52-photo --mode night night.jpg
 ~/.local/bin/a52-photo --mode hdr hdr.jpg
 ```
 
-On 27 December 2026 both full-resolution files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. The [command](photos/a52-photo) meters at preview size. The full-resolution modes use one frame. Flash stays off in every mode. The command records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
+On 27 December 2026 the Main and Front full-resolution files decoded after a normal review27 boot. Main saved 9248 × 6936 pixels and Front saved 6528 × 4896. For Main and Front, the [command](photos/a52-photo) meters at preview size before switching to the full sensor mode. The full-resolution modes use one frame. Flash stays off in every mode. The command records exposure time and portrait orientation. Use `--landscape` to leave the sensor orientation unchanged. It will refuse to replace a file.
 
 On the September system Main Photo combined five frames from the command line. After a normal reboot the GTK Night shutter combined twelve frames. Both saved 4624 × 3468 JPEGs at 250.33 ms per frame. Shadows were still nearly black. This test used temporary storage and simulated window focus.
 
