@@ -26,7 +26,22 @@ CHOICES = (('Main · 64 MP', 'main', None),
 HDR_SERVICE = Path('/usr/lib/systemd/system/a52q-mf@.service.d/50-a52q-hdr.conf')
 if HDR_SERVICE.is_file():
     CHOICES += (('Main HDR · 16 MP', 'main', 'hdr'),)
+if Path(__file__).with_name('libpanorama.so').is_file():
+    import panorama
+    CHOICES += (('Main Panorama', 'main', 'panorama'),)
 WIDTH, HEIGHT = 360, 480
+
+
+def sweep_view():
+    port, addr = LENSES['main']
+    path = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
+    return f'''libcamerasrc camera-name="{path}" !
+        video/x-raw,format=NV12,width=1920,height=1088,framerate=30/1 !
+        queue leaky=downstream max-size-buffers=1 max-size-bytes=0 !
+        videorate drop-only=true ! video/x-raw,framerate=6/1 ! videocrop bottom=8 !
+        videoconvert ! video/x-raw,format=RGB !
+        videoflip video-direction=90r ! appsink name=view sync=false drop=true
+        max-buffers=1 wait-on-eos=false'''
 
 
 def viewfinder(lens):
@@ -67,6 +82,7 @@ class Photo(Gtk.Application):
         self.window = None
         self.mode = 'idle'
         self.closing = False
+        self.sweep = None
         self.frame = None
         self.last = None
 
@@ -122,7 +138,7 @@ class Photo(Gtk.Application):
             self.hidden()
 
     def hidden(self, *_):
-        if self.mode in ('preview', 'switch', 'shutter'):
+        if self.mode in ('preview', 'switch', 'shutter', 'sweep'):
             self.halt('stop', 'Closing camera…')
 
     def close(self, *_):
@@ -139,7 +155,7 @@ class Photo(Gtk.Application):
     def switch(self, *_):
         if self.mode == 'preview':
             _, lens, mode = CHOICES[self.lens.get_selected()]
-            if lens == self.camera:
+            if lens == self.camera and 'panorama' not in (mode, self.capture_mode):
                 # All Main still modes use the same live stream.
                 self.capture_mode = mode
             else:
@@ -156,10 +172,19 @@ class Photo(Gtk.Application):
             return
         if self.mode == 'idle':
             self.open_preview()
+        elif self.mode == 'sweep':
+            self.halt('stitch', 'Finishing sweep…')
+        elif self.mode == 'preview' and self.fresh() and self.capture_mode == 'panorama':
+            self.mode = 'sweep'
+            self.lens.set_sensitive(False)
+            self.shutter.set_label('Finish')
+            self.started = time.monotonic()
+            self.collecting.set()
         elif self.mode == 'preview' and self.fresh():
             self.halt('shutter', 'Hold still…')
 
     def open_preview(self):
+        self.sweep = None
         self.review.set_visible(False)
         self.controls(False)
         _, self.camera, self.capture_mode = CHOICES[self.lens.get_selected()]
@@ -167,20 +192,29 @@ class Photo(Gtk.Application):
         self.last = self.frame = None
         self.mode = 'preview'
         self.status.set_text('Opening camera…')
-        self.shutter.set_label('Take photo')
+        self.collecting = threading.Event()
+        self.shutter.set_label('Start sweep' if self.capture_mode == 'panorama' else 'Take photo')
         threading.Thread(target=self.worker, args=(False,)).start()
 
     def worker(self, capture):
         output = text = None
         try:
             if capture:
-                output = save(self.camera, self.capture_mode)
+                if self.capture_mode == 'panorama':
+                    output = self.sweep.save(pictures())
+                else:
+                    output = save(self.camera, self.capture_mode)
                 text = 'Saved in ' + output.parent.name + '\n' + output.name
             else:
                 os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front'
                 os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
-                gst_run.run(viewfinder(self.camera), 120, on_frame=self.update,
-                            stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
+                if self.capture_mode == 'panorama':
+                    self.sweep = panorama.Sweep()
+                    gst_run.run(sweep_view(), 120, on_frame=self.sweep_frame, stop=self.stop,
+                                frame_bytes=panorama.W * panorama.H * 3)
+                else:
+                    gst_run.run(viewfinder(self.camera), 120, on_frame=self.update,
+                                stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
         except Exception as exc:
             print(type(exc).__name__, str(exc).splitlines()[:1], flush=True)
             text = ('Could not save. Check free space and close other camera apps.'
@@ -189,6 +223,11 @@ class Photo(Gtk.Application):
                 text = 'HDR could not save. Try Photo or Night instead.'
         GLib.idle_add(self.finished, text, output)
 
+    def sweep_frame(self, pixels):
+        if self.collecting.is_set() and not self.stop.is_set():
+            self.sweep.observe(pixels)
+        self.update(panorama.preview(pixels))
+
     def update(self, pixels):
         self.frame = (time.monotonic(), pixels)
 
@@ -196,17 +235,26 @@ class Photo(Gtk.Application):
         return self.last is not None and time.monotonic() - self.last < 1
 
     def display(self):
-        if self.mode == 'preview':
+        if self.mode in ('preview', 'sweep'):
             frame = self.frame
             if frame and self.last != frame[0]:
                 self.last, data = frame
+                width, height = (288, 512) if self.capture_mode == 'panorama' else (WIDTH, HEIGHT)
                 self.preview.set_paintable(Gdk.MemoryTexture.new(
-                    WIDTH, HEIGHT, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), WIDTH * 3))
-                self.lens.set_sensitive(True)
+                    width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
+                self.lens.set_sensitive(self.mode == 'preview')
+            if self.mode == 'sweep':
+                count = len(self.sweep.frames)
+                self.status.set_text(f'{count} / {panorama.LIMIT} · {self.sweep.hint}')
+                if count == panorama.LIMIT or time.monotonic() - self.started >= 30:
+                    self.halt('stitch', 'Finishing sweep…')
+                return True
             if self.last is not None:
                 fresh = self.fresh()
                 self.shutter.set_sensitive(fresh)
                 hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
+                if self.capture_mode == 'panorama':
+                    hint = 'Hold upright · Turn slowly after Start'
                 self.status.set_text(hint if fresh else 'Waiting for preview…')
         return True
 
@@ -217,11 +265,20 @@ class Photo(Gtk.Application):
             if self.mode == 'switch':
                 self.open_preview()
                 return
+            if self.mode == 'stitch':
+                if len(self.sweep.frames) < 2:
+                    text = 'No overlap found. Turn slowly in good light.'
+                else:
+                    self.mode = 'saving'
+                    self.status.set_text('Joining photos…')
+                    threading.Thread(target=self.worker, args=(True,)).start()
+                    return
             if self.mode == 'shutter':
                 self.mode = 'saving'
                 self.status.set_text('Taking photo… Keep still')
                 threading.Thread(target=self.worker, args=(True,)).start()
                 return
+        self.sweep = None
         self.mode = 'idle'
         self.shutter.set_label('Open camera')
         self.controls(True)
