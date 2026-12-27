@@ -103,7 +103,7 @@ Both modes produce raw files for development in a photo editor. Focus, brightnes
 
 Open **A52 Video** from the app grid, choose **Main**, **Front**, **Ultra-wide** or **Macro** and tap **Open camera**. Switch cameras before recording. Switching away from Main selects 1080p and hides the main camera’s white balance controls. Main also offers 4K. The front preview is mirrored and the saved video is unmirrored.
 
-Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera with the microphone, which takes a few seconds. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app. Tap **Play last clip** to watch the saved MP4 in Livi.
+Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera, which takes a few seconds. The microphone comes on for ordinary and Gyro video. Hyperlapse stays silent. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app. Tap **Play last clip** to watch the saved MP4 in Livi.
 
 Both [review buttons](recording/media_review.py) use GioUnix and remember the last successful save until you close the app. They leave the default file associations alone. On 27 December, the [viewer test](tests/test-camera-review.py) simulated saves on the December review27 phone. Loupe displayed a test JPEG and Livi showed red, then green, in a silent MP4. Livi used the Venus decoder for a separate 1080p sample and applied its portrait rotation. The test used a private display. Touch and opening a real capture from the normal folders remain untested.
 
@@ -143,6 +143,18 @@ From the command line, use `a52-record --stabilize --seconds 5 clip.mp4`. The op
 
 On 27 December the stationary A52 on review27 with BengalOS 0.26.1225.2 produced 152 center crops before trimming a five-second clip. In a separate headless GTK session, **Stop and save** produced 103 center crops and a portrait MP4 with two-channel AAC. Both clips decoded. Neither recording applied a motion correction. Handheld performance and physical audio synchronization remain unverified.
 
+### Silent 4× Hyperlapse
+
+On the December test phone, choose **Main → 4×** and tap **Open camera**, then **Record**. Hold the phone upright. Record for at least a second, then tap **Stop and save**. The app uses automatic white balance and keeps every fourth processed frame. The microphone stays off. The maximum input length is one minute.
+
+```sh
+a52-record --hyperlapse --seconds 8 clip.mp4
+```
+
+On 27 December this command produced a two-second, 60-frame 1080p clip on review27. In the separate headless app test, a simulated tap on **Stop and save** saved 64 frames. Both portrait MP4s decoded. The phone stayed still, so handheld stabilization remains unverified.
+
+The 4× option needs the updated private gyro helper. The app hides the option without it. [Host tests](tests/test-hyperlapse.py) check frame timing, cancellation and recovery of silent clips. Use `tests/test-video.py --simulate-hyperlapse` to exercise the controls without camera hardware.
+
 ### Recover an interrupted recording
 
 If saving fails, reopen **A52 Video**. Select the time and camera, then tap **Recover clip**. A successful retry writes a new MP4 in Videos and removes the private source. The camera and microphone stay off during recovery. If you have run out of space, free space for the MP4 first. **Discard…** asks before permanently deleting the selected source.
@@ -175,9 +187,9 @@ On the test phone, run the [recorder](recording/a52-record) as the logged-in use
 ./recording/a52-record --camera front --seconds 6 selfie.mp4
 ```
 
-The command defaults to `--camera main`. Choose `front`, `wide` or `macro` for the other 1080p cameras. The command keeps sensor orientation. The GTK app adds portrait rotation metadata. On 25 December UTC the updated command recorded a six-second front clip with 181 frames and 281 AAC packets. The tracks ended 5 ms apart.
+The command defaults to `--camera main`. Choose `front`, `wide` or `macro` for the other 1080p cameras. The command keeps sensor orientation except in Hyperlapse. Hyperlapse and the GTK app add portrait rotation metadata. On 25 December UTC the updated command recorded a six-second front clip with 181 frames and 281 AAC packets. The tracks ended 5 ms apart.
 
-The command uses the default microphone and keeps 1–60 seconds. It captures five extra seconds for startup, discards audio before the first picture and trims both tracks to the requested length. Use a private directory on a filesystem that supports hard links. Existing files are left untouched. The command reports frame rate and track times. It enables the fixed frame duration only for its own process.
+For ordinary video, the command uses the default microphone and keeps 1–60 seconds. It captures five extra seconds for startup, discards audio before the first picture and trims both tracks to the requested length. Use a private directory on a filesystem that supports hard links. Existing files are left untouched. The command reports frame rate and track times. It enables the fixed frame duration only for its own process.
 
 On 25 December, review27 recorded and decoded both five-second MP4s at about 30 fps. The track endpoints differed by 1 ms at 1080p and 3 ms at 4K. Physical lip sync, image quality, longer recordings and Snapshot integration remain unverified. The command is a separate user install. The December system image predates it.
 
