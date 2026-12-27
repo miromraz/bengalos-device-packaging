@@ -106,6 +106,93 @@ static void complete(int i, pa_card_profile_info2 *target, int success)
 
 #endif
 
+#ifdef EXTERNAL
+static int mic_writes, mic_replies;
+static gboolean allow_mic, mic_success;
+static pa_context_success_cb_t mic_cb;
+static void *mic_data;
+
+pa_operation *pa_context_set_source_mute_by_index(pa_context *ctx, uint32_t index, int mute,
+                                                   pa_context_success_cb_t cb, void *data)
+{
+    assert(ctx == state.ctx && index == state.source_id && mute && !mic_cb);
+    mic_writes++;
+    if (!allow_mic)
+        return NULL;
+    mic_cb = cb;
+    mic_data = data;
+    refs++;
+    return (pa_operation *)&mic_data;
+}
+
+static void mic_reply(CadOperation *op)
+{
+    mic_replies++;
+    mic_success = op->success;
+}
+
+static void mute_request(void)
+{
+    CadOperation *op = g_new0(CadOperation, 1);
+    op->type = CAD_OPERATION_MUTE_MIC;
+    op->callback = mic_reply;
+    unused_cad_pulse_mute_mic(TRUE, op);
+}
+
+static void mic_notifications(void)
+{
+    state.source_id = 7;
+    state.mic_state = CALL_AUDIO_MIC_OFF;
+    mute_request();  // stale cache
+#ifdef MIC_EVENTS
+    assert(mic_replies == 1 && !mic_success && mic_writes == 1);
+#else
+    assert(mic_replies == 1 && mic_success && !mic_writes);
+#endif
+    state.mic_state = CALL_AUDIO_MIC_ON;
+    mute_request();  // server refused dispatch
+#ifdef MIC_EVENTS
+    assert(mic_replies == 2 && !mic_success && mic_writes == 2);
+    assert(state.mic_state == CALL_AUDIO_MIC_ON);
+    allow_mic = TRUE;
+    mute_request();
+    assert(mic_cb && mic_replies == 2);
+    state.source_id++;
+    mic_cb(state.ctx, 1, mic_data);
+    mic_cb = NULL;
+    assert(mic_replies == 3 && !mic_success && state.mic_state == CALL_AUDIO_MIC_ON);
+
+    pa_source_info info = {.card=3, .index=7, .monitor_of_sink=PA_INVALID_INDEX, .mute=1};
+    observe_mic(state.ctx, &info, 0, &state);
+    info.index = state.source_id;
+    observe_mic(NULL, &info, 0, &state);
+    observe_mic(state.ctx, &info, -1, &state);
+    info.card++;
+    observe_mic(state.ctx, &info, 0, &state);
+    info.card--;
+    info.monitor_of_sink = 5;
+    observe_mic(state.ctx, &info, 0, &state);
+    assert(state.mic_state == CALL_AUDIO_MIC_ON);
+    info.monitor_of_sink = PA_INVALID_INDEX;
+    observe_mic(state.ctx, &info, 0, &state);
+    assert(state.mic_state == CALL_AUDIO_MIC_OFF);
+    info.mute = 0;
+    observe_mic(state.ctx, &info, 0, &state);
+    assert(state.mic_state == CALL_AUDIO_MIC_ON);
+    mute_request();
+    assert(mic_cb && mic_replies == 3);
+    mic_cb(state.ctx, 1, mic_data);
+    mic_cb = NULL;
+    assert(mic_replies == 4 && mic_success && state.mic_state == CALL_AUDIO_MIC_OFF && !refs);
+    puts("PASS source changes, stale mute cache, dispatch failure and replaced source");
+#else
+    assert(mic_replies == 2 && mic_success && mic_writes == 1);
+    assert(state.mic_state == CALL_AUDIO_MIC_OFF);
+    puts("Reproduced false mute success on stale cache and failed dispatch");
+#endif
+}
+#endif
+
 int main(void)
 {
     state.ctx = (pa_context *)&state;
@@ -259,6 +346,7 @@ int main(void)
     assert(!unmute && !refs && replies == 27 && refused == 15);
     g_clear_pointer(&state.observed_hifi, g_free);
     puts("PASS external call first, exact return, stale notifications and unplug");
+    mic_notifications();
 #else
     complete(8, &one, 1);
     puts("Reproduced external call first returning Mic1 instead of Mic2");

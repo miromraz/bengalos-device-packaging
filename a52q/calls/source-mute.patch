@@ -1,0 +1,93 @@
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -71,2 +71,3 @@
+     guint value;
++    int mute_source;
+ } CadPulseOperation;
+@@ -189,2 +190,22 @@
+
++/* WirePlumber can restore mute after the initial source notification,
++ * and desktop controls can change it at any time. Never change routing
++ * in response to a volume or mute notification. */
++static void observe_mic(pa_context *ctx, const pa_source_info *info, int eol, void *data)
++{
++    CadPulse *self = data;
++    CallAudioMicState state;
++
++    if (eol || !info || !ctx || ctx != self->ctx || self->card_id < 0 ||
++        self->source_id < 0 || info->card != self->card_id ||
++        info->index != self->source_id || info->monitor_of_sink != PA_INVALID_INDEX)
++        return;
++
++    state = info->mute ? CALL_AUDIO_MIC_OFF : CALL_AUDIO_MIC_ON;
++    if (self->mic_state != state) {
++        self->mic_state = state;
++        g_object_set(self->manager, "mic-state", state, NULL);
++    }
++}
++
+ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eol, void *data)
+@@ -211,9 +232,4 @@
+
+-    if (self->has_voice_profile || self->mic_state == CALL_AUDIO_MIC_UNKNOWN) {
+-        if (info->mute)
+-            self->mic_state = CALL_AUDIO_MIC_OFF;
+-        else
+-            self->mic_state = CALL_AUDIO_MIC_ON;
+-        g_object_set(self->manager, "mic-state", self->mic_state, NULL);
+-    }
++    if (self->has_voice_profile || self->mic_state == CALL_AUDIO_MIC_UNKNOWN)
++        observe_mic(ctx, info, eol, self);
+
+@@ -688,2 +704,6 @@
+                 pa_operation_unref(op);
++        } else if (idx == self->source_id && kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
++            op = pa_context_get_source_info_by_index(ctx, idx, observe_mic, self);
++            if (op)
++                pa_operation_unref(op);
+         }
+@@ -880,2 +900,6 @@
+         if (operation->op) {
++            if (operation->op->type == CAD_OPERATION_MUTE_MIC &&
++                (ctx != operation->pulse->ctx ||
++                 operation->mute_source != operation->pulse->source_id))
++                success = FALSE;
+             operation->op->success = (gboolean)!!success;
+@@ -1258,21 +1282,13 @@
+
+-    if (operation->pulse->mic_state == CALL_AUDIO_MIC_OFF && !operation->value) {
+-        g_debug("mic is muted, unmuting...");
++    /* The cache may predate a concurrent source change. Ask the server
++     * even if its last reported state already matches the request. */
++    operation->mute_source = operation->pulse->source_id;
++    if (operation->pulse->ctx)
+         op = pa_context_set_source_mute_by_index(operation->pulse->ctx,
+-                                                 operation->pulse->source_id, 0,
++                                                 operation->mute_source, !!mute,
+                                                  operation_complete_cb, operation);
+-    } else if (operation->pulse->mic_state == CALL_AUDIO_MIC_ON && operation->value) {
+-        g_debug("mic is active, muting...");
+-        op = pa_context_set_source_mute_by_index(operation->pulse->ctx,
+-                                                 operation->pulse->source_id, 1,
+-                                                 operation_complete_cb, operation);
+-    }
+-
+-    if (op) {
++    if (op)
+         pa_operation_unref(op);
+-    } else {
+-        g_debug("%s: nothing to be done", __func__);
+-        operation_complete_cb(operation->pulse->ctx, 1, operation);
+-    }
+-
++    else
++        operation_complete_cb(operation->pulse->ctx, 0, operation);
+     return;
+@@ -1284,5 +1300,5 @@
+             cad_op->callback(cad_op);
++        g_free(cad_op);
+     }
+-    if (operation)
+-        free(operation);
++    g_free(operation);
+ }

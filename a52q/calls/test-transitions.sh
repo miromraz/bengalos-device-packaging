@@ -8,7 +8,8 @@ flags=()
 case ${1:-candidate} in
   baseline) flags+=(-DBASELINE) ;;
   prior) ;;
-  candidate) flags+=(-DEXTERNAL) ;;
+  external) flags+=(-DEXTERNAL) ;;
+  candidate) flags+=(-DEXTERNAL -DMIC_EVENTS) ;;
   *) exit 2 ;;
 esac
 sed -E 's/^(CadPulse \*|void )(cad_pulse_get_default|cad_pulse_mute_mic|cad_pulse_enable_speaker)\(/\1unused_\2(/' \
