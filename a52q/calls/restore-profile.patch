@@ -1,0 +1,39 @@
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -47,2 +47,3 @@
+     gboolean has_voice_profile;
++    gchar *saved_hifi;
+     gchar *speaker_port;
+@@ -592,2 +593,3 @@
+     self->card_id = self->sink_id = self->source_id = -1;
++    g_clear_pointer(&self->saved_hifi, g_free);
+     self->sink_ports = self->source_ports = NULL;
+@@ -757,2 +759,3 @@
+     g_clear_pointer(&self->speaker_port, g_free);
++    g_clear_pointer(&self->saved_hifi, g_free);
+     g_clear_pointer(&self->earpiece_port, g_free);
+@@ -822,2 +825,4 @@
+                 case CAD_OPERATION_SELECT_MODE:
++                    if (new_value == CALL_AUDIO_MODE_DEFAULT)
++                        g_clear_pointer(&operation->pulse->saved_hifi, g_free);
+                     /* WirePlumber can restore HiFi before the dialler hangs
+@@ -889,2 +894,4 @@
+         g_debug("switching to voice profile");
++        g_free(operation->pulse->saved_hifi);
++        operation->pulse->saved_hifi = g_strdup(profile->name);
+         target_verb = SND_USE_CASE_VERB_VOICECALL;
+@@ -897,2 +904,3 @@
+         for (int i = 0; i < info->n_profiles; i++) {
++            const char *saved = operation->pulse->saved_hifi;
+             profile = info->profiles2[i];
+@@ -900,2 +908,10 @@
++            /* Prefer the actual pre-call mic and output. A headset change can
++             * make that profile unavailable, so keep the priority fallback. */
++            if (operation->value == CALL_AUDIO_MODE_DEFAULT && saved &&
++                profile->available && g_str_equal(profile->name, saved)) {
++                target_profile = profile->name;
++                break;
++            }
++
+             if (profile->available &&
+                 g_str_has_prefix(profile->name, target_verb) &&

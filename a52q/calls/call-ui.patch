@@ -1,0 +1,175 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -76,3 +76,5 @@
+   gboolean                needs_cam_reset; /* cam = Call Audio Mode */
+-  gboolean                update_status_time;
++  gboolean                update_status_time;
++  gboolean                syncing_audio;
++  guint                   audio_generation;
+ };
+@@ -83,14 +85,95 @@
+-/* Just print an error, the main point is that libcallaudio uses async DBus calls */
+-static void
+-on_libcallaudio_async_finished (gboolean success, GError *error, gpointer data)
+-{
+-  if (!success) {
+-    g_return_if_fail (error && error->message);
+-    g_warning ("Failed to select audio mode: %s", error->message);
+-    g_error_free (error);
+-  }
+-}
+-
+-
+-static void
+-on_answer_clicked (CuiCallDisplay *self)
++/* libcallaudio can reject a command with success=FALSE and no GError. */
++typedef struct {
++  GWeakRef display;
++  guint generation;
++  gboolean speaker;
++  gboolean requested;
++} AudioRequest;
++
++static void
++on_libcallaudio_async_finished (gboolean success, GError *error, gpointer data)
++{
++  if (!success)
++    g_debug ("Audio request failed: %s", error ? error->message : "refused");
++  g_clear_error (&error);
++}
++
++
++static void
++show_audio_state (CuiCallDisplay *self, GtkToggleButton *button, gboolean active)
++{
++  self->syncing_audio = TRUE;
++  gtk_toggle_button_set_active (button, active);
++  self->syncing_audio = FALSE;
++}
++
++
++static void
++audio_reply (gboolean success, GError *error, gpointer data)
++{
++  AudioRequest *request = data;
++  g_autoptr (CuiCallDisplay) self = g_weak_ref_get (&request->display);
++
++  if (self && self->call && self->audio_generation == request->generation) {
++    GtkToggleButton *button = request->speaker ? self->speaker : self->mute;
++
++    if (success)
++      show_audio_state (self, button, request->requested);
++    gtk_widget_set_sensitive (GTK_WIDGET (button), TRUE);
++  }
++  g_weak_ref_clear (&request->display);
++  g_free (request);
++  on_libcallaudio_async_finished (success, error, NULL);
++}
++
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++static void
++sync_audio_buttons (CuiCallDisplay *self)
++{
++  gboolean ready = call_audio_is_inited ();
++
++  self->audio_generation++;
++  show_audio_state (self, self->speaker,
++                    ready && call_audio_get_speaker_state () == CALL_AUDIO_SPEAKER_ON);
++  show_audio_state (self, self->mute,
++                    ready && call_audio_get_mic_state () == CALL_AUDIO_MIC_OFF);
++  gtk_widget_set_sensitive (GTK_WIDGET (self->speaker), ready);
++  gtk_widget_set_sensitive (GTK_WIDGET (self->mute), ready);
++}
++
++
++static void
++request_audio (CuiCallDisplay *self, GtkToggleButton *button)
++{
++  AudioRequest *request;
++  gboolean active;
++  gboolean started;
++
++  if (self->syncing_audio)
++    return;
++
++  /* Do not show a live microphone as muted while the reply is outstanding. */
++  active = gtk_toggle_button_get_active (button);
++  show_audio_state (self, button, !active);
++  if (!self->call || !gtk_widget_get_sensitive (GTK_WIDGET (button)))
++    return;
++
++  request = g_new0 (AudioRequest, 1);
++  g_weak_ref_init (&request->display, self);
++  request->generation = self->audio_generation;
++  request->requested = active;
++  request->speaker = button == self->speaker;
++  gtk_widget_set_sensitive (GTK_WIDGET (button), FALSE);
++  if (request->speaker)
++    started = call_audio_enable_speaker_async (active, audio_reply, request);
++  else
++    started = call_audio_mute_mic_async (active, audio_reply, request);
++  if (!started)
++    audio_reply (FALSE, NULL, request);
++}
++G_GNUC_END_IGNORE_DEPRECATIONS
++
++
++static void
++on_answer_clicked (CuiCallDisplay *self)
+@@ -133,10 +216,5 @@
+ mute_toggled_cb (GtkToggleButton *togglebutton,
+-                 CuiCallDisplay  *self)
+-{
+-  gboolean want_mute;
+-
+-  want_mute = gtk_toggle_button_get_active (togglebutton);
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-  call_audio_mute_mic_async (want_mute, on_libcallaudio_async_finished, NULL);
+-G_GNUC_END_IGNORE_DEPRECATIONS
++                 CuiCallDisplay  *self)
++{
++  request_audio (self, togglebutton);
+ }
+@@ -146,10 +224,5 @@
+ speaker_toggled_cb (GtkToggleButton *togglebutton,
+-                    CuiCallDisplay  *self)
+-{
+-  gboolean want_speaker;
+-
+-  want_speaker = gtk_toggle_button_get_active (togglebutton);
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-  call_audio_enable_speaker_async (want_speaker, on_libcallaudio_async_finished, NULL);
+-G_GNUC_END_IGNORE_DEPRECATIONS
++                    CuiCallDisplay  *self)
++{
++  request_audio (self, togglebutton);
+ }
+@@ -561,4 +634,14 @@
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-  if (!call_audio_is_inited ()) {
+-G_GNUC_END_IGNORE_DEPRECATIONS
+-    g_warning ("libcallaudio not initialized");
++#if GTK_MAJOR_VERSION >= 4
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self->mute),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Mute"), -1);
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self->speaker),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Speaker"), -1);
++#else
++  atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (self->mute)), _("Mute"));
++  atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (self->speaker)), _("Speaker"));
++#endif
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++  if (!call_audio_is_inited ()) {
++G_GNUC_END_IGNORE_DEPRECATIONS
++    g_warning ("libcallaudio not initialized");
+@@ -615,4 +698,6 @@
+   if (self->call == call)
+-    return;
+-
++    return;
++
++  sync_audio_buttons (self);
++
+   if (self->call != NULL) {
