@@ -19,7 +19,7 @@ import recorder
 class Worker:
     returncode = 0
 
-    def __init__(self, sources, auto=False):
+    def __init__(self, sources, auto=False, night=False):
         choices = []
         index = 0
         while index < sources:
@@ -28,6 +28,10 @@ class Worker:
             index += step
         n = len(choices)
         prefix = ''.join(choices) if auto else ''
+        if night:
+            n, tail = divmod(sources + 2, 4)
+            prefix = (f'night {n} groups {tail} tail Y 13.00 12.98 25.96 delta 5.34 2.12\n'
+                      'night exposure 32000 us mean\n')
         self.data = (prefix + ''.join(f'encode {i+1} {round(i*1e9/30)}\n' for i in range(n)) +
                      f'hyperlapse {sources} sources {n} encoded\n' +
                      f'{sources+9} inputs 0 projections {sources} crops 0 warps {sources} outputs \nLIVE PASS\n').encode()
@@ -82,6 +86,31 @@ class Tests(unittest.TestCase):
             self.assertIs(recorder.record(self.out, 1080, 4, hyperlapse=True, stop=stop), False)
         self.assertFalse(list(self.folder.iterdir()))
 
+    def test_night_selection(self):
+        view, other = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        stop = threading.Event()
+        stop.set()
+        with view, other:
+            for n in (30, 31, 32, 33, 34, 1799, 1800):
+                pts = gyro.drive(Worker(n, night=True), view, 60, None, stop, 'night')
+                self.assertEqual(len(pts), (n + 2) // 4)
+                self.assertEqual(other.recv(1), b'S')
+            for before, after in ((b'8 groups', b'9 groups'), (b'0 tail', b'3 tail'),
+                                  (b'32000', b'35000'), (b'25.96', b'4.00'),
+                                  (b'night exposure', b'missing'), (b'13.00', b'256.33')):
+                worker = Worker(30, night=True)
+                worker.data = worker.data.replace(before, after)
+                with self.assertRaises(ValueError):
+                    gyro.drive(worker, view, 1, None, None, 'night')
+            with self.assertRaises(ValueError):
+                gyro.drive(Worker(30), view, 1, None, None, 'night')
+
+    def test_missing_night(self):
+        with patch.object(gyro, 'hyperlapse_available', return_value=True), \
+                patch.object(gyro, 'night_available', return_value=False):
+            with self.assertRaises(ValueError):
+                recorder.record(self.out, 1080, 4, hyperlapse='night')
+
     def test_auto_selection(self):
         view, other = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with view, other:
@@ -111,17 +140,20 @@ class Tests(unittest.TestCase):
     def test_auto_recovery(self):
         self.silent_recovery('auto', 17, '--auto-hyperlapse', 'Auto Hyperlapse')
 
+    def test_night_recovery(self):
+        self.silent_recovery('night', 30, '--night-hyperlapse', 'Night Hyperlapse')
+
     def silent_recovery(self, mode, frames, flag, title):
         helper = self.folder / '.local/lib/a52-vdis'
         helper.mkdir(parents=True)
         (helper / 'hyperlapse-v1').write_text('4\n')
-        if mode == 'auto':
-            (helper / 'hyperlapse-auto-v1').touch()
+        if mode in ('auto', 'night'):
+            (helper / f'hyperlapse-{mode}-v1').touch()
         (helper / 'record.py').write_text(
             "import sys, os\nfrom pathlib import Path\n"
             f"assert sys.argv[1] == '120' and sys.argv[4:] == [{flag!r}]\n"
             "os.write(int(sys.argv[2]), Path(__file__).with_name('test.mkv').read_bytes())\n"
-            f"sys.stdout.buffer.write({Worker(120, mode == 'auto').data!r})\n")
+            f"sys.stdout.buffer.write({Worker(120, mode == 'auto', mode == 'night').data!r})\n")
         env = dict(os.environ, HOME=str(self.folder))
         command = [sys.executable, base / 'a52-record', '--seconds', '4', flag, self.out]
         source = helper / 'test.mkv'

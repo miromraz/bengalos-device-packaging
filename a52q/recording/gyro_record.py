@@ -25,6 +25,27 @@ def auto_available():
     return hyperlapse_available() and HELPER.with_name('hyperlapse-auto-v1').is_file()
 
 
+def night_available():
+    return hyperlapse_available() and HELPER.with_name('hyperlapse-night-v1').is_file()
+
+
+def night_frames(data, count):
+    # First output combines two inputs. Further outputs consume four each.
+    expected, tail = divmod(count + 2, 4)
+    matches = re.findall(rb'^night (\d+) groups (\d+) tail Y ((?:\d+\.\d+ ){3})'
+                         rb'delta (\d+\.\d+ \d+\.\d+)$', data, re.M)
+    exposures = re.findall(rb'^night exposure (\d+) us mean$', data, re.M)
+    if (len(matches) != 1 or tuple(map(int, matches[0][:2])) != (expected, tail)
+            or len(exposures) != 1 or not 0 < int(exposures[0]) <= 34000):
+        raise ValueError('Incomplete Night Hyperlapse merge')
+    levels, changes = (list(map(float, field.split())) for field in matches[0][2:])
+    if any(v > 255 for v in levels + changes) or levels[2] < levels[1]:
+        raise ValueError('Invalid Night Hyperlapse levels')
+    print('Night Hyperlapse', expected, 'groups, tail', tail, 'mean us', int(exposures[0]),
+          'Y input merged output', *levels, 'delta input merged', *changes)
+    return expected
+
+
 def selected_frames(data, count):
     # Replay the worker's next-frame decisions. Require a complete chain
     # from frame zero to the last possible selection, including early stops.
@@ -87,6 +108,8 @@ def drive(child, view, seconds, on_frame, stop, hyperlapse=False):
     expected = (count + 3) // 4 if hyperlapse else count
     if hyperlapse == 'auto':
         expected = selected_frames(data, count)
+    elif hyperlapse == 'night':
+        expected = night_frames(data, count)
     if hyperlapse:
         summary = f'hyperlapse {count} sources {expected} encoded'.encode()
         if summary not in data.splitlines() or any(abs(t - i / 30) > 1e-8 for i, t in enumerate(pts)):
@@ -107,7 +130,7 @@ def capture(raw, seconds, on_frame, stop, hyperlapse=False):
         fds = raw.fileno(), remote.fileno()
         mode = []
         if hyperlapse:
-            mode.append('--auto-hyperlapse' if hyperlapse == 'auto' else '--hyperlapse')
+            mode.append('--hyperlapse' if hyperlapse is True else f'--{hyperlapse}-hyperlapse')
         with sp.Popen([sys.executable, '-IB', HELPER, str(target), *map(str, fds), *mode],
                       pass_fds=fds, stdin=sp.DEVNULL, stdout=sp.PIPE, start_new_session=True) as child:
             remote.close()

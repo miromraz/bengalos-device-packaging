@@ -49,12 +49,16 @@ class Video(Gtk.Application):
         self.camera.set_tooltip_text('Camera')
         self.camera.connect('notify::selected', self.change_camera)
         sizes = ['1080p', '4K']
+        self.lapse_modes = {}
         if gyro_record.available():
             sizes.append('Gyro')
             if gyro_record.hyperlapse_available():
-                sizes.append('4×')
-                if gyro_record.auto_available():
-                    sizes.append('Auto TL')
+                for name, mode, supported in [('4×', True, True),
+                                              ('Auto TL', 'auto', gyro_record.auto_available()),
+                                              ('Night TL', 'night', gyro_record.night_available())]:
+                    if supported:
+                        self.lapse_modes[len(sizes)] = mode
+                        sizes.append(name)
         self.resolution = Gtk.DropDown.new_from_strings(sizes)
         self.resolution.connect('notify::selected', self.change_resolution)
         self.resolution.set_tooltip_text('Video mode and resolution')
@@ -264,17 +268,15 @@ class Video(Gtk.Application):
 
     @property
     def gyro(self):
-        return self.resolution.get_selected() in (2, 3, 4)
+        return self.resolution.get_selected() == 2 or bool(self.hyperlapse)
 
     @property
     def hyperlapse(self):
-        if self.resolution.get_selected() == 4:
-            return 'auto'
-        return self.resolution.get_selected() == 3
+        return self.lapse_modes.get(self.resolution.get_selected(), False)
 
     @property
     def lapse_label(self):
-        return 'Auto Hyperlapse' if self.hyperlapse == 'auto' else '4× Hyperlapse'
+        return '4× Hyperlapse' if self.hyperlapse is True else recorder.LAPSE_LABELS[self.hyperlapse]
 
     def change_take(self, *_):
         if self.take.get_active():

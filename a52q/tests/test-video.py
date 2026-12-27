@@ -6,8 +6,11 @@ import sys
 import tempfile
 import time
 
+night = sys.argv[1:] in (['--installed-night-hyperlapse'], ['--simulate-night-hyperlapse'])
 automatic = sys.argv[1:] in (['--installed-auto-hyperlapse'], ['--simulate-auto-hyperlapse'])
-lapse = 'auto' if automatic else sys.argv[1:] in (['--installed-hyperlapse'], ['--simulate-hyperlapse'])
+lapse = sys.argv[1:] in (['--installed-hyperlapse'], ['--simulate-hyperlapse'])
+if automatic or night:
+    lapse = 'night' if night else 'auto'
 gyro = bool(lapse) or sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro'])
 focus = sys.argv[1:] == ['--installed-focus']
 hide = sys.argv[1:] == ['--installed-hide']
@@ -17,7 +20,9 @@ if sys.argv[1:2] in (['--installed-lens'], ['--simulate-lens']):
     if len(sys.argv) != 3 or sys.argv[2] not in ('front', 'wide', 'macro'):
         raise SystemExit('Choose front, wide or macro')
     lens = sys.argv[2]
-installed = sys.argv[1:] == ['--installed-auto-hyperlapse'] or sys.argv[1:] in (['--installed-gyro'], ['--installed-hyperlapse']) or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
+installed = (sys.argv[1:] in (['--installed-night-hyperlapse'], ['--installed-auto-hyperlapse'],
+                              ['--installed-gyro'], ['--installed-hyperlapse'], ['--installed-1080'])
+             or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus)
 base = Path.home() / '.local/lib/a52-video' if installed else Path(__file__).resolve().parents[1] / 'recording'
 sys.path.insert(0, str(base))
 from a52_video import Video, GLib, Gtk
@@ -107,7 +112,7 @@ def drive():
             if gyro:
                 if not device:
                     app.balance.set_selected(1)
-                app.resolution.set_selected(4 if automatic else 3 if lapse else 2)
+                app.resolution.set_selected(5 if night else 4 if automatic else 3 if lapse else 2)
                 assert app.hyperlapse == lapse
                 assert app.gyro and not app.balance.get_sensitive() and not app.balance.get_selected()
             if lens and len(app.presets) > 1:
@@ -142,6 +147,8 @@ def drive():
         elif steps[-1] == 'record' and app.mode == 'recording' and app.first:
             if time.monotonic() - app.first > (8 if lapse else 3):
                 if lapse:
+                    if night:
+                        assert 'Night Hyperlapse' in app.status.get_text()
                     if automatic:
                         assert 'Auto Hyperlapse' in app.status.get_text()
                     assert 'Silent' in app.status.get_text()
@@ -209,7 +216,8 @@ with tempfile.TemporaryDirectory() as tmp:
         import gyro_record
         gyro_record.available = lambda: True
         gyro_record.hyperlapse_available = lambda: bool(lapse)
-        gyro_record.auto_available = lambda: automatic
+        gyro_record.auto_available = lambda: automatic or night
+        gyro_record.night_available = lambda: night
     app = Video()
     app.video_folder = lambda: Path(tmp)
     app.destination = lambda: dest
@@ -243,7 +251,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (video['width'], video['height']) == ((1920, 1080) if installed and not (hide or focus) else (3840, 2160))
         assert video['codec_name'] == 'h264'
         assert rotation == (90 if lens == 'front' else -90)
-        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-threads', '4',
-                        '-noautorotate', '-i', dest, '-fps_mode', 'passthrough',
-                        '-enc_time_base:v', 'demux', '-f', 'null', '-'], check=True)
+        filters = ['-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-'] if night else []
+        report = subprocess.check_output([
+            'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-threads', '2',
+            '-noautorotate', '-i', dest, *filters, '-fps_mode', 'passthrough',
+            '-enc_time_base:v', 'demux', '-f', 'null', '-'], text=True)
+        if night:
+            levels = [float(line.split('=')[1]) for line in report.splitlines()
+                      if line.startswith('lavfi.signalstats.YAVG=')]
+            assert len(levels) == int(video['nb_frames']) and all(0 <= y <= 255 for y in levels)
+            print('Night Hyperlapse decoded mean Y', round(sum(levels) / len(levels), 2))
     print('PASS', steps, 'device' if device else 'simulated')

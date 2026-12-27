@@ -16,6 +16,8 @@ if __name__ == '__main__':
     mode.add_argument('--hyperlapse', action='store_true', help='Main 1080p 4x gyro time-lapse without audio')
     mode.add_argument('--auto-hyperlapse', dest='hyperlapse', action='store_const', const='auto',
                       help='Main silent 1080p time-lapse with motion-based speed')
+    mode.add_argument('--night-hyperlapse', dest='hyperlapse', action='store_const', const='night',
+                      help='Main silent 1080p 4x time-lapse with low-light frame merging')
     mode.add_argument('--stabilize', action='store_true', help='Experimental main 1080p gyro mode')
     parser.add_argument('--seconds', type=int, default=10)
     args = parser.parse_args()
