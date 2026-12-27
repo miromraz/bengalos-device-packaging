@@ -1,0 +1,277 @@
+--- a/src/proximity.c
++++ b/src/proximity.c
+@@ -35,15 +35,19 @@
+ static GParamSpec *props[LAST_PROP];
+ 
+ 
++typedef struct {
++  GWeakRef proximity;
++} ClaimRequest;
++
++
+ typedef struct _PhoshProximity {
+   GObject parent;
+ 
+-  gboolean claimed;
++  char *claim_owner;
++  ClaimRequest *pending; /* owned by the completion callback */
+   PhoshSensorProxyManager *sensor_proxy_manager;
+   PhoshCallsManager *calls_manager;
+   PhoshFader *fader;
+-
+-  GCancellable *cancel;
+ } PhoshProximity;
+ 
+ G_DEFINE_TYPE (PhoshProximity, phosh_proximity, G_TYPE_OBJECT);
+@@ -77,141 +81,101 @@
+ 
+ 
+ static void
+-on_proximity_claimed (PhoshSensorProxyManager *sensor_proxy_manager,
+-                      GAsyncResult            *res,
+-                      PhoshProximity          *self)
++on_proximity_near_changed (PhoshProximity          *self,
++                           GParamSpec              *pspec,
++                           PhoshSensorProxyManager *sensor)
+ {
+-  g_autoptr (GError) err = NULL;
+-  gboolean success;
+-
+-  g_return_if_fail (PHOSH_IS_SENSOR_PROXY_MANAGER (sensor_proxy_manager));
+-
+-  success = phosh_dbus_sensor_proxy_call_claim_proximity_finish (
+-    PHOSH_DBUS_SENSOR_PROXY (sensor_proxy_manager),
+-    res, &err);
++  PhoshMonitor *monitor;
++  gboolean near;
+ 
+-  if (success == FALSE) {
+-    phosh_async_error_warn (err, "Failed to claim proximity sensor");
++  if (!self->claim_owner || self->pending)
+     return;
+-  }
+-
+-  g_return_if_fail (PHOSH_IS_PROXIMITY (self));
+-  g_return_if_fail (sensor_proxy_manager == self->sensor_proxy_manager);
+ 
+-  g_debug ("Claimed proximity sensor");
+-  self->claimed = TRUE;
++  monitor = phosh_shell_get_builtin_monitor (phosh_shell_get_default ());
++  near = phosh_dbus_sensor_proxy_get_proximity_near (PHOSH_DBUS_SENSOR_PROXY (sensor));
++  g_debug ("Proximity near changed: %d", near);
++  if (near && monitor)
++    show_fader (self, monitor);
++  else
++    hide_fader (self);
+ }
+ 
+ 
+ static void
+-on_proximity_released (PhoshSensorProxyManager *sensor_proxy_manager,
+-                       GAsyncResult            *res,
+-                       PhoshProximity          *self)
++release_proximity (PhoshProximity *self)
+ {
+-  g_autoptr (GError) err = NULL;
+-  gboolean success;
+-
+-  g_return_if_fail (PHOSH_IS_SENSOR_PROXY_MANAGER (sensor_proxy_manager));
++  GDBusProxy *proxy = G_DBUS_PROXY (self->sensor_proxy_manager);
+ 
+-  success = phosh_dbus_sensor_proxy_call_release_proximity_finish (
+-    PHOSH_DBUS_SENSOR_PROXY(sensor_proxy_manager),
+-    res, &err);
+-
+-  if (success == FALSE) {
+-    if (!phosh_async_error_warn (err, "Failed to release proximity sensor")) {
+-      /* If not canceled hide fader */
+-      hide_fader (self);
+-    }
++  if (!self->claim_owner)
+     return;
+-  }
+-
+-  g_debug ("Released proximity sensor");
+-  self->claimed = FALSE;
+ 
++  /* The service registers the client before it returns the first reading.
++   * Send the matching release even if the reply is still outstanding. Use
++   * the same connection and unique owner so a replacement is unaffected. */
++  self->pending = NULL;
++  g_dbus_connection_call (g_dbus_proxy_get_connection (proxy),
++                          self->claim_owner,
++                          g_dbus_proxy_get_object_path (proxy),
++                          g_dbus_proxy_get_interface_name (proxy),
++                          "ReleaseProximity", NULL, G_VARIANT_TYPE_UNIT,
++                          G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, NULL, NULL, NULL);
++  g_clear_pointer (&self->claim_owner, g_free);
+   hide_fader (self);
+ }
+ 
+ 
+ static void
+-phosh_proximity_claim_proximity (PhoshProximity *self, gboolean claim)
+-{
+-  if (claim == self->claimed)
+-    return;
+-
+-  if (claim) {
+-    phosh_dbus_sensor_proxy_call_claim_proximity (
+-      PHOSH_DBUS_SENSOR_PROXY (self->sensor_proxy_manager),
+-      self->cancel,
+-      (GAsyncReadyCallback)on_proximity_claimed,
+-      self);
+-  } else {
+-    phosh_dbus_sensor_proxy_call_release_proximity (
+-      PHOSH_DBUS_SENSOR_PROXY (self->sensor_proxy_manager),
+-      self->cancel,
+-      (GAsyncReadyCallback)on_proximity_released,
+-      self);
+-  }
+-}
+-
+-
+-static void
+-on_has_proximity_changed (PhoshProximity          *self,
+-                          GParamSpec              *pspec,
+-                          PhoshSensorProxyManager *proxy)
++on_proximity_claimed (GObject *source, GAsyncResult *res, gpointer data)
+ {
+-  gboolean has_proximity;
+-
+-  has_proximity = phosh_dbus_sensor_proxy_get_has_proximity (
+-    PHOSH_DBUS_SENSOR_PROXY (self->sensor_proxy_manager));
+-
+-  g_debug ("Found %s proximity sensor", has_proximity ? "a" : "no");
++  g_autofree ClaimRequest *request = data;
++  g_autoptr (PhoshProximity) self = g_weak_ref_get (&request->proximity);
++  g_autoptr (GError) err = NULL;
++  g_autoptr (GVariant) reply = NULL;
+ 
+-  /* If the proxy went a way we always unclaim but only claim on ongoing calls: */
+-  if (!phosh_calls_manager_get_active_call_handle (self->calls_manager) && has_proximity)
++  g_weak_ref_clear (&request->proximity);
++  reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, &err);
++  if (!self || self->pending != request)
+     return;
+ 
+-  phosh_proximity_claim_proximity (self, has_proximity);
+-}
+-
+-
+-static void
+-on_calls_manager_active_call_changed (PhoshProximity    *self,
+-                                      GParamSpec        *pspec,
+-                                      PhoshCallsManager *calls_manager)
+-{
+-  gboolean active;
+-
+-  g_return_if_fail (PHOSH_IS_PROXIMITY (self));
+-  g_return_if_fail (PHOSH_IS_CALLS_MANAGER (calls_manager));
++  self->pending = NULL;
++  if (!reply) {
++    phosh_async_error_warn (err, "Failed to claim proximity sensor");
++    release_proximity (self);
++    return;
++  }
+ 
+-  active = !!phosh_calls_manager_get_active_call_handle (self->calls_manager);
+-  phosh_proximity_claim_proximity (self, active);
+-  /* TODO: if call is over wait until we hit the threshold */
++  /* The initial near notification may precede the claim reply. */
++  on_proximity_near_changed (self, NULL, self->sensor_proxy_manager);
+ }
+ 
+ 
+ static void
+-on_proximity_near_changed (PhoshProximity          *self,
+-                           GParamSpec              *pspec,
+-                           PhoshSensorProxyManager *sensor)
++sync_proximity (PhoshProximity *self)
+ {
+-  gboolean near;
+-  PhoshShell *shell = phosh_shell_get_default ();
+-  PhoshMonitor *monitor = phosh_shell_get_builtin_monitor (shell);
++  GDBusProxy *proxy = G_DBUS_PROXY (self->sensor_proxy_manager);
++  g_autofree char *owner = g_dbus_proxy_get_name_owner (proxy);
++  gboolean wanted;
+ 
+-  if (!self->claimed)
++  wanted = owner && phosh_calls_manager_get_active_call_handle (self->calls_manager) &&
++    phosh_dbus_sensor_proxy_get_has_proximity (PHOSH_DBUS_SENSOR_PROXY (proxy));
++  if (!wanted || g_strcmp0 (self->claim_owner, owner))
++    release_proximity (self);
++  if (!wanted || self->claim_owner)
+     return;
+ 
+-  near = phosh_dbus_sensor_proxy_get_proximity_near (
+-    PHOSH_DBUS_SENSOR_PROXY (self->sensor_proxy_manager));
+-
+-  g_debug ("Proximity near changed: %d", near);
+-  if (near && monitor)
+-    show_fader (self, monitor);
+-  else
+-    hide_fader (self);
++  self->claim_owner = g_steal_pointer (&owner);
++  self->pending = g_new0 (ClaimRequest, 1);
++  g_weak_ref_init (&self->pending->proximity, self);
++  g_dbus_connection_call (g_dbus_proxy_get_connection (proxy),
++                          self->claim_owner,
++                          g_dbus_proxy_get_object_path (proxy),
++                          g_dbus_proxy_get_interface_name (proxy),
++                          "ClaimProximity", NULL, G_VARIANT_TYPE_UNIT,
++                          G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, NULL,
++                          on_proximity_claimed, self->pending);
+ }
+ 
++
+ static void
+ phosh_proximity_set_property (GObject *object,
+                              guint property_id,
+@@ -268,7 +232,7 @@
+ 
+   g_signal_connect_swapped (self->calls_manager,
+                             "notify::active-call",
+-                            G_CALLBACK (on_calls_manager_active_call_changed),
++                            G_CALLBACK (sync_proximity),
+                             self);
+ 
+   g_signal_connect_swapped (self->sensor_proxy_manager,
+@@ -278,9 +242,13 @@
+ 
+   g_signal_connect_swapped (self->sensor_proxy_manager,
+                             "notify::has-proximity",
+-                            (GCallback) on_has_proximity_changed,
++                            G_CALLBACK (sync_proximity),
+                             self);
+-  on_has_proximity_changed (self, NULL, self->sensor_proxy_manager);
++  g_signal_connect_swapped (self->sensor_proxy_manager,
++                            "notify::g-name-owner",
++                            G_CALLBACK (sync_proximity),
++                            self);
++  sync_proximity (self);
+ 
+   G_OBJECT_CLASS (phosh_proximity_parent_class)->constructed (object);
+ }
+@@ -291,14 +259,10 @@
+ {
+   PhoshProximity *self = PHOSH_PROXIMITY (object);
+ 
+-  g_cancellable_cancel (self->cancel);
+-  g_clear_object (&self->cancel);
+-
+   if (self->sensor_proxy_manager) {
+     g_signal_handlers_disconnect_by_data (self->sensor_proxy_manager,
+                                           self);
+-    phosh_dbus_sensor_proxy_call_release_proximity_sync (
+-      PHOSH_DBUS_SENSOR_PROXY(self->sensor_proxy_manager), NULL, NULL);
++    release_proximity (self);
+     g_clear_object (&self->sensor_proxy_manager);
+   }
+ 
+@@ -359,7 +323,6 @@
+ static void
+ phosh_proximity_init (PhoshProximity *self)
+ {
+-  self->cancel = g_cancellable_new ();
+ }
