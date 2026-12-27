@@ -248,11 +248,11 @@ On 27 December the stationary A52 on review27 with BengalOS 0.26.1225.2 produced
 
 ### Take a photo while recording
 
-During ordinary 1080p or 4K recording, tap the camera button next to **Stop and save**. Wait for **Photo saved** before taking another. Photos go to **Pictures → A52 Video**. After stopping, choose **View photo** to open the last one. Gyro, Hyperlapse and Single Take use separate recording modes without this button.
+During ordinary 1080p or 4K recording, tap the camera button next to **Stop and save**. Wait for **Photo saved** before taking another. Photos go to **Pictures → A52 Video**. After stopping, choose **View photo** to open the last successful shot. The app reports how many photos it saved, even when the video needs recovery. Gyro, Hyperlapse and Single Take use separate recording modes without this button.
 
-The [recorder](recording/recorder.py) copies a full camera frame before H.264 compression. It removes the encoder padding, rotates the picture for portrait viewing and leaves the front photo unmirrored. A worker encodes one JPEG at a time. A photo error leaves the recording running.
+The [recorder](recording/recorder.py) copies a full camera frame before H.264 compression. It removes the encoder padding, rotates the picture for portrait viewing and leaves the front photo unmirrored. A worker encodes one JPEG at a time. A photo error leaves the recording running. If you press Stop immediately after the shutter, the app uses the last available frame for the pending photo. The [stop test](tests/test-camera-stop.py) covers that timing. The [save screen test](tests/test-photo-result.py) checks partial failures.
 
-On 27 December the [installed app test](tests/test-live-ui.py) on December review27 saved a 2160 × 3840 JPEG during Main 4K video. Front, Ultra-wide and Macro each saved a 1080 × 1920 JPEG during 1080p video. The four clips decoded with stereo audio. The tests used real cameras, simulated presses, a private display and temporary storage. The [generated frames](tests/test-live-photo.py) also checked cropping, front rotation, filename collisions and failed saves. Samsung’s larger still during recording, physical lip sync and touch remain open.
+On 27 December the [installed app test](tests/test-live-ui.py) on December review27 saved a 2160 × 3840 JPEG during Main 4K video. Front, Ultra-wide and Macro each saved a 1080 × 1920 JPEG during 1080p video. Main also saved three separate 1080 × 1920 photos in one 1080p clip, including a final press immediately followed by Stop. All five clips decoded with stereo audio. The tests used real cameras, simulated presses, a private display and temporary storage. The [generated frames](tests/test-live-photo.py) also checked cropping, front rotation, filename collisions and failed saves. Samsung’s larger still during recording, physical lip sync and touch remain open.
 
 ### Single Take
 
