@@ -111,6 +111,7 @@ class VideoPhotos:
             result = subprocess.run([
                 'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-f', 'rawvideo',
                 '-pixel_format', 'nv12', '-video_size', f'{self.width}x{self.padded}',
+                '-color_range', 'pc', '-colorspace', 'smpte170m',
                 '-i', 'pipe:0', '-filter_threads', '2',
                 '-vf', f'crop={self.width}:{self.height}:0:0,transpose={turn}',
                 '-frames:v', '1', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p',
@@ -164,7 +165,8 @@ def input_options(path):
 
 def probe(path, *, silent=False):
     fields = ('packet=stream_index,pts_time,dts_time,duration_time,flags:'
-              'stream=index,codec_name,width,height,sample_rate,channels:stream_side_data=rotation')
+              'stream=index,codec_name,width,height,sample_rate,channels,color_range,color_space,'
+              'color_transfer,color_primaries:stream_side_data=rotation')
     data = json.loads(subprocess.check_output(
         ['ffprobe', '-v', 'error', '-show_entries', fields, '-of', 'json', *input_options(path), path]))
     if silent:
@@ -175,6 +177,10 @@ def probe(path, *, silent=False):
         video, audio = data['streams']
         if (video['codec_name'], audio['codec_name'], audio['sample_rate']) != ('h264', 'aac', '48000'):
             raise ValueError('Expected H.264 and 48 kHz AAC')
+    if path.endswith('.mp4'):
+        keys = ('color_range', 'color_space', 'color_transfer', 'color_primaries')
+        if tuple(video.get(k) for k in keys) != ('pc', 'smpte170m', 'iec61966-2-1', 'bt709'):
+            raise ValueError('Incorrect camera video colour metadata')
     tracks = []
     for stream in data['streams']:
         packets = [p for p in data['packets'] if p['stream_index'] == stream['index']]
@@ -201,13 +207,25 @@ def probe(path, *, silent=False):
 LAPSE_LABELS = {'x4': 'Hyperlapse', 'auto': 'Auto Hyperlapse', 'night': 'Night Hyperlapse'}
 
 
+def video_options(height):
+    # Both direct PIX and the gyro path carry full-range Rec. 601 NV12.
+    # Preserve the samples. Describe them in the H.264 VUI and MP4, with
+    # the same sRGB approximation as Snapshot. Leaving the primaries
+    # unspecified makes the A52 hardware decoder fall back to limited 709.
+    metadata = (f'h264_metadata=crop_bottom={(-height) % 32}:video_full_range_flag=1'
+                ':matrix_coefficients=6:transfer_characteristics=13:colour_primaries=1')
+    return ['-bsf:v', metadata, '-color_range:v', 'pc', '-colorspace:v', 'smpte170m',
+            '-color_trc:v', 'iec61966-2-1', '-color_primaries:v', 'bt709',
+            '-movflags', '+faststart']
+
+
 def finish_hyperlapse(src, dest, mode):
     # All selected frames have already been timed for 30 fps. There is no
     # microphone interval to trim. Preserve the first keyframe and the tail.
     _, original = probe(src, silent=True)
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-display_rotation:v:0', '-90',
                     *input_options(src), '-i', src, '-map', '0:v:0', '-c', 'copy',
-                    '-bsf:v', 'h264_metadata=crop_bottom=8', '-movflags', '+faststart', dest], check=True)
+                    *video_options(1080), dest], check=True)
     stream, video = probe(dest, silent=True)
     if ((stream['width'], stream['height']) != (1920, 1080) or video[2] != original[2]
             or abs(video[1] - video[2] / 30) > .003
@@ -242,8 +260,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
     # Rebasing the input first would seek past the initial video keyframe.
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', *rotation, *input_options(src), '-i', src,
                     '-ss', str(v[0]), '-t', str(seconds), '-c', 'copy',
-                    '-bsf:v', f'h264_metadata=crop_bottom={(-height) % 32}',
-                    '-movflags', '+faststart', dest], check=True)
+                    *video_options(height), dest], check=True)
     stream, video, audio = probe(dest)
     print(f'Camera startup {v[0]:.3f}s. {video[2]} frames at {video[4]:.2f} fps, '
           f'{audio[2]} AAC packets. Video {video[0]:.3f}–{video[1]:.3f}s, '
