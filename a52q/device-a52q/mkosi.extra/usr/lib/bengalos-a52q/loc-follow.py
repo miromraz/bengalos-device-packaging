@@ -14,6 +14,7 @@ ModemManager's mm-shared-qmi.c, after SET_ENGINE_LOCK=none as on the previous
 A52 bridge. "none" also allows positioning requests from the network.
 """
 import os
+import re
 import signal
 import sys
 
@@ -34,6 +35,15 @@ def log(msg):
     print(msg, flush=True)
 
 
+def valid_angle(value, limit):
+    """NMEA uses ddmm or dddmm with optional fractional minutes."""
+    digits = len(str(limit))
+    if not re.fullmatch(rf"[0-9]{{{digits}}}[0-5][0-9](?:\.[0-9]+)?", value):
+        return False
+    degrees = int(value[:digits])
+    return degrees < limit or (degrees == limit and not value[digits:].strip("0."))
+
+
 class FixGate:
     """Pass GGA + RMC on only for epochs with a real fix, as one write.
 
@@ -50,14 +60,20 @@ class FixGate:
         self.gga = self.rmc = None
 
     def feed(self, s):
+        if not s.startswith("$") or "\r" in s or "\n" in s:
+            return None  # one sentence per call, even for batched indications
         kind = s[3:6]
         if kind not in ("GGA", "RMC"):
             return s
         f = s.split("*")[0].split(",")
-        if len(f) < 2:
+        if len(f) < 2 or not re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9](?:\.[0-9]+)?", f[1]):
             return None
         if kind == "GGA":
-            self.gga = (f[1], s, len(f) > 6 and f[6] in VALID_GGA)
+            # A quality flag with an empty position must not release an RMC-only fix.
+            valid = (len(f) >= 9 and f[6] in VALID_GGA
+                     and valid_angle(f[2], 90) and f[3] in ("N", "S")
+                     and valid_angle(f[4], 180) and f[5] in ("E", "W"))
+            self.gga = (f[1], s, valid)
         else:
             self.rmc = (f[1], s)
         if not (self.gga and self.rmc and self.gga[0] == self.rmc[0]):
@@ -215,12 +231,14 @@ class LocServer:
         if not s or not s.strip():
             return
         self.last_nmea = GLib.get_monotonic_time() / 1e6
-        s = self.gate.feed(s.strip())
-        if s:
-            if not self.fixed and s[3:6] == "GGA":
+        for line in s.splitlines():
+            filtered = self.gate.feed(line.strip())
+            if not filtered:
+                continue
+            if not self.fixed and filtered[3:6] == "GGA":
                 self.fixed = True
                 log(f"first fix {GLib.get_monotonic_time() / 1e6 - self.started:.1f} s after start")
-            self.broadcast(s)
+            self.broadcast(filtered)
 
     # ---- shutdown: STOP the session, release the client ----
     def shutdown(self):

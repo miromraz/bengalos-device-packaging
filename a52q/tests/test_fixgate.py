@@ -37,4 +37,17 @@ assert g.feed(GGA1) is None                    # held until its RMC arrives
 assert g.feed(RMC1) == GGA1 + "\r\n" + RMC1    # pair, one write
 assert g.feed(RMC1) is None and g.feed(GGA1) == GGA1 + "\r\n" + RMC1  # RMC first works too
 assert g.feed(GGA1) is None and g.feed(RMC_A) is None   # different epochs never pair
+# Never release an RMC-only fix via a batch, invalid epoch or invalid position.
+assert g.feed(GSV + "\r\n" + RMC1) is None
+for bad in ("", "value", "9000.01", "8960", "9999.99"):
+    g = lf.FixGate()
+    assert g.feed(GGA1.replace("0100.000000", bad)) is None
+    assert g.feed(RMC1) is None
+for bad in ("", "256100", "120001junk"):
+    g = lf.FixGate()
+    assert g.feed(GGA1.replace("120001.00", bad)) is None
+    assert g.feed(RMC1.replace("120001.00", bad)) is None
+assert lf.valid_angle("9000.000", 90) and lf.valid_angle("18000", 180)
+assert not lf.valid_angle("18000.0001", 180)
+assert not lf.valid_angle("16060.0", 180)
 print("FixGate ok")

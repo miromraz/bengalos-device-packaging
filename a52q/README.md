@@ -4,7 +4,7 @@
 
 The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. The private ARM64 system `0.26.1225.2` is installed in the spare slot. **The phone has yet to boot this system.** The active slot is unchanged and review26 remains the kernel fallback.
 
-| Component | State on 26 December |
+| Component | State on 27 December |
 | --- | --- |
 | [BengalOS recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/tree/eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) | The profile applied to the 24 December revision. mkosi v27.1 selected ARM64, Phosh, the A52 device tree, review27 and an ARM64 boot filename. |
 | [BengalOS packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/tree/dbbf25bc606eb3cebbedaa08926968d900d82a40) | Built twelve architecture-independent packages at version 0.0.7 on Debian forky. The image includes the base, Phosh and Qualcomm support packages at 0.0.7. |
@@ -13,7 +13,7 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on the September system. A wake test restarted the service and found all four again. |
 | Call audio | Installed the ALSA profiles and voice helper as a system extension. One silent call-mode session selected the earpiece and closed cleanly. The modem reported no SIM. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
-| [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. App delivery with this update and outdoor accuracy remain unverified. |
+| [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. A private GeoClue client received ten fresh updates after the filter change. Normal Maps access and outdoor accuracy remain open. |
 
 ## Satellite positioning
 
@@ -22,6 +22,8 @@ The [bridge](device-a52q/mkosi.extra/usr/lib/bengalos-a52q/loc-follow.py) sends 
 The [assistance timer](device-a52q/mkosi.extra/usr/lib/systemd/system/a52q-gnss-assist.timer) runs two minutes after boot and then every 12 hours, independently of app requests. The [helper](device-a52q/mkosi.extra/usr/lib/bengalos-a52q/gnss-assist.py) downloads satellite orbits when the cache needs a refresh. It uses synchronized system time or checks for agreement between two network time servers. At a positioning request it also gives the modem a coarse starting point from the configured time zone. That hint stays on the phone.
 
 The 26 December recipe includes both helpers and the timer for future builds. The spare-slot image `0.26.1225.2` predates this change. The 48.8 s measurement came from the running September system with its updated extension.
+
+On 27 December the bridge began checking each sentence in a batch individually. It rejects missing or invalid fix times and out-of-range coordinates in the fix sentence. The test phone booted review27 with this filter. In an isolated application session, the first indoor fix took 8.5 s with assistance retained. GeoClue delivered ten updates, none before a fix. The session used a temporary Location preference and left the desktop setting off.
 
 Run `bash tests/test-gnss.sh` from this directory on a Linux build host with Python 3 and systemd. The [test](tests/test-gnss.sh) checks the declared packages, synthetic fixes, assistance messages and systemd configuration. It applies the socket and timer presets under a temporary root. The source profile and the profile prepared against the pinned BengalOS revision both passed offline.
 
@@ -139,11 +141,13 @@ Use `--observe-boot` for a passive startup check. Start it before the sensor ser
 
 ## Prepare a configuration
 
+On 27 December the A52 profile passed the configuration and simulated update checks on the [new immutable image recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a). The recipe removes redundant kernel files from `/boot`. The [package revision](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/13c1f43795de8124d15321e94b47393e224a7c88) still declares 0.0.7. Its only change since the spare build concerns Fairphone 5 audio. The preparation script accepts both recipe revisions. Both passed the simulated update and GPS configuration tests. The label `0.26.1227.1` below was used for a configuration check only.
+
 Use a fresh checkout and an empty output directory on a build host with the BengalOS build dependencies and [mkosi v27.1](https://github.com/systemd/mkosi/tree/v27.1). Run these commands from this directory. The scripts do not install anything on a phone.
 
 ```sh
 git clone https://salsa.debian.org/BengalOS-team/bengalos-recipes.git recipes
-git -C recipes checkout --detach eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a
+git -C recipes checkout --detach 629b9a214d4d50fc5e6a65f274904539688ea48a
 ./prepare.sh recipes
 bash tests/test-sysupdate.sh recipes/mkosi.conf.d/mkosi.profiles
 bash tests/test-wifi-recover.sh
@@ -151,7 +155,7 @@ python3 -B tests/test_fixgate.py
 mkdir -p packages
 packages=$(realpath packages)
 cd recipes
-./bengalos-builder.py build --version 0.26.1225.2
+./bengalos-builder.py build --version 0.26.1227.1
 mkosi -C build --profile image-immutable,device-a52q,phosh --package-directory="$packages" --dependency= summary
 ```
 
