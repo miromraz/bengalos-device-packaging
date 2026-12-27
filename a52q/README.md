@@ -2,7 +2,7 @@
 
 **SM-A525F · a52q · 27 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
-The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. On 27 December the phone booted the private ARM64 system `0.26.1225.2` from the spare slot, started Phosh and returned to September automatically. September remains the default and review26 remains the kernel fallback.
+The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. On 27 December this private ARM64 build became the default. The phone automatically fell back to September (`0.26.0925.2` on review27) after an unconfirmed start. The menu retains review26 as a separate kernel option.
 
 | Component | State on 27 December |
 | --- | --- |
@@ -11,7 +11,7 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | [Kernel package](kernel/package.sh) | Built a private ARM64 package from the review27 artifacts and two rebuilt sensor modules. The kernel, configuration, device tree and 817 other modules matched review27 byte for byte. |
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
-| Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on the September system. A wake test restarted the service and found all four again. |
+| Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
 | Call audio | Installed the ALSA profiles and voice helper as a system extension. One silent call-mode session selected the earpiece and closed cleanly. The modem reported no SIM. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
@@ -22,7 +22,7 @@ The [bridge](device-a52q/mkosi.extra/usr/lib/bengalos-a52q/loc-follow.py) sends 
 
 The [assistance timer](device-a52q/mkosi.extra/usr/lib/systemd/system/a52q-gnss-assist.timer) runs two minutes after boot and then every 12 hours, independently of app requests. The [helper](device-a52q/mkosi.extra/usr/lib/bengalos-a52q/gnss-assist.py) downloads satellite orbits when the cache needs a refresh. It uses synchronized system time or checks for agreement between two network time servers. At a positioning request it also gives the modem a coarse starting point from the configured time zone. That hint stays on the phone.
 
-The 26 December recipe includes both helpers and the timer for future builds. The spare-slot image `0.26.1225.2` predates this change. The 48.8 s measurement came from the running September system with its updated extension.
+The 26 December recipe includes both helpers and the timer for future builds. The December image `0.26.1225.2` predates this change. The 48.8 s measurement came from the running September system with its updated extension.
 
 On 27 December the bridge began checking each sentence in a batch individually. It rejects missing or invalid fix times and out-of-range coordinates in the fix sentence. The test phone booted review27 with this filter. In an isolated application session, the first indoor fix took 8.5 s with assistance retained. GeoClue delivered ten updates, none before a fix. The session used a temporary Location preference and left the desktop setting off.
 
@@ -34,7 +34,7 @@ On the phone, enable **Location** in Settings before asking Maps for your positi
 
 With simulated movement, the position could change in GeoClue while the Maps marker stayed behind. The GNOME Maps process held a reference to its finished initialization task. The [client fix](maps/gclue-init.patch) clears the weak pointer when initialization finishes so later fixes notify the app. A moving test on Debian forky reproduced 17 duplicate completion warnings with the original library and none with the fix. The phone had two warnings before the change and none after. The replacement is private to the Maps process. Other apps still use the system library.
 
-The device profile now requests the distribution’s `gnome-maps` package. Both supported mkosi configurations selected it. The September system uses an extension and the December spare predates the package change. Avoid overlaying the old Maps packages on a newer image. The library fix is a separate step for the tested Maps 51.2 and GeoClue 2.8.2 combination.
+The device profile now requests the distribution’s `gnome-maps` package. Both supported mkosi configurations selected it. The September system uses an extension and the December image predates the package change. Avoid overlaying the old Maps packages on a newer image. The library fix is a separate step for the tested Maps 51.2 and GeoClue 2.8.2 combination.
 
 To reproduce the ARM64 client on a Debian cross-build host, use the [pristine Debian source tarball](https://deb.debian.org/debian/pool/main/g/geoclue-2.0/geoclue-2.0_2.8.2.orig.tar.bz2), Meson, Ninja, GLib development tools and ARM64 headers, pkg-config and a cross compiler. The [preparation script](maps/prepare-client.sh) checks the source archive and patched file. Run from this directory.
 
@@ -190,7 +190,7 @@ Use `--observe-boot` for a passive startup check. Start it before the sensor ser
 
 ## Prepare a configuration
 
-On 27 December the A52 profile passed the configuration and simulated update checks on the [new immutable image recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a). The recipe removes redundant kernel files from `/boot`. The [package revision](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/13c1f43795de8124d15321e94b47393e224a7c88) still declares 0.0.7. Its only change since the spare build concerns Fairphone 5 audio. The preparation script accepts both recipe revisions. Both passed the simulated update and GPS configuration tests. The label `0.26.1227.1` below was used for a configuration check only.
+On 27 December the A52 profile passed the configuration and simulated update checks on the [new immutable image recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a). The recipe removes redundant kernel files from `/boot`. The [package revision](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/13c1f43795de8124d15321e94b47393e224a7c88) still declares 0.0.7. Its only change since the December build concerns Fairphone 5 audio. The preparation script accepts both recipe revisions. Both passed the simulated update and GPS configuration tests. The label `0.26.1227.1` below was used for a configuration check only.
 
 Use a fresh checkout and an empty output directory on a build host with the BengalOS build dependencies and [mkosi v27.1](https://github.com/systemd/mkosi/tree/v27.1). Run these commands from this directory. The scripts do not install anything on a phone.
 
@@ -210,7 +210,7 @@ mkosi -C build --profile image-immutable,device-a52q,phosh --package-directory="
 
 Keep the build directory inside the recipes checkout so mkosi can find the splash artwork one directory above it. The version labels a local build. The summary checks settings only. The [builder change](preserve-links.patch) preserves symbolic links to files supplied by packages at image build time. The profile locks the root password inherited from the development recipe and leaves the radio country unset. This setting applies to new images. Existing accounts keep their settings.
 
-For the private kernel input, run `kernel/package.sh ARTIFACT_DIRECTORY MODULE_DIRECTORY` from the package output directory using an absolute script path. It checks hashes, module names, build type, kernel compatibility and dependency resolution. The [probe test](kernel/test-probe.py) takes a kernel repository with the local branches `a52q-review27` (`48d4b75f8`) and `a52q-review27-probe` (`e2cef1d0c`). Apply [the gain patch](kernel/gain.patch) after the probe patch. The recipe selects package revision `-1` for the original probe fix or `-2` for the updated GC5035 module. Both inputs are pinned by hash. Revision `-2` built locally. The handset uses the module in an extension and the December spare image is unchanged. The full kernel tree for these builds is still under review.
+For the private kernel input, run `kernel/package.sh ARTIFACT_DIRECTORY MODULE_DIRECTORY` from the package output directory using an absolute script path. It checks hashes, module names, build type, kernel compatibility and dependency resolution. The [probe test](kernel/test-probe.py) takes a kernel repository with the local branches `a52q-review27` (`48d4b75f8`) and `a52q-review27-probe` (`e2cef1d0c`). Apply [the gain patch](kernel/gain.patch) after the probe patch. The recipe selects package revision `-1` for the original probe fix or `-2` for the updated GC5035 module. Both inputs are pinned by hash. Revision `-2` built locally. The handset uses the module in an extension and the December base image is unchanged. The full kernel tree for these builds is still under review.
 
 ## Check a private image
 
@@ -248,11 +248,21 @@ In a separate test the review27 kernel verified all 611,298 data blocks of the s
 
 The first two starts failed to mount the boot and home partitions. Checking only the release file missed nonzero bytes after the signature. The corrected installer checks the entire 16 KiB partition. The startup hash also made systemd expect partition IDs different from those on disk. Passing the hash only to the initial RAM disk retained verification and restored both mounts.
 
-The first return required manual help. The revised service mounted the boot partition and returned automatically. A conflicting local account blocked desktop login until the camera setup rule and account were repaired. The next December trial started Phosh, connected to Wi-Fi and returned to the September desktop. A follow-up with the updated loader received two frames from each of the five cameras. The running sensor service reported all four capabilities. The configured A52 update feed returned HTTP 403. The spare came from a private build.
+The first return required manual help. The revised service mounted the boot partition and returned automatically. A conflicting local account blocked desktop login until the camera setup rule and account were repaired. The next December trial started Phosh, connected to Wi-Fi and returned to the September desktop. A follow-up with the updated loader received two frames from each of the five cameras. The running sensor service reported all four capabilities. The configured A52 update feed returned HTTP 403. The December image came from a private build.
+
+### December default · 27 December
+
+The default image gives December one attempt. On the handset, withholding confirmation and restarting selected the September desktop. On a normal December restart the phone verified the read-only base, checked the encrypted home and Phosh, then renewed the attempt after 47 seconds. A restart before renewal can select September. Automatic recovery from a hang remains unverified.
+
+The December image keeps the review27 kernel and checks the signed root hash. Its combined boot image is unsigned. The writable root and extensions remain outside the check. Each of the five cameras returned two frames and the sensor service reported four capabilities.
+
+The installed update rules protect both versions. In a systemd 262.2 simulation, separate `ProtectVersion=` lines prevented eviction. A space-separated list failed to do so. The update needs a separate recovery copy and a new slot plan before either release can be replaced.
+
+The December build omitted the USB networking service, leaving its startup link disconnected. A local extension uses the existing A52 USB settings and releases the legacy driver before it creates the network interface. A wired SSH session reached the phone after reboot. The fix leaves SSH configuration unchanged. It applies to the development phone only.
 
 ### Verified startup rehearsal · 25 December
 
-The installed review27 boot arguments clear the system hash and permit a plain mount. The initial RAM disks from review27 and the December build also lack the kernel’s dm-verity module. A separate 70 MiB trial image keeps review27's kernel and device tree, adds its matching module and verifies the signed December root before it mounts the system. The trial image itself is unsigned. This check covers the base system only. It does not authenticate the boot chain or the extensions.
+The September review27 boot arguments clear the system hash and permit a plain mount. The initial RAM disks from review27 and the December build also lack the kernel’s dm-verity module. A separate 70 MiB trial image keeps review27's kernel and device tree, adds its matching module and verifies the signed December root before it mounts the system. The trial image itself is unsigned. This check covers the base system only. It does not authenticate the boot chain or the extensions.
 
 In QEMU the first attempt to find the root partition automatically ended at a maintenance prompt. Selecting the Btrfs root by its partition label worked. The kernel mounted the December system through dm-verity and reached the handoff to the installed system. A different signing certificate prevented the mount. The first recovery command conflicted with the emergency service. The revised trial shut down the filesystems and restarted the VM. The VM used the actual December release files, a blank root and a virtual disk. It stopped before the desktop started.
 

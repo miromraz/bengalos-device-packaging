@@ -4,7 +4,7 @@ This inventory links the Samsung Galaxy A52 4G, Google Pixel 4a and Gemini PDA p
 
 **No installable release is endorsed here.** None of the three kernel packages below matches the corresponding [recorded running build](https://github.com/miromraz/mobile-linux#kernel-and-userspace). Do not flash these artifacts based on an OBS success badge.
 
-[Galaxy A52 development profile · 27 December 2026](a52q/README.md) covers the newer BengalOS packages, the kernel changes and the December trial boot with dm-verity on `/usr`.
+[Galaxy A52 development profile · 27 December 2026](a52q/README.md) covers the newer BengalOS packages, the kernel changes and the December default with dm-verity on `/usr` and automatic fallback to September.
 
 ## Debian 13 ARM64 · 19 December 2026
 

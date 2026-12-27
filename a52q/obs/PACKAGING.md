@@ -9,14 +9,14 @@ binary only.
 
 | Evidence | Observed version | Meaning for the A52 |
 | --- | --- | --- |
-| [Pre-boot configuration](https://github.com/miromraz/bengalos-device-packaging/blob/722cb3f84ab77a930e46e98cb96d6aedc7909f79/a52q/README.md) | Default 0.26.0925.2 on review27, spare 0.26.1225.2 | The private spare [booted on 27 December](../README.md#boot-and-camera-checks) and returned to September. This result used local extensions. |
-| [Salsa recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a) and [packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/13c1f43795de8124d15321e94b47393e224a7c88) | 629b9a21 and 13c1f437 on 27 December, package 0.0.7 | The spare uses eda3d79f and dbbf25bc. The [updated recipe](../README.md#prepare-a-configuration) passed configuration and simulated update checks. |
+| [Installed A52](../README.md#december-default--27-december) | Default 0.26.1225.2, fallback 0.26.0925.2 on review27 | The phone renewed December after a normal startup and selected September after an unconfirmed one. Both use local extensions. |
+| [Salsa recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a) and [packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/13c1f43795de8124d15321e94b47393e224a7c88) | 629b9a21 and 13c1f437 on 27 December, package 0.0.7 | The December default uses eda3d79f and dbbf25bc. The [updated recipe](../README.md#prepare-a-configuration) passed configuration and simulated update checks. |
 | [Official downloads](https://bengalos.phosh.mobi/#download) for [SDM670](https://bengalos.phosh.mobi/images/roaming/arm64/sdm670/), [SDM845](https://bengalos.phosh.mobi/images/roaming/arm64/sdm845/) and [QEMU](https://bengalos.phosh.mobi/images/roaming/x86-64/qemu/) | Latest listed full images 0.26.1226.1 | No advertised A52 image. Requests for the arm64/a52q and arm64/sm7125 indexes returned 403, which leaves their contents unknown. |
 | [OBS source](https://api.opensuse.org/public/source/home:realni/bengalos) and [history](https://api.opensuse.org/public/build/home:realni/Debian_13/aarch64/bengalos/_history) | r2, srcmd5 `d73ad9842994ed8442f0aa4cfb0192a7`, build count 3 | [Log](https://api.opensuse.org/public/build/home:realni/Debian_13/aarch64/bengalos/_log?start=-1000) and [outputs](https://api.opensuse.org/public/build/home:realni/Debian_13/aarch64/bengalos) show 0.0.3 packages, no A52 image. Preserve this history. |
 
 The [SDM670 manifest](https://bengalos.phosh.mobi/images/roaming/arm64/sdm670/BengalOS_0.26.1226.1.manifest)
 and [SDM845 manifest](https://bengalos.phosh.mobi/images/roaming/arm64/sdm845/BengalOS_0.26.1226.1.manifest)
-list bengalos-base 0.0.7+nb20261226.12480541. The A52 spare lists 0.0.7.
+list bengalos-base 0.0.7+nb20261226.12480541. The installed December image lists 0.0.7.
 All three list iio-sensor-proxy 3.9-1, libssc2 0.4.4-2.1 and hexagonrpcd
 0.4.0-2. Matching packages do not establish device image compatibility.
 
