@@ -1,0 +1,17 @@
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -1056,6 +1056,14 @@
+     self->audio_mode = CALL_AUDIO_MODE_UNKNOWN;
+     self->speaker_state = CALL_AUDIO_SPEAKER_UNKNOWN;
+     self->mic_state = CALL_AUDIO_MIC_UNKNOWN;
++
++    /* The generated D-Bus skeleton initially holds zero for all three
++     * properties. That would advertise desktop mode and a muted mic
++     * before Pulse has reported any device. Set these before export. */
++    g_object_set(self->manager,
++                 "audio-mode", (guint)self->audio_mode,
++                 "speaker-state", (guint)self->speaker_state,
++                 "mic-state", (guint)self->mic_state, NULL);
+ }
+
+ CadPulse *cad_pulse_get_default(void)
