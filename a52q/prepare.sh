@@ -5,6 +5,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 cd "${1:?pass a fresh bengalos-recipes checkout}"
 base=$(git rev-parse HEAD)
 case "$base" in
+    ae4df69b9933e105b9a57861303522320f7466d8) ;; # BengalOS initrd theme
     629b9a214d4d50fc5e6a65f274904539688ea48a) ;; # Clean /boot in immutable images
     eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) ;; # Existing 0.26.1225.2 spare
     *) echo "Unsupported BengalOS recipe revision: $base" >&2; exit 1 ;;
@@ -27,4 +28,12 @@ for transfer in 10-usr-verity-sig 11-usr-verity 12-usr; do
     grep -Fxq 'ReadOnly=1' "$src"
     sed 's/^PartitionFlags=0$/PartitionFlags=0x1000000000000000/' "$src" >"$defs/$transfer.transfer"
 done
+# A boot attempt changes _arm64+3.efi into _arm64+2-1.efi. Match the
+# architecture before the generic form can absorb it into the version.
+uki=$base_defs/20-uki.transfer
+grep -Fqx 'MatchPattern=%M_@v_%a+@l.efi \' "$uki"
+if grep -Fq '%M_@v_%a+@l-@d.efi' "$uki";then exit 1;fi
+awk '{print} /^MatchPattern=%M_@v_%a\+@l\.efi / {print "             %M_@v_%a+@l-@d.efi \\"}' \
+    "$uki" >"$defs/20-uki.transfer"
+grep -Fqx '             %M_@v_%a+@l-@d.efi \' "$defs/20-uki.transfer"
 echo "Prepared the A52 profile on $base. Private hardware inputs and an exact kernel package are still required."

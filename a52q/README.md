@@ -6,12 +6,12 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 
 | Component | State on 27 December |
 | --- | --- |
-| [BengalOS recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/tree/eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) | The profile applied to the 24 December revision. mkosi v27.1 selected ARM64, Phosh, the A52 device tree, review27 and an ARM64 boot filename. |
+| [BengalOS recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/tree/eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) | The installed image uses the 24 December revision. The [updated profile](#prepare-a-configuration) also passed the 27 December configuration checks. mkosi v27.1 selected ARM64, Phosh, the A52 device tree, review27 and an ARM64 boot filename. |
 | [BengalOS packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/tree/dbbf25bc606eb3cebbedaa08926968d900d82a40) | Built twelve architecture-independent packages at version 0.0.7 on Debian forky. The image includes the base, Phosh and Qualcomm support packages at 0.0.7. |
 | [Kernel package](kernel/package.sh) | Built a private ARM64 package from the review27 artifacts and two rebuilt sensor modules. The kernel, configuration, device tree and 817 other modules matched review27 byte for byte. |
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
-| [Camera bus startup](kernel/cci-start.patch) | On December review27 the main camera timed out while the controller was already awake. With the new driver all five sensors used the extra reset before their first read and registered on one boot. Intermittent failures remain possible. |
+| [Camera bus startup](kernel/cci-start.patch) | On December review27 the main camera timed out while the controller was already awake. With the new driver all five sensors used the extra reset before their first read and registered on three boots. Intermittent failures remain possible. |
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
 | Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic even when another client selected the voice profile first. In a second simulated call, both screens showed Mute on and all 302 transmit gain readings were zero before unmute. Ending one of two simulated calls kept the other in voice mode. On an isolated lock screen, Hang up reached the selected caller. No SIM or live speech test. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
@@ -181,7 +181,7 @@ In a separate December test, the installed Phosh shell controlled Location in a 
 
 With simulated movement, the position could change in GeoClue while the Maps marker stayed behind. The GNOME Maps process held a reference to its finished initialization task. The [client fix](maps/gclue-init.patch) clears the weak pointer when initialization finishes so later fixes notify the app. A moving test on Debian forky reproduced 17 duplicate completion warnings with the original library and none with the fix. The phone had two warnings before the change and none after. The replacement is private to the Maps process. Other apps still use the system library.
 
-The device profile now requests the distribution’s `gnome-maps` package. Both supported mkosi configurations selected it. The September system uses an extension and the December image predates the package change. Avoid overlaying the old Maps packages on a newer image. The library fix is a separate step for the tested Maps 51.2 and GeoClue 2.8.2 combination.
+The device profile now requests the distribution’s `gnome-maps` package. All three supported mkosi configurations selected it. The September system uses an extension and the December image predates the package change. Avoid overlaying the old Maps packages on a newer image. The library fix is a separate step for the tested Maps 51.2 and GeoClue 2.8.2 combination.
 
 To reproduce the ARM64 client on a Debian cross-build host, use the [pristine Debian source tarball](https://deb.debian.org/debian/pool/main/g/geoclue-2.0/geoclue-2.0_2.8.2.orig.tar.bz2), Meson, Ninja, GLib development tools and ARM64 headers, pkg-config and a cross compiler. The [preparation script](maps/prepare-client.sh) checks the source archive and patched file. Run from this directory.
 
@@ -463,15 +463,18 @@ Use `--observe-boot` for a passive startup check. Start it before the sensor ser
 
 ## Prepare a configuration
 
-On 27 December the A52 profile passed the configuration and simulated update checks on the [new immutable image recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a). The recipe removes redundant kernel files from `/boot`. The [package revision](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/13c1f43795de8124d15321e94b47393e224a7c88) still declares 0.0.7. Its only change since the December build concerns Fairphone 5 audio. The preparation script accepts both recipe revisions. Both passed the simulated update and GPS configuration tests. The label `0.26.1227.1` below was used for a configuration check only.
+The [27 December recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/ae4df69b9933e105b9a57861303522320f7466d8) selects the BengalOS boot splash. The matching [package sources](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/577091b453c56d5959c3b2886b82d6b54246bcdf) register the theme as the default. The package version still reads 0.0.7, so use the source revision to distinguish it from the installed build.
+
+The A52 configuration, GPS setup and simulated update tests passed with this recipe, the [earlier boot cleanup](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a) and the original December recipe. The theme check covered the configuration, dependency and file paths. No new image was built or booted. The version below labels the configuration check.
 
 Use a fresh checkout and an empty output directory on a build host with the BengalOS build dependencies and [mkosi v27.1](https://github.com/systemd/mkosi/tree/v27.1). Run these commands from this directory. The scripts do not install anything on a phone.
 
 ```sh
 git clone https://salsa.debian.org/BengalOS-team/bengalos-recipes.git recipes
-git -C recipes checkout --detach 629b9a214d4d50fc5e6a65f274904539688ea48a
+git -C recipes checkout --detach ae4df69b9933e105b9a57861303522320f7466d8
 ./prepare.sh recipes
 bash tests/test-sysupdate.sh recipes/mkosi.conf.d/mkosi.profiles
+bash tests/test-gnss.sh recipes/mkosi.conf.d/mkosi.profiles/device-a52q
 bash tests/test-wifi-recover.sh
 python3 -B tests/test_fixgate.py
 mkdir -p packages
@@ -487,7 +490,7 @@ For the private kernel input, run `kernel/package.sh ARTIFACT_DIRECTORY MODULE_D
 
 The December phone also loads a separate camera bus module from an extension. The kernel package above does not include it. Apply [cci-start.patch](kernel/cci-start.patch) to the review27 source at `48d4b75f8` for `drivers/i2c/busses/i2c-qcom-cci.c`. The resulting Git blob is `eb1a026dea93f77c1dd9d6045a4a299f776de7f8`. The change retains the driver's GPL-2.0 license.
 
-On this A52, both buses on a controller share a reset. The driver serializes transfers per controller and resets it before the first combined register read for each address on each bus if the controller is already active. A transfer acknowledgement cannot complete the reset wait. The driver never repeats an arbitrary write. The [December review of a related patch](https://lkml.rescloud.iu.edu/2612.0/10424.html) explains why that could send a command twice. This is a downstream experiment. We have no measurement yet of the effect on simultaneous camera use.
+On this A52, both buses on a controller share a reset. The driver serializes transfers per controller and resets it before the first combined register read for each address on each bus if the controller is already active. A transfer acknowledgement cannot complete the reset wait. The driver never repeats an arbitrary write. The [December review of a related patch](https://lkml.rescloud.iu.edu/2612.0/10424.html) explains why that could send a command twice. This is a downstream experiment. In an isolated 20 fps trial, Main and Ultra-wide delivered 55 and 75 frames. All 4,186 bus transactions succeeded. Two metering updates arrived late with ordinary scheduling. The trial did not measure how long each transfer waited for the other sensor.
 
 ## Check a private image
 
@@ -511,7 +514,15 @@ The original checker accepted a copy of the release with the detached signature 
 
 The updater left GPT bit 60 clear on all three new partitions. The same issue reproduced with synthetic files on the A52 and the build host. Both systemd 261.2 and 262.2 left the flags clear with `ReadOnly=1` when `PartitionFlags` was zero or absent. An explicit `PartitionFlags=0x1000000000000000` set the bit on all three. The A52 profile now overrides those transfers. The A52 set all three flags in both partition tables on the physical restore and reinstallation. These runs used local transfer definitions. The image itself predates the recipe change.
 
-The [transfer test](tests/test-sysupdate.sh) requires systemd-sysupdate, Python 3 and sfdisk with `--sector-size`. It checks synthetic payloads and both partition tables in a temporary 64 MiB image. Run it in an isolated build container. Keep `device-a52q` after `image-immutable` in the profile list so that its definitions take precedence.
+The [transfer test](tests/test-sysupdate.sh) uses systemd-sysupdate 262.2, Python 3.11 or newer and sfdisk with `--sector-size`. It checks synthetic payloads and both partition tables in a temporary 64 MiB image. Run it in an isolated build container. Keep `device-a52q` after `image-immutable` in the profile list so that its definitions take precedence.
+
+### Recognizing both installed systems
+
+On 27 December, `systemd-sysupdate --offline list` showed three incomplete releases on the A52. The old September boot file is ARM64 despite an `_x86-64` suffix. Its embedded release identifies the A52. December uses a counted review27 filename. The [boot file rules](updates/90-a52q-uki.conf) let the updater match both names to their releases. The uncounted review27 fallback and review26 remain outside these rules. The [partition override](updates/90-a52q-readonly.conf) carries the same GPT setting as the profile.
+
+The phone now reports two complete, protected releases. This is a local inventory check. The [A52 release manifest](https://bengalos.phosh.mobi/images/roaming/arm64/a52q/SHA256SUMS) still returned HTTP 403. Neither slot is free. Keep both versions protected.
+
+For new images, the profile also recognizes `_arm64+2-1.efi` after the first boot attempt. The earlier rule included `_arm64` in the version at that point. The [transfer test](tests/test-sysupdate.sh) reproduced the false extra release and checked both sets of rules with fresh, attempted, exhausted and confirmed filenames. Only the disposable disk allowed replacement of the older test release.
 
 ### Boot and camera checks
 
