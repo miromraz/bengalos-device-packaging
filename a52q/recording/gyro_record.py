@@ -17,7 +17,16 @@ def available():
     return HELPER.is_file()
 
 
-def drive(child, view, seconds, on_frame, stop):
+def hyperlapse_available():
+    return available() and HELPER.with_name('hyperlapse-v1').is_file()
+
+
+def target_frames(seconds, on_frame, hyperlapse):
+    # Only ordinary CLI video needs two extra frames for audio trimming.
+    return seconds * 30 + (0 if on_frame or hyperlapse else 2)
+
+
+def drive(child, view, seconds, on_frame, stop, hyperlapse=False):
     deadline = time.monotonic() + seconds + 25
     sent = False
     while True:
@@ -51,33 +60,39 @@ def drive(child, view, seconds, on_frame, stop):
     if not report:
         raise ValueError('Missing gyro recording results')
     inputs, crops, warps, count = map(int, report.groups())
-    target = seconds * 30 + (0 if on_frame else 2)
-    if (count != len(pts) or crops + warps != count or inputs != count + 9
+    target = target_frames(seconds, on_frame, hyperlapse)
+    expected = (count + 3) // 4 if hyperlapse else count
+    if hyperlapse:
+        summary = f'hyperlapse {count} sources {expected} encoded'.encode()
+        if summary not in data.splitlines() or any(abs(t - i / 30) > 1e-8 for i, t in enumerate(pts)):
+            raise ValueError('Hyperlapse frame selection or timing failed')
+    if (expected != len(pts) or crops + warps != count or inputs != count + 9
             or not 2 <= count <= target or (count != target and not sent)):
         raise ValueError('Incomplete gyro recording')
     print(f'Gyro video {inputs} inputs, {crops} crops, {warps} warps, {count} outputs')
     return pts
 
 
-def capture(raw, seconds, on_frame, stop):
+def capture(raw, seconds, on_frame, stop, hyperlapse=False):
     if stop and stop.is_set():
         return False
-    target = seconds * 30 + (0 if on_frame else 2)
+    target = target_frames(seconds, on_frame, hyperlapse)
     view, remote = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     with view, remote:
         fds = raw.fileno(), remote.fileno()
-        with sp.Popen([sys.executable, '-IB', HELPER, str(target), *map(str, fds)],
+        mode = ['--hyperlapse'] if hyperlapse else []
+        with sp.Popen([sys.executable, '-IB', HELPER, str(target), *map(str, fds), *mode],
                       pass_fds=fds, stdin=sp.DEVNULL, stdout=sp.PIPE, start_new_session=True) as child:
             remote.close()
             try:
-                pts = drive(child, view, seconds, on_frame, stop)
+                pts = drive(child, view, seconds, on_frame, stop, hyperlapse)
             finally:
                 if child.poll() is None:
                     try:
                         os.killpg(child.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-    if len(pts) < 10:
+    if len(pts) < (8 if hyperlapse else 10):
         return False
     packets = json.loads(sp.check_output([
         'ffprobe', '-v', 'error', '-f', 'matroska', '-protocol_whitelist', 'file',

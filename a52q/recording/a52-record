@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record a short camera MP4 with the A52's default microphone."""
+"""Record a short A52 MP4. Hyperlapse is silent."""
 import argparse
 from pathlib import Path
 
@@ -12,14 +12,18 @@ if __name__ == '__main__':
     parser.add_argument('--recover', type=Path, metavar='CAPTURE', help='Retry a private A52 capture without recording')
     parser.add_argument('--camera', choices=CAMERAS, default='main')
     parser.add_argument('--height', type=int, choices=(1080, 2160), default=1080)
-    parser.add_argument('--stabilize', action='store_true', help='Experimental main 1080p gyro mode')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--hyperlapse', action='store_true', help='Main 1080p 4x gyro time-lapse without audio')
+    mode.add_argument('--stabilize', action='store_true', help='Experimental main 1080p gyro mode')
     parser.add_argument('--seconds', type=int, default=10)
     args = parser.parse_args()
-    if args.stabilize and (args.recover or args.camera != 'main' or args.height != 1080):
-        parser.error('--stabilize requires a new main 1080p capture')
+    if (args.stabilize or args.hyperlapse) and (args.recover or args.camera != 'main' or args.height != 1080):
+        parser.error('This mode requires a new main 1080p capture')
     if args.recover:
         recover(args.recover, args.output)
         raise SystemExit(0)
     if args.camera != 'main' and args.height != 1080:
         parser.error('4K requires the main camera')
-    record(args.output, args.height, args.seconds, camera=args.camera, stabilize=args.stabilize)
+    if record(args.output, args.height, args.seconds, camera=args.camera, stabilize=args.stabilize,
+              hyperlapse=args.hyperlapse) is False:
+        raise SystemExit('Too few frames to save')

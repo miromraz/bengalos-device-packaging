@@ -48,9 +48,11 @@ class Video(Gtk.Application):
         sizes = ['1080p', '4K']
         if gyro_record.available():
             sizes.append('Gyro')
+            if gyro_record.hyperlapse_available():
+                sizes.append('4×')
         self.resolution = Gtk.DropDown.new_from_strings(sizes)
         self.resolution.connect('notify::selected', self.change_resolution)
-        self.resolution.set_tooltip_text('Video resolution')
+        self.resolution.set_tooltip_text('Video mode and resolution')
         choices = Gtk.Box(spacing=6)
         choices.append(self.camera)
         choices.append(self.resolution)
@@ -133,7 +135,7 @@ class Video(Gtk.Application):
             return
         title = self.clips.get_selected_item().get_string()
         dialog = Gtk.AlertDialog(message='Delete this unfinished recording?',
-                                 detail=f'{title}\nThe original video and microphone audio will be lost.',
+                                 detail=f'{title}\nThe original recording and any audio will be lost.',
                                  buttons=['Cancel', 'Delete'], cancel_button=0, default_button=0)
         dialog.choose(self.window, None, self.discard_response, (path, expected))
 
@@ -225,7 +227,11 @@ class Video(Gtk.Application):
 
     @property
     def gyro(self):
-        return self.resolution.get_selected() == 2
+        return self.resolution.get_selected() in (2, 3)
+
+    @property
+    def hyperlapse(self):
+        return self.resolution.get_selected() == 3
 
     def change_resolution(self, *_):
         if self.gyro:
@@ -233,9 +239,14 @@ class Video(Gtk.Application):
         self.choices(self.mode in ('idle', 'preview'))
         if self.mode == 'preview':
             self.preview_status()
+        elif self.mode == 'idle':
+            self.status.set_text('4× Hyperlapse · 1080p · Silent' if self.hyperlapse
+                                 else 'Camera off · Microphone off')
 
     def preview_status(self):
         mode = 'Experimental 1080p gyro during recording · ' if self.gyro else ''
+        if self.hyperlapse:
+            mode = '4× Hyperlapse · 1080p · '
         self.status.set_text(mode + 'Microphone off · Up to 60 seconds')
 
     def change_camera(self, *_):
@@ -293,7 +304,8 @@ class Video(Gtk.Application):
         elif self.mode == 'preview':
             self.halt()
             self.mode = 'switching'
-            self.status.set_text('Starting video with microphone…')
+            self.status.set_text('Starting silent Hyperlapse…' if self.hyperlapse
+                                 else 'Starting video with microphone…')
         elif self.mode == 'recording':
             self.halt()
 
@@ -308,13 +320,15 @@ class Video(Gtk.Application):
         self.choices(False)
         self.button.set_label('Stop and save' if recording else 'Record')
         self.button.add_css_class('destructive-action')
-        self.status.set_text('Starting camera and microphone…' if recording else 'Opening camera…')
+        message = 'Starting silent Hyperlapse…' if self.hyperlapse else 'Starting camera and microphone…'
+        self.status.set_text(message if recording else 'Opening camera…')
         if recording:
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
-        height = (1080, 2160, 1080)[self.resolution.get_selected()]
+        height = 2160 if self.resolution.get_selected() == 1 else 1080
         point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
-        threading.Thread(target=self.worker, args=(recording, height, point, self.lens, self.gyro)).start()
+        threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
+                                                  self.gyro, self.hyperlapse)).start()
 
     def display(self):
         if self.frame and self.mode in ('preview', 'recording'):
@@ -329,7 +343,8 @@ class Video(Gtk.Application):
                 self.preview_status()
         if self.mode == 'recording' and self.first is not None:
             elapsed = time.monotonic() - self.first
-            self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  Microphone on')
+            detail = '4× Hyperlapse · Silent' if self.hyperlapse else 'Microphone on'
+            self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  {detail}')
             if elapsed >= 60:
                 self.halt()
         return True
@@ -343,7 +358,7 @@ class Video(Gtk.Application):
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
-    def worker(self, recording, height, point, camera, gyro):
+    def worker(self, recording, height, point, camera, gyro, hyperlapse=False):
         output = error = None
         try:
             def frame(data):
@@ -352,7 +367,7 @@ class Video(Gtk.Application):
             if recording:
                 output = self.destination()
                 saved = recorder.record(output, height, 60, on_frame=frame, stop=self.stop,
-                                        point=point, camera=camera, stabilize=gyro)
+                                        point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse)
                 if saved is False:
                     output = None
                     error = 'Stopped before enough frames arrived to save a clip'
@@ -361,7 +376,8 @@ class Video(Gtk.Application):
                 gst_run.run(recorder.source(1080, point, camera=camera) + recorder.preview(camera), 120,
                             on_frame=frame, stop=self.stop)
         except recorder.InterruptedCapture:
-            error = 'Original kept with microphone audio. Try Recover clip.'
+            error = ('Silent original kept. Try Recover clip.' if hyperlapse
+                     else 'Original kept with microphone audio. Try Recover clip.')
         except Exception as exc:
             error = str(exc).partition("\n")[0] or 'Camera unavailable'
         finally:

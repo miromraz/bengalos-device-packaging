@@ -74,16 +74,21 @@ def input_options(path):
     return ['-f', 'matroska', '-protocol_whitelist', 'file'] if path.endswith('.mkv') else []
 
 
-def probe(path):
+def probe(path, *, silent=False):
     fields = ('packet=stream_index,pts_time,dts_time,duration_time,flags:'
-              'stream=index,codec_name,width,height,sample_rate,channels')
+              'stream=index,codec_name,width,height,sample_rate,channels:stream_side_data=rotation')
     data = json.loads(subprocess.check_output(
         ['ffprobe', '-v', 'error', '-show_entries', fields, '-of', 'json', *input_options(path), path]))
-    video, audio = data['streams']
-    if (video['codec_name'], audio['codec_name'], audio['sample_rate']) != ('h264', 'aac', '48000'):
-        raise ValueError('Expected H.264 and 48 kHz AAC')
+    if silent:
+        video, = data['streams']
+        if video['codec_name'] != 'h264':
+            raise ValueError('Expected silent H.264 video')
+    else:
+        video, audio = data['streams']
+        if (video['codec_name'], audio['codec_name'], audio['sample_rate']) != ('h264', 'aac', '48000'):
+            raise ValueError('Expected H.264 and 48 kHz AAC')
     tracks = []
-    for stream in (video, audio):
+    for stream in data['streams']:
         packets = [p for p in data['packets'] if p['stream_index'] == stream['index']]
         pts = [float(p['pts_time']) for p in packets]
         if len(pts) < 2:
@@ -93,6 +98,9 @@ def probe(path):
         gaps = [b - a for a, b in zip(pts, pts[1:])]
         if min(gaps) <= 0:
             raise ValueError('Non-increasing presentation times')
+        if silent and (not 8 <= len(pts) <= 450 or any(
+                not abs(t - i / 30) <= .0011 for i, t in enumerate(pts))):
+            raise ValueError('Unexpected Hyperlapse timeline')
         if path.endswith('.mp4'):
             dts = [float(p['dts_time']) for p in packets]
             if any(a >= b for a, b in zip(dts, dts[1:])):
@@ -102,10 +110,29 @@ def probe(path):
     return video, *tracks
 
 
+def finish_hyperlapse(src, dest):
+    # All selected frames have already been timed for 30 fps. There is no
+    # microphone interval to trim. Preserve the first keyframe and the tail.
+    _, original = probe(src, silent=True)
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-display_rotation:v:0', '-90',
+                    *input_options(src), '-i', src, '-map', '0:v:0', '-c', 'copy',
+                    '-bsf:v', 'h264_metadata=crop_bottom=8', '-movflags', '+faststart', dest], check=True)
+    stream, video = probe(dest, silent=True)
+    if ((stream['width'], stream['height']) != (1920, 1080) or video[2] != original[2]
+            or abs(video[1] - video[2] / 30) > .003
+            or not any(d.get('rotation') == -90 for d in stream.get('side_data_list', []))):
+        raise ValueError('Unexpected Hyperlapse format or length')
+    print(f'Hyperlapse 4x, {video[2]} frames, {video[1]:.3f}s silent')
+
+
 def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None):
     # The microphone starts before the sensor. Keep only the common interval,
     # preserving packet times and cropping the Venus alignment padding in the SPS.
     src, dest = str(capture or directory / 'capture.mkv'), str(directory / 'clip.mp4')
+    if seconds == 'x4':
+        if (height, camera) != (1080, 'main'):
+            raise ValueError('Invalid Hyperlapse capture')
+        return finish_hyperlapse(src, dest)
     _, v, a = probe(src)
     rotation = []
     overlap = min(v[1], a[1]) - v[0]
@@ -140,7 +167,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
 # A private file survives a failed pipeline, mux, publication or app exit.
 # Keep the trim and rotation settings with it, even when no more bytes can
 # be written. No sidecar or global database is required for a retry.
-RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(1080|2160)-(live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(1080|2160)-(x4|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
 
 
 class InterruptedCapture(RuntimeError):
@@ -166,7 +193,8 @@ def pending(folder):
         match = RECOVERY.fullmatch(path.name)
         try:
             if match and private_capture(path):
-                clips.append((path.stat().st_mtime, path, CAMERAS[match[1]][0]))
+                label = 'Hyperlapse' if match[3] == 'x4' else CAMERAS[match[1]][0]
+                clips.append((path.stat().st_mtime, path, label))
         except OSError:
             continue
     return sorted(clips, reverse=True)
@@ -218,13 +246,17 @@ def discard(capture, expected):
 def recover(capture, output):
     output = check_output(output)
     with locked_capture(capture) as (raw, (camera, height, length)):
-        publish(raw, output, int(height), None if length == 'live' else int(length), camera)
+        publish(raw, output, int(height), None if length == 'live' else ('x4' if length == 'x4' else int(length)), camera)
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False):
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False):
     output = check_output(output)
     if not 1 <= seconds <= 60:
         raise ValueError('Choose 1 to 60 seconds')
+    if hyperlapse:
+        if not gyro_record.hyperlapse_available():
+            raise ValueError('Hyperlapse recorder is not installed')
+        stabilize = True
     if stabilize:
         if camera != 'main' or height != 1080 or point is not None:
             raise ValueError('Gyro video needs the main camera at 1080p with auto white balance')
@@ -238,7 +270,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
     configure()
     if not stabilize:
         desc = pipeline(height, live=bool(on_frame), point=point, camera=camera)
-    length = 'live' if on_frame else seconds
+    length = 'x4' if hyperlapse else ('live' if on_frame else seconds)
     prefix = f'.a52-{camera}-{height}-{length}-'
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=prefix, suffix='.mkv',
                                      delete=False) as raw:
@@ -246,7 +278,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
         fcntl.flock(raw, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             if stabilize:
-                started = gyro_record.capture(raw, seconds, on_frame, stop)
+                started = gyro_record.capture(raw, seconds, on_frame, stop, hyperlapse)
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
                 target = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
@@ -255,7 +287,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
                 if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
                     capture.unlink()
                 return False
-            publish(raw, output, height, None if on_frame else seconds, camera)
+            publish(raw, output, height, None if length == 'live' else length, camera)
         except Exception as exc:
             if not os.fstat(raw.fileno()).st_size:
                 capture.unlink(missing_ok=True)

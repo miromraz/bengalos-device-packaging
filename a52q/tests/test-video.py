@@ -6,7 +6,8 @@ import sys
 import tempfile
 import time
 
-gyro = sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro'])
+lapse = sys.argv[1:] in (['--installed-hyperlapse'], ['--simulate-hyperlapse'])
+gyro = lapse or sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro'])
 focus = sys.argv[1:] == ['--installed-focus']
 hide = sys.argv[1:] == ['--installed-hide']
 wb = sys.argv[1:] == ['--installed-wb']
@@ -15,7 +16,7 @@ if sys.argv[1:2] in (['--installed-lens'], ['--simulate-lens']):
     if len(sys.argv) != 3 or sys.argv[2] not in ('front', 'wide', 'macro'):
         raise SystemExit('Choose front, wide or macro')
     lens = sys.argv[2]
-installed = sys.argv[1:] == ['--installed-gyro'] or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
+installed = sys.argv[1:] in (['--installed-gyro'], ['--installed-hyperlapse']) or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or sys.argv[1:] == ['--installed-1080']
 base = Path.home() / '.local/lib/a52-video' if installed else Path(__file__).resolve().parents[1] / 'recording'
 sys.path.insert(0, str(base))
 from a52_video import Video, GLib, Gtk
@@ -35,8 +36,8 @@ def mock_source(height, point=None, *, camera='main'):
     return 'videotestsrc is-live=true ! video/x-raw,format=NV12,width=640,height=360,framerate=30/1 ! '
 
 
-def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False):
-    assert seconds == 60 and stabilize == gyro
+def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False, hyperlapse=False):
+    assert seconds == 60 and stabilize == gyro and hyperlapse == lapse
     if stabilize:
         assert (height, point, camera) == (1080, None, 'main')
         on_frame(bytes(144 * 256 * 3))
@@ -105,7 +106,8 @@ def drive():
             if gyro:
                 if not device:
                     app.balance.set_selected(1)
-                app.resolution.set_selected(2)
+                app.resolution.set_selected(3 if lapse else 2)
+                assert app.hyperlapse == lapse
                 assert app.gyro and not app.balance.get_sensitive() and not app.balance.get_selected()
             if lens and len(app.presets) > 1:
                 app.balance.set_selected(len(app.presets) - 1)
@@ -137,7 +139,10 @@ def drive():
             app.button.emit('clicked')
             steps.append('record')
         elif steps[-1] == 'record' and app.mode == 'recording' and app.first:
-            if time.monotonic() - app.first > 3:
+            if time.monotonic() - app.first > (8 if lapse else 3):
+                if lapse:
+                    assert 'Silent' in app.status.get_text()
+                    assert app.window.measure(Gtk.Orientation.HORIZONTAL, -1).minimum <= 360
                 assert app.picture.get_paintable().get_height() == (256 if gyro else 512)
                 assert not app.resolution.get_sensitive()
                 assert not app.camera.get_sensitive()
@@ -200,6 +205,7 @@ with tempfile.TemporaryDirectory() as tmp:
     if gyro and not device:
         import gyro_record
         gyro_record.available = lambda: True
+        gyro_record.hyperlapse_available = lambda: lapse
     app = Video()
     app.video_folder = lambda: Path(tmp)
     app.destination = lambda: dest
@@ -221,11 +227,17 @@ with tempfile.TemporaryDirectory() as tmp:
         result = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
                                          'stream=codec_name,width,height,channels,nb_frames:stream_side_data=rotation',
                                          '-of', 'json', dest]))
-        video, audio = result['streams']
+        if lapse:
+            video, = result['streams']
+            assert app.last_clip == dest and app.review.get_visible()
+            assert 55 <= int(video['nb_frames']) <= 80
+        else:
+            video, audio = result['streams']
+            assert audio['codec_name'] == 'aac' and audio['channels'] == 2
         rotation = video['side_data_list'][0]['rotation']
-        print('MP4', video['width'], video['height'], rotation, audio['channels'])
+        print('MP4', video['width'], video['height'], rotation, 'silent' if lapse else audio['channels'])
         assert (video['width'], video['height']) == ((1920, 1080) if installed and not (hide or focus) else (3840, 2160))
-        assert video['codec_name'] == 'h264' and audio['codec_name'] == 'aac' and audio['channels'] == 2
+        assert video['codec_name'] == 'h264'
         assert rotation == (90 if lens == 'front' else -90)
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-threads', '4',
                         '-noautorotate', '-i', dest, '-fps_mode', 'passthrough',
