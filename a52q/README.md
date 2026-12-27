@@ -12,7 +12,7 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
-| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic even when another client selected the voice profile first. In a second simulated call, both screens showed Mute on and all 302 transmit gain readings were zero before unmute. No SIM or live speech test. |
+| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic even when another client selected the voice profile first. In a second simulated call, both screens showed Mute on and all 302 transmit gain readings were zero before unmute. Ending one of two simulated calls kept the other in voice mode. No SIM or live speech test. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
 
@@ -79,14 +79,20 @@ For these builds, apply each patch with `patch -p1 --fuzz=0` inside the correspo
 
 | Consumer | Source and patches |
 | --- | --- |
-| GNOME Calls 51.1 | Use the revision and libcall-ui pin above. Apply [call controls](calls/call-ui.patch), [state updates](calls/peer-state.patch) and [GTK 4 cleanup](calls/gtk4-dispose.patch). |
+| GNOME Calls 51.1 | Use the revision and libcall-ui pin above. Apply [call controls](calls/call-ui.patch), [state updates](calls/peer-state.patch), [GTK 4 cleanup](calls/gtk4-dispose.patch) and [shared voice mode](calls/overlap.patch). Then apply the [call list and answer timing patch](calls/selector.patch) at the root of GNOME Calls. |
 | [Phosh 0.59.0](https://gitlab.gnome.org/World/Phosh/phosh/-/commit/8aea91172d696e8310cf1f7accd8abad396dff9a) | Use its libcall-ui v0.1.5. Apply [call controls](calls/call-ui.patch), [accessible names](calls/phosh-actions.patch), [profile ownership](calls/phosh-mode.patch) and [state updates](calls/peer-state.patch). Only use this combination with Calls managing audio profiles. |
 
-On 27 December the A52 started Phosh `3987065d` with the same Calls binary. Apply [call proximity](calls/phosh-proximity.patch) and [feedback shutdown](calls/phosh-feedback.patch) at the root of the Phosh tree. The first patch fixes a sensor request that survived a quick hangup. The second keeps the feedback library available until notifications have been cleared.
+On 27 December the A52 started Phosh `3987065d` with Calls `6633f4a8`. Apply [call proximity](calls/phosh-proximity.patch) and [feedback shutdown](calls/phosh-feedback.patch) at the root of the Phosh tree. The first patch fixes a sensor request that survived a quick hangup. The second keeps the feedback library available until notifications have been cleared.
 
 On the phone’s isolated display, a simulated call ended before the sensor replied. The new shell released the request immediately. During another call it requested the sensor again when the service restarted, including a restart while a reply was pending. Three simulated near readings produced three screen covers. The shell exited without the earlier feedback assertion. A call on the live lock screen and physical ear detection still need testing.
 
 The [nightly build job](https://salsa.debian.org/BengalOS-team/bengalos-debs/-/jobs/10912494) recorded the clone time but could not describe the Phosh commit. The selected revision was the latest on main at that time. All 109 embedded resources, 127 exported symbols and 39 shared library names matched the installed shell. The phone retains the original shell for fallback.
+
+On 27 December, Calls `78f6149b` (51.1-4699208+a52q3) started alongside Phosh `3987065d` on review27. With two simulated calls active, the earlier dialler requested desktop audio when the first call ended. The installed update kept the real voice path open and the microphone muted at that point. Hanging up the last call closed the voice path and restored desktop audio. The reverse order and declining a second call used simulated audio replies. Carrier call waiting still needs testing.
+
+The new dialler counts calls that need voice audio. Incoming calls start using it on answer. A held call keeps it. The call list now reads the current state from the call when it changes. Answering before the incoming alert delay expires makes the call visible immediately. Cancelling the delay releases its reference.
+
+For the [offline checks](calls/test-overlap.sh), use two copies of the same Calls source with the first three GTK 4 patches applied. Apply the last GTK 4 patch and the Calls patch to the second copy only. From `a52q/calls`, run `bash test-overlap.sh /path/to/first /path/to/second` with GCC and GLib development files. The test extracts the affected functions. It uses real GLib notifications and timers with simulated labels and audio replies.
 
 ## Satellite positioning
 
