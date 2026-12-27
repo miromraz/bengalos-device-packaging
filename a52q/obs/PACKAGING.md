@@ -1,4 +1,4 @@
-# A52 sensor proxy for OBS · 26 December 2026 UTC
+# A52 sensor proxy for OBS · 27 December 2026 UTC
 
 **Source recipe only.** No package build, upload, image change or handset
 test. The [existing A52 integration](../README.md#sensor-discovery) supplied
@@ -9,14 +9,14 @@ binary only.
 
 | Evidence | Observed version | Meaning for the A52 |
 | --- | --- | --- |
-| [A52 record](https://github.com/miromraz/bengalos-device-packaging/blob/3a81ebbc4d45b767b53a7db5b2e3400c2fdb03cd/a52q/README.md) | Default 0.26.0925.2 on review27, spare 0.26.1225.2 | The private spare passed readback and isolated checks. It has yet to boot. |
-| [Salsa recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) and [packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/dbbf25bc606eb3cebbedaa08926968d900d82a40) | Main tips eda3d79f (24 Dec) and dbbf25bc (25 Dec), package 0.0.7 | Both tips match the spare's source pins. Local profile changes are separate. |
-| [Official downloads](https://bengalos.phosh.mobi/#download) for [SDM670](https://bengalos.phosh.mobi/images/roaming/arm64/sdm670/), [SDM845](https://bengalos.phosh.mobi/images/roaming/arm64/sdm845/) and [QEMU](https://bengalos.phosh.mobi/images/roaming/x86-64/qemu/) | Latest listed full images 0.26.1224.1 | No advertised A52 image. Requests for the arm64/a52q and arm64/sm7125 indexes returned 403, which leaves their contents unknown. |
+| [A52 record](https://github.com/miromraz/bengalos-device-packaging/blob/722cb3f84ab77a930e46e98cb96d6aedc7909f79/a52q/README.md) | Default 0.26.0925.2 on review27, spare 0.26.1225.2 | The private spare passed readback and isolated checks. It has yet to boot. |
+| [Salsa recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a) and [packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/13c1f43795de8124d15321e94b47393e224a7c88) | 629b9a21 and 13c1f437 on 27 December, package 0.0.7 | The spare uses eda3d79f and dbbf25bc. The [updated recipe](../README.md#prepare-a-configuration) passed configuration and simulated update checks. |
+| [Official downloads](https://bengalos.phosh.mobi/#download) for [SDM670](https://bengalos.phosh.mobi/images/roaming/arm64/sdm670/), [SDM845](https://bengalos.phosh.mobi/images/roaming/arm64/sdm845/) and [QEMU](https://bengalos.phosh.mobi/images/roaming/x86-64/qemu/) | Latest listed full images 0.26.1226.1 | No advertised A52 image. Requests for the arm64/a52q and arm64/sm7125 indexes returned 403, which leaves their contents unknown. |
 | [OBS source](https://api.opensuse.org/public/source/home:realni/bengalos) and [history](https://api.opensuse.org/public/build/home:realni/Debian_13/aarch64/bengalos/_history) | r2, srcmd5 `d73ad9842994ed8442f0aa4cfb0192a7`, build count 3 | [Log](https://api.opensuse.org/public/build/home:realni/Debian_13/aarch64/bengalos/_log?start=-1000) and [outputs](https://api.opensuse.org/public/build/home:realni/Debian_13/aarch64/bengalos) show 0.0.3 packages, no A52 image. Preserve this history. |
 
-The [SDM670 manifest](https://bengalos.phosh.mobi/images/roaming/arm64/sdm670/BengalOS_0.26.1224.1.manifest)
-and [SDM845 manifest](https://bengalos.phosh.mobi/images/roaming/arm64/sdm845/BengalOS_0.26.1224.1.manifest)
-list bengalos-base 0.0.6+nb20261224.12464221. The A52 spare lists 0.0.7.
+The [SDM670 manifest](https://bengalos.phosh.mobi/images/roaming/arm64/sdm670/BengalOS_0.26.1226.1.manifest)
+and [SDM845 manifest](https://bengalos.phosh.mobi/images/roaming/arm64/sdm845/BengalOS_0.26.1226.1.manifest)
+list bengalos-base 0.0.7+nb20261226.12480541. The A52 spare lists 0.0.7.
 All three list iio-sensor-proxy 3.9-1, libssc2 0.4.4-2.1 and hexagonrpcd
 0.4.0-2. Matching packages do not establish device image compatibility.
 
