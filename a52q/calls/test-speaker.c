@@ -91,6 +91,22 @@ int main(void)
         read_error = i;
         assert(!a52_route(NULL, true) && values[RIGHT] == 0);
     }
+    reset();
+    assert(!a52_amplifiers_active(NULL) && !writes);
+    assert(a52_route(NULL, true));
+    writes = 0;
+    assert(a52_amplifiers_active(NULL) && !writes);
+    for (int i = QUIN; i <= RIGHT_CH; ++i) {
+        values[i] ^= 1;
+        assert(!a52_amplifiers_active(NULL) && !writes);
+        values[i] ^= 1;
+    }
+    for (int i = 1; i <= 14; ++i) {
+        reads = 0;
+        read_error = i;
+        assert(!a52_amplifiers_active(NULL) && !writes);
+    }
+    puts("PASS speaker readback, mismatches and read failures without writes");
     printf("receiver and speaker, four disable failures, four guard refusals, %d read failures, "
            "%d write failures and %d jack transitions passed\n", nreads, nwrites, nwrites);
 }

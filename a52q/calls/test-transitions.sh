@@ -9,6 +9,7 @@ case ${1:-candidate} in
   baseline) flags+=(-DBASELINE) ;;
   prior) ;;
   external) flags+=(-DEXTERNAL) ;;
+  recovery) flags+=(-DEXTERNAL -DMIC_EVENTS -DRECOVERY) ;;
   candidate) flags+=(-DEXTERNAL -DMIC_EVENTS) ;;
   *) exit 2 ;;
 esac

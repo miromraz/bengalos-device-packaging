@@ -347,6 +347,45 @@ int main(void)
     g_clear_pointer(&state.observed_hifi, g_free);
     puts("PASS external call first, exact return, stale notifications and unplug");
     mic_notifications();
+#ifdef RECOVERY
+    state.card_name = g_strdup("internal");
+    state.observed_hifi = g_strdup(two.name);
+    remember_route(&state);
+    forget_card(&state);
+    remember_route(&state);  // repeated failure without a card
+    assert(!state.card_name && !state.saved_hifi && !state.observed_hifi);
+    state.card_name = g_strdup("internal");
+    state.card_id = 17;
+    card.index = 17;
+    card.active_profile2 = &call;
+    state.has_voice_profile = TRUE;
+    state.audio_mode = CALL_AUDIO_MODE_CALL;
+    resume_route(&state);
+    assert(!g_strcmp0(state.saved_hifi, two.name) && !state.resume_card && !state.resume_hifi);
+    one.available = 1;
+    select_profile(&state, &card, CALL_AUDIO_MODE_DEFAULT);
+    assert(!g_strcmp0(state.target_profile, two.name));
+    g_clear_pointer(&state.target_profile, g_free);
+    two.available = 0;
+    select_profile(&state, &card, CALL_AUDIO_MODE_DEFAULT);
+    assert(!g_strcmp0(state.target_profile, one.name));
+    g_clear_pointer(&state.target_profile, g_free);
+    for (int i = 0; i < 2; ++i) {
+        g_clear_pointer(&state.observed_hifi, g_free);
+        state.observed_hifi = g_strdup(two.name);
+        remember_route(&state);
+        forget_card(&state);
+        state.card_name = g_strdup(i ? "replacement" : "internal");
+        state.has_voice_profile = TRUE;
+        state.audio_mode = i ? CALL_AUDIO_MODE_CALL : CALL_AUDIO_MODE_DEFAULT;
+        resume_route(&state);
+        assert(!state.saved_hifi && !state.resume_card && !state.resume_hifi);
+        g_free(state.card_name);
+        state.card_name = g_strdup("internal");
+    }
+    forget_card(&state);
+    puts("PASS route recovery, changed index, unavailable profile, other card and fresh desktop");
+#endif
 #else
     complete(8, &one, 1);
     puts("Reproduced external call first returning Mic1 instead of Mic2");

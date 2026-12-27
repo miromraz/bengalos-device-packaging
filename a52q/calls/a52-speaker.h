@@ -89,3 +89,24 @@ static bool a52_speaker(bool enable)
     snd_ctl_close(ctl);
     return ok;
 }
+
+// Read-only. The Pulse port is Earpiece in both voice configurations.
+static bool a52_amplifiers_active(snd_ctl_t *ctl)
+{
+    return a52_voice(ctl) && a52_ctl(ctl, LEFT, -1) == 98 &&
+           a52_ctl(ctl, RIGHT, -1) == 110 && a52_ctl(ctl, LEFT_GAIN, -1) == 0 &&
+           a52_ctl(ctl, RIGHT_GAIN, -1) == 8 && a52_ctl(ctl, LEFT_CH, -1) == 1 &&
+           a52_ctl(ctl, RIGHT_CH, -1) == 2 && a52_voice(ctl);
+}
+
+static inline bool a52_speaker_active(void)
+{
+    snd_ctl_t *ctl;
+    bool active;
+
+    if (snd_ctl_open(&ctl, "hw:A52", SND_CTL_NONBLOCK) < 0)
+        return false;
+    active = a52_amplifiers_active(ctl);
+    snd_ctl_close(ctl);
+    return active;
+}

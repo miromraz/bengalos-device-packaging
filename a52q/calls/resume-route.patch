@@ -1,0 +1,99 @@
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -50,6 +50,9 @@
+     int source_id;
+
+     gboolean has_voice_profile;
++    gchar *card_name;
++    gchar *resume_card;
++    gchar *resume_hifi;
+     gchar *saved_hifi;
+     gchar *observed_hifi;
+     GQueue modes;
+@@ -139,6 +142,7 @@
+ static void forget_card(CadPulse *self)
+ {
+     self->card_id = -1;
++    g_clear_pointer(&self->card_name, g_free);
+     self->has_voice_profile = FALSE;
+     g_clear_pointer(&self->saved_hifi, g_free);
+     g_clear_pointer(&self->observed_hifi, g_free);
+@@ -486,6 +490,13 @@
+
+         switch (self->audio_mode) {
+         case CALL_AUDIO_MODE_CALL:
++            /* On A52 both amp settings use the Earpiece sink. A fresh
++             * connection cannot infer speakerphone from the port name. */
++            if (self->has_voice_profile && a52_speaker_active()) {
++                self->speaker_state = CALL_AUDIO_SPEAKER_ON;
++                g_object_set(self->manager, "speaker-state", self->speaker_state, NULL);
++                return;
++            }
+             if (info->active_port && g_strcmp0(info->active_port->name, self->speaker_port) == 0) {
+                 self->speaker_state = CALL_AUDIO_SPEAKER_ON;
+                 g_object_set(self->manager, "speaker-state", self->speaker_state, NULL);
+@@ -585,6 +596,31 @@
+     }
+ }
+
++/* A server restart can leave the ALSA voice path running. Preserve a
++ * profile name only. Revalidate it against the current card and the
++ * available profiles at hang-up, never reuse transient Pulse indices. */
++static void remember_route(CadPulse *self)
++{
++    if (!self->card_name)
++        return;
++
++    g_free(self->resume_card);
++    g_free(self->resume_hifi);
++    self->resume_card = g_strdup(self->card_name);
++    self->resume_hifi = g_strdup(self->saved_hifi ? self->saved_hifi : self->observed_hifi);
++}
++
++static void resume_route(CadPulse *self)
++{
++    if (self->has_voice_profile && self->audio_mode == CALL_AUDIO_MODE_CALL &&
++        self->resume_card && !g_strcmp0(self->card_name, self->resume_card)) {
++        g_free(self->saved_hifi);
++        self->saved_hifi = g_steal_pointer(&self->resume_hifi);
++    }
++    g_clear_pointer(&self->resume_card, g_free);
++    g_clear_pointer(&self->resume_hifi, g_free);
++}
++
+ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, void *data)
+ {
+     CadPulse *self = data;
+@@ -643,6 +679,7 @@
+         return;
+     self->has_voice_profile = FALSE;
+     self->card_id = info->index;
++    self->card_name = g_strdup(info->name);
+
+     g_debug("CARD: idx=%u name='%s'", info->index, info->name);
+
+@@ -656,6 +693,7 @@
+         }
+     }
+
++    resume_route(self);
+     g_debug("CARD:   %s voice profile", self->has_voice_profile ? "has" : "doesn't have");
+
+     /* Found a suitable card, let's prepare the sink/source */
+@@ -812,6 +850,7 @@
+
+ static void reconnect(CadPulse *self)
+ {
++    remember_route(self);
+     pulseaudio_cleanup(self);
+     self->retry_ms = self->retry_ms ? MIN(self->retry_ms * 2, 4000) : 250;
+     self->retry_id = g_timeout_add(self->retry_ms, pulseaudio_connect, self);
+@@ -922,6 +961,8 @@
+     CadPulse *self = CAD_PULSE(object);
+
+     pulseaudio_cleanup(self);
++    g_clear_pointer(&self->resume_card, g_free);
++    g_clear_pointer(&self->resume_hifi, g_free);
+
+     if (self->loop) {
+         pa_glib_mainloop_free(self->loop);
