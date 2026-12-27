@@ -18,13 +18,13 @@ d8fe7f616981c6025091e17a661aded354ae06b6aaef38a38ad8115ffddc68df  modules.sha256
 73d2acb8d16ac53685dafcbdeecf12eb08903041cfedd2590cc2632c691e6e79  config-7.4.0-sm7125-a52q-review27
 HASH
 )
-(
-cd "$mods"
-sha256sum -c - <<'HASH'
-1ecd92df41dcb2a5bea51d06b5d49c22f231d78cbb28b79d8250fbaec26a25e0  gc5035.ko.zst
-dd71ec51b47b6209bff61747ae33a55f69356d14d52852f3abbb7faa2a4bd863  s5k3l6xx.ko.zst
-HASH
-)
+# Keep the original probe-only build reproducible alongside the gain fix.
+case $(sha256sum "$mods/gc5035.ko.zst" | cut -d' ' -f1) in
+    1ecd92df41dcb2a5bea51d06b5d49c22f231d78cbb28b79d8250fbaec26a25e0) revision=1 ;;
+    79c55859a1943b40ec7d68529433dee1dea12ab00269047d76a80cf4c5bf30f3) revision=2 ;;
+    *) echo "Unexpected GC5035 module" >&2; exit 1 ;;
+esac
+echo "dd71ec51b47b6209bff61747ae33a55f69356d14d52852f3abbb7faa2a4bd863  $mods/s5k3l6xx.ko.zst" |sha256sum -c -
 mkdir -p "$stage"/{DEBIAN,boot,usr/lib}
 tar -xf "$art/modules-$k.tar" -C "$stage/usr" --no-same-owner
 m="$stage/usr/lib/modules/$k"
@@ -46,11 +46,11 @@ install -Dm644 "$art/sm7125-samsung-a52q.dtb" "$stage/usr/lib/linux-image-$k/qco
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: linux-image-$k
 Architecture: arm64
-Version: $k-1
+Version: $k-$revision
 Section: kernel
 Priority: optional
 Maintainer: Mobile Linux Review <mobile-linux-review@localhost>
 Description: Galaxy A52 4G development kernel for the BengalOS image builder
  Private review27 build with the GC5035 and S5K3L6XX probe fix.
 CONTROL
-dpkg-deb --root-owner-group -Zxz -z2 --build "$stage" "linux-image-${k}_${k}-1_arm64.deb"
+dpkg-deb --root-owner-group -Zxz -z2 --build "$stage" "linux-image-${k}_${k}-${revision}_arm64.deb"

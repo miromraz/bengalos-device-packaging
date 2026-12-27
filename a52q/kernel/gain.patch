@@ -1,0 +1,45 @@
+From 008ead9e5c3ab9560cd65b03b23ef92927adeeca Mon Sep 17 00:00:00 2001
+From: Mobile Linux Review <mobile-linux-review@localhost>
+Date: Sun, 27 Dec 2026 05:40:50 +0100
+Subject: [PATCH] media: i2c: gc5035: allow fine gain above the AEC table
+ endpoint
+
+The depth camera requests gain 13635 in Q8 at a shorter exposure than the
+last table entry. The 48x limit clips this to 12288. Derive the limit
+from the last analogue step and the maximum supported fine gain instead.
+Round up to reach the final step after integer division.
+---
+ drivers/media/i2c/gc5035.c | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/i2c/gc5035.c b/drivers/media/i2c/gc5035.c
+index 6071dfbe0..005f65ef4 100644
+--- a/drivers/media/i2c/gc5035.c
++++ b/drivers/media/i2c/gc5035.c
+@@ -57,6 +57,11 @@
+ #define GC5035_GAIN_UNIT				256
+ #define GC5035_GAIN_MIN					GC5035_GAIN_UNIT
+-/* Stock AEC exposure table tops out at 48x */
+-#define GC5035_GAIN_MAX					(48 * GC5035_GAIN_UNIT)
++/*
++ * The AEC can trade shutter time for gain above the 48x table entry.
++ * The last analogue step is in 1/256 units. The sensor profile allows
++ * pre-gain up to 9 + 63/64. Round up to reach the last fine step.
++ */
++#define GC5035_LAST_AGAIN				3318
++#define GC5035_GAIN_MAX					DIV_ROUND_UP(GC5035_LAST_AGAIN * 639, 64)
+
+ /* Vblank control */
+@@ -215,5 +220,5 @@ static const struct {
+ 	{ 0x08,  502 }, { 0x09,  599 }, { 0x0a,  717 }, { 0x0b,  845 },
+ 	{ 0x0c,  998 }, { 0x0d, 1203 }, { 0x0e, 1434 }, { 0x0f, 1710 },
+-	{ 0x10, 1997 }, { 0x11, 2355 }, { 0x12, 2816 }, { 0x13, 3318 },
++	{ 0x10, 1997 }, { 0x11, 2355 }, { 0x12, 2816 }, { 0x13, GC5035_LAST_AGAIN },
+ };
+
+@@ -1669,4 +1674,4 @@ static int gc5035_set_analogue_gain(struct gc5035 *gc5035, u32 val)
+ 	while (i && gc5035_again_lut[i].gain > val)
+ 		i--;
+-	/* <= 48x / 12.96x, so the pre-gain stays below the 4-bit integer limit */
++	/* The maximum fine pre-gain is 0x9fc in Q8. */
+ 	fine = val * GC5035_GAIN_UNIT / gc5035_again_lut[i].gain;
