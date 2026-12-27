@@ -8,9 +8,10 @@ import sys
 import time
 from unittest.mock import patch
 
-if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed']):
-    raise SystemExit('Specify simulate or --installed inside a private display')
-device = sys.argv[1] == '--installed'
+if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--replay']):
+    raise SystemExit('Specify simulate or --installed or --replay inside a private display')
+device = sys.argv[1] != 'simulate'
+early = sys.argv[1] == '--replay'
 here = Path.cwd()
 assert os.getenv('WLR_BACKENDS') == 'headless' and os.getenv('GDK_BACKEND') == 'wayland'
 assert os.environ['XDG_RUNTIME_DIR'] == str(here) and (here / 'wayland-0').is_socket()
@@ -77,10 +78,14 @@ app.button.emit('clicked')
 wait_for(lambda: app.mode == 'recording' and app.first is not None, 12)
 assert not app.take.get_sensitive() and 'Microphone on' in app.status.get_text()
 start = app.first
+if early:
+    wait_for(lambda: time.monotonic() - start >= 4, 6)
+    assert app.button.get_sensitive() and app.mode == 'recording'
+    app.button.emit('clicked')
 wait_for(lambda: app.mode != 'recording', 13)
 elapsed = time.monotonic() - start
-assert 10 <= elapsed < 11.5
-print('PASS automatic stop ms', round(elapsed * 1000))
+assert (4 <= elapsed < 5) if early else (10 <= elapsed < 11.5)
+print('PASS early stop ms' if early else 'PASS automatic stop ms', round(elapsed * 1000))
 wait_for(lambda: app.mode == 'idle', 50)
 assert app.last_clip and app.review.get_visible() and app.best.get_visible()
 assert 'incomplete' not in app.status.get_text()
@@ -93,11 +98,27 @@ photos = list(pictures().glob('*.jpg'))
 assert 2 <= len(photos) <= 4 and app.best.path in photos and '-best-' in app.best.path.name
 video, v, a = recorder.probe(str(clip))
 if device:
-    assert 9.5 <= v[1] <= 11 and 280 <= v[2] <= 330 and a[2] > 420
+    if early:
+        assert 3.8 <= v[1] <= 5 and 110 <= v[2] <= 150 and a[2] > 170
+    else:
+        assert 9.5 <= v[1] <= 11 and 280 <= v[2] <= 330 and a[2] > 420
 assert video['width'] == 1920 and video['height'] == 1080 and video['side_data_list'][0]['rotation'] == -90
 sp.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-threads', '2', '-noautorotate',
         '-i', clip, '-map', '0:v', '-map', '0:a', '-fps_mode', 'passthrough',
         '-enc_time_base:v', 'demux', '-f', 'null', '-'], check=True, timeout=30)
+replay = app.replay.path
+assert replay and app.replay.get_visible() and replay != clip
+assert app.review.path == clip and replay.parent == clip.parent
+assert replay.stat().st_mode & 0o777 == 0o600 and 'replay' in app.status.get_text()
+assert not list(clip.parent.glob('.a52-replay-*'))
+single_take.check_replay(replay)
+raw = sp.check_output(['ffmpeg', '-v', 'error', '-nostdin', '-xerror', '-threads', '2',
+                       '-filter_threads', '1', '-i', replay, '-vf', 'scale=54:96,format=gray',
+                       '-fps_mode', 'passthrough', '-c:v', 'rawvideo', '-threads', '1',
+                       '-f', 'rawvideo', '-'], timeout=25)
+part = 45 * 54 * 96
+assert len(raw) == 3*part and raw[:part] == raw[part:part*2] == raw[part*2:]
+print('PASS replay 135 frames silent 1080x1920, three matching sections')
 source = Frames(clip)
 mono = 0
 for photo in photos:
@@ -115,6 +136,18 @@ for photo in photos:
 assert mono == 1
 print('PASS decoded', v[2], 'video', a[2], 'audio', len(photos), 'JPEG including one monochrome')
 if not device:
+    def failed_replay(*_):
+        yield photos[0]
+        raise single_take.ReplayError()
+
+    with patch.object(single_take, 'save', failed_replay):
+        app.finished(clip, None, True)
+        wait_for(lambda: app.mode == 'idle', 5)
+        assert not app.replay.get_visible() and app.replay.path is None
+        assert 'Replay unavailable' in app.status.get_text()
+        assert app.last_clip == clip and app.best.path == photos[0]
+    print('PASS replay error cleared stale edit and kept video and photo')
+
     def partial(*_):
         yield photos[0]
         raise OSError('Disk full')

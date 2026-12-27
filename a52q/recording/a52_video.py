@@ -74,7 +74,7 @@ class Video(Gtk.Application):
         body.append(row)
         self.take = Gtk.CheckButton(label='Single Take · 10 seconds', halign=Gtk.Align.CENTER)
         self.take.set_size_request(-1, 44)
-        self.take.set_tooltip_text('Record 1080p with sound and pick photos automatically')
+        self.take.set_tooltip_text('Record 1080p with sound, choose photos and make a silent replay')
         self.take.connect('toggled', self.change_take)
         body.append(self.take)
         self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
@@ -96,6 +96,9 @@ class Video(Gtk.Application):
         playback.append(self.review)
         playback.append(self.best)
         self.library.append(playback)
+        self.replay = Review('Play silent replay', 'Livi', 'org.sigxcpu.Livi.desktop')
+        self.replay.connect('clicked', self.play_replay)
+        self.library.append(self.replay)
         frames = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         self.library.append(frames)
         self.browse = Gtk.Button(label='Open video')
@@ -200,6 +203,10 @@ class Video(Gtk.Application):
         if self.mode == 'idle' and not self.closing:
             self.best.open_saved(self.window, self.status)
 
+    def play_replay(self, *_):
+        if self.mode == 'idle' and not self.closing:
+            self.replay.open_saved(self.window, self.status)
+
     def play_clip(self, *_):
         if self.mode == 'idle' and not self.closing:
             self.review.open_saved(self.window, self.status)
@@ -256,7 +263,7 @@ class Video(Gtk.Application):
         if self.mode == 'preview':
             self.preview_status()
         elif self.mode == 'idle':
-            self.status.set_text('1080p with sound · Automatic photos' if self.take.get_active()
+            self.status.set_text('1080p with sound · Photos and silent replay' if self.take.get_active()
                                  else 'Camera off · Microphone off')
 
     def change_resolution(self, *_):
@@ -414,14 +421,20 @@ class Video(Gtk.Application):
 
     def select_photos(self, output):
         photos = []
-        warning = None
+        warning = replay = None
         try:
-            photos.extend(single_take.save(output, pictures()))
+            for path in single_take.save(output, pictures(), True):
+                if path.suffix == '.mp4':
+                    replay = path
+                else:
+                    photos.append(path)
+        except single_take.ReplayError:
+            warning = 'Replay unavailable. Original and photos saved.'
         except Exception:
             warning = 'Photo selection incomplete. Try Frames from last clip.'
-        GLib.idle_add(self.finished, output, None, False, photos, warning)
+        GLib.idle_add(self.finished, output, None, False, photos, warning, replay)
 
-    def finished(self, output, error, take=False, photos=None, warning=None):
+    def finished(self, output, error, take=False, photos=None, warning=None, replay=None):
         if self.inhibitor:
             self.uninhibit(self.inhibitor)
             self.inhibitor = 0
@@ -434,7 +447,7 @@ class Video(Gtk.Application):
             self.mode = 'selecting'
             self.choices(False)
             self.button.set_sensitive(False)
-            self.status.set_text('Video saved · Choosing photos…')
+            self.status.set_text('Video saved · Making photos and replay…')
             threading.Thread(target=self.select_photos, args=(output,)).start()
             return
         self.mode = 'idle'
@@ -448,13 +461,18 @@ class Video(Gtk.Application):
             self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
         elif output:
             self.review.saved(output)
+            self.replay.path = None
+            self.replay.set_visible(False)
+            if replay:
+                self.replay.saved(replay)
             self.best.path = None
             self.best.set_visible(False)
             if photos:
                 self.best.saved(photos[0])
             message = f'Saved in {output.parent.name}\n{output.name}'
             if photos is not None:
-                message = f'Video in {output.parent.name}'
+                kind = 'Video and replay' if replay else 'Video'
+                message = f'{kind} in {output.parent.name}'
                 if photos:
                     count = len(photos)
                     noun = 'photo' if count == 1 else 'photos'
