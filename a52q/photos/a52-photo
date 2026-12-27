@@ -213,10 +213,12 @@ def develop(folder, w, h, orientation, exposure, dest, iso=None, ev=None):
 
 
 def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso=None,
-            focus=None, kelvin=None, ev=None):
+            focus=None, kelvin=None, ev=None, tone=None):
     if mode != 'native' and camera != 'main':
         raise ValueError('Photo, Night, HDR and Pro require the main camera')
     settings = None
+    if tone is not None and mode != 'pro':
+        raise ValueError('Tone controls require --mode pro')
     if mode != 'pro' and any(x is not None for x in (shutter, iso, focus, kelvin)):
         raise ValueError('Manual settings require --mode pro')
     if ev is not None and mode not in ('photo', 'pro'):
@@ -224,9 +226,11 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
     if mode == 'pro' or ev is not None:
         sys.path.insert(0, str(RUNTIME.parent / 'a52-photo-ui'))
         try:
-            from pro import AutoExposure, Shot
+            from pro import AutoExposure, Shot, Tone
         except ImportError:
             raise ValueError('Install the Main Pro helper first') from None
+        if tone is not None:
+            tone = Tone(**tone)
         settings = Shot(shutter, iso, focus, kelvin, ev) if mode == 'pro' else AutoExposure(ev)
     if output.suffix.lower() not in ('.jpg', '.jpeg'):
         raise ValueError('choose a .jpg or .jpeg filename')
@@ -244,6 +248,8 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
         extra = {'settings': settings} if settings else {}
         exposure, frames = acquire(folder, camera, mode, w, h, **extra)
         dest = Path(stage) / 'new.jpg'
+        if tone is not None:
+            tone.apply_nv12(folder / 'still.bin', w, h)
         develop(folder, w, h, 1 if landscape else orientation, exposure, dest, iso, ev)
         os.link(dest, output)
     count = '1 frame' if frames == 1 else f'{frames} frames'
@@ -261,11 +267,15 @@ if __name__ == '__main__':
     parser.add_argument('--iso', type=int, help='Pro sensitivity, 50, 100, 200, 400 or 800')
     parser.add_argument('--focus', type=float, help='Pro focus in dioptres, default autofocus')
     parser.add_argument('--kelvin', type=int, help='Pro white balance preset, default auto')
+    levels = ('contrast', 'highlights', 'shadows', 'saturation', 'tint')
+    for key in levels:
+        parser.add_argument('--' + key, type=int, help=f'Pro {key}, integer from -10 to 10')
     parser.add_argument('--landscape', action='store_true', help='leave sensor orientation unchanged')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     try:
+        tone = {key: vars(args)[key] for key in levels if vars(args)[key] is not None}
         capture(args.camera, args.output, args.landscape, args.mode, shutter=args.shutter,
-                iso=args.iso, focus=args.focus, kelvin=args.kelvin, ev=args.ev)
+                iso=args.iso, focus=args.focus, kelvin=args.kelvin, ev=args.ev, tone=tone or None)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Photo failed: {error}\n')

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One 16 MP Main exposure. Device-specific conversion data stays on the phone."""
+import ctypes
 from dataclasses import dataclass
+from functools import cached_property, lru_cache
 import json
 from pathlib import Path
 import re
@@ -12,6 +14,101 @@ SPEEDS = (40, 50, 60, 100, 125, 250, 500, 1000, 2000, 4000)
 ISO = (50, 100, 200, 400, 800)
 EV = tuple(i / 2 for i in range(-4, 5))
 FOCUS = (None, 0, 0.5, 1, 2, 4, 6, 8, 10)
+
+
+TONE_FIELDS = ('contrast', 'highlights', 'shadows', 'saturation', 'tint')
+
+
+@lru_cache(maxsize=1)
+def _converters():
+    # libyuv RAW means packed RGB, J420 is full-range planar YCbCr.
+    lib = ctypes.CDLL('libyuv.so.0')
+    converters = (lib.RAWToJ420, lib.J420ToRAW)
+    for fn in converters:
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int] * 4 + [ctypes.c_int] * 2
+        fn.restype = ctypes.c_int
+    return converters
+
+
+@dataclass(frozen=True)
+class Tone:
+    contrast: int = 0
+    highlights: int = 0
+    shadows: int = 0
+    saturation: int = 0
+    tint: int = 0
+
+    def __post_init__(self):
+        for key in TONE_FIELDS:
+            level = getattr(self, key)
+            if type(level) is not int or not -10 <= level <= 10:
+                raise ValueError(f'Pro {key} must be an integer from -10 to 10')
+
+    def options(self):
+        return [arg for key in TONE_FIELDS if (value := getattr(self, key))
+                for arg in ('--' + key, str(value))]
+
+    @cached_property
+    def tables(self):
+        def clip(v):
+            return min(255, max(0, round(v)))
+
+        def luma(value):
+            # Two independent half-range curves meet at mid-grey. Keep
+            # black and white fixed and preserve ordering even at ±10.
+            x = value / 127.5 - 1
+            adjustment = self.shadows if x < 0 else self.highlights
+            x += .09 * adjustment * abs(x) * (1 - abs(x))
+            x += .045 * self.contrast * x * (1 - x * x)
+            return clip(127.5 * (x + 1))
+
+        # Moving both chroma channels together shifts green toward magenta.
+        y = bytes(luma(v) for v in range(256))
+        uv = bytes(clip(128 + (v - 128) * (1 + self.saturation / 10) + 2 * self.tint)
+                   for v in range(256))
+        return y, uv
+
+    def apply_nv12(self, path, width, height):
+        """Edit only the private full-range still before the first JPEG encode."""
+        if width <= 0 or height <= 0 or width % 2 or height % 2:
+            raise ValueError('Invalid Pro image dimensions')
+        size = width * height
+        with path.open('r+b') as image:
+            if image.seek(0, 2) != size * 3 // 2:
+                raise ValueError('Invalid Pro frame size')
+            if self == Tone():
+                return
+            image.seek(0)
+            for count, table in zip((size, size // 2), self.tables):
+                while count:
+                    length = min(count, 1 << 20)
+                    block = image.read(length)
+                    if len(block) != length:
+                        raise ValueError('Incomplete Pro image')
+                    image.seek(-length, 1)
+                    image.write(block.translate(table))
+                    count -= length
+
+    def preview(self, pixels, width, height):
+        if self == Tone():
+            return pixels
+        size = width * height
+        if (width <= 0 or height <= 0 or width % 2 or height % 2 or size > 4096 * 4096
+                or not isinstance(pixels, bytes) or len(pixels) != size * 3):
+            raise ValueError('Invalid RGB preview')
+        convert, restore = _converters()
+        y = ctypes.create_string_buffer(size)
+        u = ctypes.create_string_buffer(size // 4)
+        v = ctypes.create_string_buffer(size // 4)
+        stride = width // 2
+        if convert(pixels, width * 3, y, width, u, stride, v, stride, width, height):
+            raise ValueError('Cannot convert Pro preview')
+        light, color = self.tables
+        out = ctypes.create_string_buffer(size * 3)
+        if restore(y.raw.translate(light), width, u.raw.translate(color), stride,
+                   v.raw.translate(color), stride, out, width * 3, width, height):
+            raise ValueError('Cannot display Pro preview')
+        return out.raw
 
 
 def profile():

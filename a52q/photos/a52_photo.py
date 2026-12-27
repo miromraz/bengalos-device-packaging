@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Portrait viewfinder and shutter for the installed A52 still camera."""
+from dataclasses import replace
 from datetime import datetime
 import os
 from pathlib import Path
@@ -75,7 +76,7 @@ def pictures():
     return Path(folder or Path.home() / 'Pictures') / 'A52 Photo'
 
 
-def save(lens, mode=None, manual=None):
+def save(lens, mode=None, manual=None, tone=None):
     folder = pictures()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     prefix = f'{lens}-{mode}' if mode else lens
@@ -87,6 +88,8 @@ def save(lens, mode=None, manual=None):
         args.extend(['--mode', mode])
     if manual:
         args.extend(manual.options())
+    if mode == 'pro' and tone:
+        args.extend(tone.options())
     subprocess.run([*args, output], check=True, stdout=subprocess.DEVNULL)
     return output
 
@@ -161,6 +164,23 @@ class Photo(Gtk.Application):
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
         self.panel.attach(reset, 2, 0, 1, 2)
+        self.tone = pro.Tone()
+        self.tone_field = Gtk.DropDown.new_from_strings([k.title() for k in pro.TONE_FIELDS])
+        self.tone_field.connect('notify::selected', self.select_level)
+        self.level = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -10, 10, 1)
+        self.level.set_round_digits(0)
+        self.level.set_value(0)
+        self.level.set_draw_value(True)
+        self.level.set_value_pos(Gtk.PositionType.RIGHT)
+        self.level.set_hexpand(True)
+        self.level.set_size_request(144, 42)
+        self.level.add_mark(0, Gtk.PositionType.BOTTOM, None)
+        self.level.connect('value-changed', self.adjust_level)
+        tone_row = Gtk.Box(spacing=6)
+        tone_row.append(self.tone_field)
+        tone_row.append(self.level)
+        self.panel.attach(tone_row, 0, 2, 3, 1)
+        self.select_level()
         for widget in (self.preview, self.panel, self.ev_bar, self.status, self.shutter, self.review):
             box.append(widget)
         self.window.set_child(box)
@@ -214,7 +234,22 @@ class Photo(Gtk.Application):
         if self.mode == 'preview' and self.capture_mode in ('pro', 'photo'):
             self.halt('switch', 'Applying settings…')
 
+    def select_level(self, *_):
+        key = pro.TONE_FIELDS[self.tone_field.get_selected()]
+        self.level.update_property([Gtk.AccessibleProperty.LABEL], [key.title()])
+        self.level.set_value(getattr(self.tone, key))
+
+    def adjust_level(self, *_):
+        key = pro.TONE_FIELDS[self.tone_field.get_selected()]
+        self.tone = replace(self.tone, **{key: round(self.level.get_value())})
+
+    def reset_tone(self):
+        self.tone = pro.Tone()
+        self.tone_field.set_selected(0)
+        self.level.set_value(0)
+
     def reset_pro(self, *_):
+        self.reset_tone()
         self.bias.set_selected(pro.EV.index(0))
         for picker, default in self.pickers:
             picker.set_selected(default)
@@ -264,6 +299,7 @@ class Photo(Gtk.Application):
             self.started = time.monotonic()
             self.collecting.set()
         elif self.mode == 'preview' and self.fresh():
+            self.capture_tone = self.tone if self.capture_mode == 'pro' else None
             self.halt('shutter', 'Hold still…')
 
     def open_preview(self):
@@ -294,7 +330,7 @@ class Photo(Gtk.Application):
                 if self.capture_mode == 'panorama':
                     output = self.sweep.save(pictures())
                 elif self.manual:
-                    output = save(self.camera, self.capture_mode, self.manual)
+                    output = save(self.camera, self.capture_mode, self.manual, self.capture_tone)
                 else:
                     output = save(self.camera, self.capture_mode)
                 text = 'Saved in ' + output.parent.name + '\n' + output.name
@@ -336,6 +372,13 @@ class Photo(Gtk.Application):
             if frame and self.last != frame[0]:
                 self.last, data = frame
                 width, height = (288, 512) if self.capture_mode == 'panorama' else (WIDTH, HEIGHT)
+                if self.capture_mode == 'pro':
+                    try:
+                        data = self.tone.preview(data, width, height)
+                    except (OSError, AttributeError, ValueError):
+                        self.reset_tone()
+                        self.halt('tone-error', 'Closing preview…')
+                        return True
                 self.preview.set_paintable(Gdk.MemoryTexture.new(
                     width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
                 self.lens.set_sensitive(self.mode == 'preview')
@@ -355,12 +398,16 @@ class Photo(Gtk.Application):
                     hint = 'Hold upright · Turn slowly after Start'
                 if self.capture_mode == 'pro':
                     hint = 'Focus distance is approximate · Flash off'
+                    if self.tone != pro.Tone():
+                        hint = 'Pro tone active · Flash off'
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
                 self.status.set_text(hint if fresh else 'Waiting for preview…')
         return True
 
     def finished(self, text, output=None):
+        if self.mode == 'tone-error':
+            text = 'Tone preview unavailable. Check libyuv.'
         self.preview.set_paintable(None)
         self.last = self.frame = None
         if not text and not self.closing and self.window.is_active():
