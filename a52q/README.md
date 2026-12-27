@@ -201,9 +201,15 @@ Choose **Main**, enable **Single Take · 10 seconds**, open the camera and tap *
 
 The video goes to **Videos**. The app then saves up to three distinct moments in **Pictures → A52 Video** and adds a black-and-white version of its first choice. Tap **View best shot** to open the color version in Loupe. If selection fails, the MP4 remains available under **Play last clip** and you can choose a frame yourself.
 
+For takes long enough to make an edit, tap **Play silent replay** to open a second MP4 in **Videos**. It repeats 1.5 seconds three times. **Play last clip** still opens the original with sound. The replay needs FFmpeg with libx264. If the edit fails, the original and completed photos remain available.
+
 The [selector](recording/single_take.py) checks every eighth video frame for detail and exposure. It skips similar views and keeps the selected moments at least a second apart. On 27 December the stationary review27 phone saved one 1080 × 1920 frame in color and monochrome. Both JPEGs and the MP4 decoded. Moving subjects and touch remain untested.
 
-The [selection tests](tests/test-single-take.py) use generated scenes. Run [the GTK exercise](tests/test-take-ui.py) with `simulate` in a private headless Phoc session. Its `--installed` option uses the real camera and microphone.
+The replay favors sustained movement across a grid of brightness samples. It discounts global brightness shifts and isolated changes. If no movement stands out, the selected section stays near the top photo. Clips with less than 1.6 seconds between first and last video frames skip the edit.
+
+On 27 December, stopping early on Main left a clip with 125 video frames and 194 audio packets, two photos and a separate silent 1080 × 1920 replay. The three groups of 45 frames had identical encoded content and matching decoded thumbnails. The test did not open the player.
+
+The [selection](tests/test-single-take.py) and [replay tests](tests/test-replay.py) use generated scenes. Run [the GTK exercise](tests/test-take-ui.py) with `simulate` in a private headless Phoc session. Its `--installed` and `--replay` options use the real camera and microphone. The latter stops early.
 
 ### Silent 4× Hyperlapse
 
