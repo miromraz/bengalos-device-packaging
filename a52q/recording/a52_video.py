@@ -11,11 +11,12 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, GLib, Gtk
 
-from frame_picker import FramePicker
+from frame_picker import FramePicker, pictures
 from media_review import Review
 import gst_run
 import gyro_record
 import recorder
+import single_take
 import white_balance
 
 
@@ -71,6 +72,11 @@ class Video(Gtk.Application):
         row.append(self.balance)
         row.set_visible(len(self.presets) > 1)
         body.append(row)
+        self.take = Gtk.CheckButton(label='Single Take · 10 seconds', halign=Gtk.Align.CENTER)
+        self.take.set_size_request(-1, 44)
+        self.take.set_tooltip_text('Record 1080p with sound and pick photos automatically')
+        self.take.connect('toggled', self.change_take)
+        body.append(self.take)
         self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.status = Gtk.Label(label='Rear camera · Microphone off', wrap=True,
@@ -84,7 +90,12 @@ class Video(Gtk.Application):
         self.library = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
         self.review = Review('Play last clip', 'Livi', 'org.sigxcpu.Livi.desktop')
         self.review.connect('clicked', self.play_clip)
-        self.library.append(self.review)
+        playback = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.best = Review('View best shot', 'Loupe', 'org.gnome.Loupe.desktop')
+        self.best.connect('clicked', self.view_best)
+        playback.append(self.review)
+        playback.append(self.best)
+        self.library.append(playback)
         frames = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         self.library.append(frames)
         self.browse = Gtk.Button(label='Open video')
@@ -185,6 +196,10 @@ class Video(Gtk.Application):
         if self.mode == 'idle' and not self.closing and self.review.available(self.status):
             self.open_clip(self.last_clip)
 
+    def view_best(self, *_):
+        if self.mode == 'idle' and not self.closing:
+            self.best.open_saved(self.window, self.status)
+
     def play_clip(self, *_):
         if self.mode == 'idle' and not self.closing:
             self.review.open_saved(self.window, self.status)
@@ -221,7 +236,8 @@ class Video(Gtk.Application):
     def choices(self, enabled):
         main = self.lens == 'main'
         self.camera.set_sensitive(enabled)
-        self.resolution.set_sensitive(enabled and main)
+        self.take.set_sensitive(enabled)
+        self.resolution.set_sensitive(enabled and main and not self.take.get_active())
         self.balance_row.set_visible(main and len(self.presets) > 1)
         self.balance.set_sensitive(enabled and main and not self.gyro)
 
@@ -232,6 +248,16 @@ class Video(Gtk.Application):
     @property
     def hyperlapse(self):
         return self.resolution.get_selected() == 3
+
+    def change_take(self, *_):
+        if self.take.get_active():
+            self.resolution.set_selected(0)
+        self.choices(self.mode in ('idle', 'preview'))
+        if self.mode == 'preview':
+            self.preview_status()
+        elif self.mode == 'idle':
+            self.status.set_text('1080p with sound · Automatic photos' if self.take.get_active()
+                                 else 'Camera off · Microphone off')
 
     def change_resolution(self, *_):
         if self.gyro:
@@ -244,6 +270,9 @@ class Video(Gtk.Application):
                                  else 'Camera off · Microphone off')
 
     def preview_status(self):
+        if self.take.get_active():
+            self.status.set_text('Single Take · Record with sound for 10 seconds')
+            return
         mode = 'Experimental 1080p gyro during recording · ' if self.gyro else ''
         if self.hyperlapse:
             mode = '4× Hyperlapse · 1080p · '
@@ -287,7 +316,7 @@ class Video(Gtk.Application):
         if self.mode == 'idle':
             return False
         self.closing = True
-        if self.mode != 'recovering':
+        if self.mode not in ('recovering', 'selecting'):
             self.halt()
         return True
 
@@ -328,7 +357,7 @@ class Video(Gtk.Application):
         height = 2160 if self.resolution.get_selected() == 1 else 1080
         point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
         threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
-                                                  self.gyro, self.hyperlapse)).start()
+                                                  self.gyro, self.hyperlapse, self.take.get_active())).start()
 
     def display(self):
         if self.frame and self.mode in ('preview', 'recording'):
@@ -345,7 +374,7 @@ class Video(Gtk.Application):
             elapsed = time.monotonic() - self.first
             detail = '4× Hyperlapse · Silent' if self.hyperlapse else 'Microphone on'
             self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  {detail}')
-            if elapsed >= 60:
+            if elapsed >= (10 if self.take.get_active() else 60):
                 self.halt()
         return True
 
@@ -358,7 +387,7 @@ class Video(Gtk.Application):
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
-    def worker(self, recording, height, point, camera, gyro, hyperlapse=False):
+    def worker(self, recording, height, point, camera, gyro, hyperlapse=False, take=False):
         output = error = None
         try:
             def frame(data):
@@ -366,7 +395,7 @@ class Video(Gtk.Application):
 
             if recording:
                 output = self.destination()
-                saved = recorder.record(output, height, 60, on_frame=frame, stop=self.stop,
+                saved = recorder.record(output, height, 10 if take else 60, on_frame=frame, stop=self.stop,
                                         point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse)
                 if saved is False:
                     output = None
@@ -381,9 +410,18 @@ class Video(Gtk.Application):
         except Exception as exc:
             error = str(exc).partition("\n")[0] or 'Camera unavailable'
         finally:
-            GLib.idle_add(self.finished, output, error)
+            GLib.idle_add(self.finished, output, error, take)
 
-    def finished(self, output, error):
+    def select_photos(self, output):
+        photos = []
+        warning = None
+        try:
+            photos.extend(single_take.save(output, pictures()))
+        except Exception:
+            warning = 'Photo selection incomplete. Try Frames from last clip.'
+        GLib.idle_add(self.finished, output, None, False, photos, warning)
+
+    def finished(self, output, error, take=False, photos=None, warning=None):
         if self.inhibitor:
             self.uninhibit(self.inhibitor)
             self.inhibitor = 0
@@ -391,6 +429,13 @@ class Video(Gtk.Application):
         self.frame = None
         if self.mode in ('switching', 'refreshing') and not error and not self.closing:
             self.start(self.mode == 'switching')
+            return
+        if output and not error and take:
+            self.mode = 'selecting'
+            self.choices(False)
+            self.button.set_sensitive(False)
+            self.status.set_text('Video saved · Choosing photos…')
+            threading.Thread(target=self.select_photos, args=(output,)).start()
             return
         self.mode = 'idle'
         self.button.remove_css_class('destructive-action')
@@ -403,7 +448,20 @@ class Video(Gtk.Application):
             self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
         elif output:
             self.review.saved(output)
-            self.status.set_text(f'Saved in {output.parent.name}\n{output.name}')
+            self.best.path = None
+            self.best.set_visible(False)
+            if photos:
+                self.best.saved(photos[0])
+            message = f'Saved in {output.parent.name}\n{output.name}'
+            if photos is not None:
+                message = f'Video in {output.parent.name}'
+                if photos:
+                    count = len(photos)
+                    noun = 'photo' if count == 1 else 'photos'
+                    message += f' · {count} {noun} in {photos[0].parent.name}'
+                if warning:
+                    message += '\n' + warning
+            self.status.set_text(message)
         else:
             self.status.set_text('Camera off')
         if self.closing:

@@ -49,7 +49,7 @@ class Frames:
     def seconds(self, index):
         return float((self.pts[index] - self.pts[0]) * self.unit)
 
-    def jpeg(self, index):
+    def jpeg(self, index, *, monochrome=False):
         if not 0 <= index < len(self.pts):
             raise IndexError('Frame outside video')
         if self.identity() != self.original:
@@ -59,10 +59,13 @@ class Frames:
         # timestamp. FFmpeg applies the MP4 display matrix before JPEG output.
         second = float(self.unit * pts)
         seek = ['-noaccurate_seek', '-seek_timestamp', '1', '-ss', f'{second - .002:.6f}'] if second > .002 else []
+        filters = f"select='eq(pts,{pts})'"
+        if monochrome:
+            filters += ',hue=s=0,eq=contrast=1.08'
         result = subprocess.run([
             'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', '-threads', '3',
             *seek, *self.input, '-map', '0:v:0', '-an', '-sn', '-dn',
-            '-filter_threads', '2', '-vf', f"select='eq(pts,{pts})'",
+            '-filter_threads', '2', '-vf', filters,
             '-frames:v', '1', '-fps_mode', 'passthrough', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p',
             '-threads', '2', '-q:v', '2', '-f', 'image2pipe', 'pipe:1',
         ], capture_output=True, timeout=15)
