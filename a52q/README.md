@@ -143,6 +143,16 @@ From the command line, use `a52-record --stabilize --seconds 5 clip.mp4`. The op
 
 On 27 December the stationary A52 on review27 with BengalOS 0.26.1225.2 produced 152 center crops before trimming a five-second clip. In a separate headless GTK session, **Stop and save** produced 103 center crops and a portrait MP4 with two-channel AAC. Both clips decoded. Neither recording applied a motion correction. Handheld performance and physical audio synchronization remain unverified.
 
+### Single Take
+
+Choose **Main**, enable **Single Take · 10 seconds**, open the camera and tap **Record**. The app switches to 1080p with sound. It stops automatically after about ten seconds. Tap **Stop and save** to finish earlier.
+
+The video goes to **Videos**. The app then saves up to three distinct moments in **Pictures → A52 Video** and adds a black-and-white version of its first choice. Tap **View best shot** to open the color version in Loupe. If selection fails, the MP4 remains available under **Play last clip** and you can choose a frame yourself.
+
+The [selector](recording/single_take.py) checks every eighth video frame for detail and exposure. It skips similar views and keeps the selected moments at least a second apart. On 27 December the stationary review27 phone saved one 1080 × 1920 frame in color and monochrome. Both JPEGs and the MP4 decoded. Moving subjects and touch remain untested.
+
+The [selection tests](tests/test-single-take.py) use generated scenes. Run [the GTK exercise](tests/test-take-ui.py) with `simulate` in a private headless Phoc session. Its `--installed` option uses the real camera and microphone.
+
 ### Silent 4× Hyperlapse
 
 On the December test phone, choose **Main → 4×** and tap **Open camera**, then **Record**. Hold the phone upright. Record for at least a second, then tap **Stop and save**. The app uses automatic white balance and keeps every fourth processed frame. The microphone stays off. The maximum input length is one minute.
