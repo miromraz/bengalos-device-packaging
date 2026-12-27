@@ -465,7 +465,17 @@ Use `--observe-boot` for a passive startup check. Start it before the sensor ser
 
 The [27 December recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/ae4df69b9933e105b9a57861303522320f7466d8) selects the BengalOS boot splash. The matching [package sources](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/577091b453c56d5959c3b2886b82d6b54246bcdf) register the theme as the default. The package version still reads 0.0.7, so use the source revision to distinguish it from the installed build.
 
-The A52 configuration, GPS setup and simulated update tests passed with this recipe, the [earlier boot cleanup](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a) and the original December recipe. The theme check covered the configuration, dependency and file paths. No new image was built or booted. The version below labels the configuration check.
+The A52 configuration, GPS setup and simulated update tests passed with this recipe, the [earlier boot cleanup](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a) and the original December recipe.
+
+On 27 December two isolated builds of `577091b4` produced the same twelve packages byte for byte. Four changed since the December image despite keeping the same filenames and version numbers. Use a fresh package directory and compare its contents with an independently saved checksum list. Generating that list after mixing December image packages with `577091b4` packages will accept stale files.
+
+| Changed package | Difference from the installed build |
+| --- | --- |
+| `bengalos-phosh` and `bengalos-initramfs` | Both dropped the recommendation for the Phosh boot theme. |
+| `plymouth-theme-bengalos` | The package registers the default splash and requests an initramfs update. |
+| `bengalos-hw-support-qcom` | A Fairphone 5 audio profile changed. This does not change A52 audio. |
+
+In a disposable container the theme registered twice and unregistered cleanly. The A52 package check rejected each older file even with regenerated checksums. No new image was built or booted. The version below labels the configuration check.
 
 Use a fresh checkout and an empty output directory on a build host with the BengalOS build dependencies and [mkosi v27.1](https://github.com/systemd/mkosi/tree/v27.1). Run these commands from this directory. The scripts do not install anything on a phone.
 
