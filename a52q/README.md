@@ -104,10 +104,14 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 | Main Photo · 16 MP | The rear camera chooses one, three or five frames according to the light. HDR stays off. |
 | Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
 | Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
-| Main Pro · 16 MP | Choose a shutter speed and ISO together. Set focus and white balance if needed. |
+| Main Pro · 16 MP | Choose shutter speed and ISO together or set **Shutter** to **Auto**. Focus and white balance are independent. |
 | Main Panorama | Tap **Open camera**, then **Start sweep**. Turn slowly left or right, then tap **Finish**. The app needs at least two matching views. It stops automatically after 12 views or 30 seconds. |
 
-In **Main Pro**, select 1/40 to 1/4000 s and ISO 50 to 800 from the menus. The preview restarts when a setting changes. **Reset** selects 1/50 s, ISO 200, autofocus and automatic white balance. Focus distances are estimates. The [helper](photos/pro.py) checks exposure, gain, manual lens commands and selected white balance gains before saving. The JPEG records the measured exposure time and selected ISO.
+In **Main Photo**, use **Brightness** to adjust automatic exposure from −2 to +2 EV in half stops. **Main Pro** shares that setting when **Shutter** is **Auto**, which also selects automatic ISO. Set **Brightness** to **0 EV** to remove the adjustment. The camera meters the scene again at capture. An explicit EV request records the signed compensation in EXIF. The automatic path leaves out the manual ISO tag.
+
+On 27 December, the [exposure test](tests/test-photo-ev.py) on December review27 compared −1 and +1 EV in each mode using automated controls on a private display. Both previews and both pairs of 4624 × 3468 JPEGs responded in the expected direction. All four files decoded and carried the requested compensation. The [helper tests](tests/test-photo-pro.py) covered all nine settings offline. Exact calibration and the remaining seven settings on the phone are unverified.
+
+For manual exposure in **Main Pro**, select 1/40 to 1/4000 s and ISO 50 to 800 from the menus. The preview restarts when a setting changes. **Reset** selects 1/50 s, ISO 200, autofocus and automatic white balance. Focus distances are estimates. The [helper](photos/pro.py) checks exposure, gain, manual lens commands and selected white balance gains before saving. A manual exposure records the measured exposure time and selected ISO in the JPEG.
 
 The installer copies the helper. The app only offers Pro with a valid private `pro.json` beside it in `~/.local/lib/a52-photo-ui`. The conversion between ISO and gain and the focus endpoints are specific to the installed driver. The optional [white balance presets](recording/white_balance.py) use the existing private A52 Video profile. Neither profile is included here.
 
@@ -133,6 +137,8 @@ For terminal capture choose a new name each time.
 ~/.local/bin/a52-photo --camera wide ultrawide.jpg
 ~/.local/bin/a52-photo --camera macro macro.jpg
 ~/.local/bin/a52-photo --mode photo photo.jpg
+~/.local/bin/a52-photo --mode photo --ev -0.5 darker.jpg
+~/.local/bin/a52-photo --mode pro --ev 1 brighter.jpg
 ~/.local/bin/a52-photo --mode night night.jpg
 ~/.local/bin/a52-photo --mode hdr hdr.jpg
 ~/.local/bin/a52-photo --mode pro --shutter 100 --iso 400 --focus 1 --kelvin 6500 pro.jpg
