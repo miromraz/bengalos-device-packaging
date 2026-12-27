@@ -84,9 +84,15 @@ On 27 December the bridge began checking each sentence in a batch individually. 
 
 Run `bash tests/test-gnss.sh` from this directory on a Linux build host with Python 3 and systemd. The [test](tests/test-gnss.sh) checks the declared packages, synthetic fixes, assistance messages and systemd configuration. It applies the socket and timer presets under a temporary root. The source profile and the profile prepared against the pinned BengalOS revision both passed offline.
 
+### Location in Phosh
+
+On 27 December the A52 started two GeoClue agents at login. Phosh reported Location off, but GeoClue’s demo agent advertised exact accuracy and Clocks was an active client. The GPS receiver stayed idle. With all position sources disabled in a separate test, GeoClue 2.8.2 accepted a client after the demo agent started even though the simulated desktop setting was off.
+
+The A52 Phosh profile [disables automatic startup of the demo agent](device-a52q/mkosi.extra/etc/xdg/autostart/geoclue-demo-agent.desktop). Phosh handles the Location switch. The mask applies to all desktop sessions on this profile. Use it only with a desktop that supplies its own agent. The December test phone uses an extension for this change. After reboot, Clocks was running, GeoClue refused a new request because Location was off, and there were no active location clients. The setting stayed off. The change passed both recipe checks, but a fresh image has yet to boot with it.
+
 ### GNOME Maps
 
-On the phone, enable **Location** in Settings before asking Maps for your position. The test on 27 December used a separate desktop with temporary permission and no network access. The installed Maps 51.2 received eleven GPS updates on review27 after reboot. The first indoor fix took 62.7 seconds. Three checks found the marker in view at the latest position. No update arrived before a valid fix. This leaves real desktop permissions, outdoor accuracy and tracking while walking untested.
+On the phone, enable **Location** in Settings before asking Maps for your position. The September system test on 27 December used a separate desktop with temporary permission and no network access. The installed Maps 51.2 received eleven GPS updates on review27 after reboot. The first indoor fix took 62.7 seconds. Three checks found the marker in view at the latest position. No update arrived before a valid fix. On the December system, a follow-up offline session received eleven updates and showed eight matching marker positions. Delivery with Location turned on in the normal desktop, outdoor accuracy and tracking while walking remain untested.
 
 With simulated movement, the position could change in GeoClue while the Maps marker stayed behind. The GNOME Maps process held a reference to its finished initialization task. The [client fix](maps/gclue-init.patch) clears the weak pointer when initialization finishes so later fixes notify the app. A moving test on Debian forky reproduced 17 duplicate completion warnings with the original library and none with the fix. The phone had two warnings before the change and none after. The replacement is private to the Maps process. Other apps still use the system library.
 
