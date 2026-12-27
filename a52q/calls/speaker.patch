@@ -1,0 +1,36 @@
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -17,2 +17,3 @@
+ #include <alsa/use-case.h>
++#include "a52-speaker.h"
+ #include <appstream.h>
+@@ -820,4 +821,12 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
+                 switch (operation->op->type) {
+                 case CAD_OPERATION_SELECT_MODE:
++                    /* WirePlumber can restore HiFi before the dialler hangs
++                     * up. In that case the amp write is correctly refused. */
++                    if (new_value == CALL_AUDIO_MODE_DEFAULT &&
++                        operation->pulse->speaker_state == CALL_AUDIO_SPEAKER_ON) {
++                        operation->pulse->speaker_state = CALL_AUDIO_SPEAKER_OFF;
++                        g_object_set(operation->pulse->manager, "speaker-state",
++                                     CALL_AUDIO_SPEAKER_OFF, NULL);
++                    }
+                     if (operation->pulse->audio_mode != new_value) {
+                         operation->pulse->audio_mode = new_value;
+@@ -1077,6 +1086,15 @@ void cad_pulse_enable_speaker(gboolean enable, CadOperation *cad_op)
+     operation->op = cad_op;
+     operation->value = (guint)enable;
+-
++
++    /* A52: Speaker is a separate profile. No speaker port exists on
++     * the Earpiece sink. Keep the hostless PCM and mic mute intact. */
++    if (operation->pulse->audio_mode == CALL_AUDIO_MODE_CALL) {
++        gboolean ok = a52_speaker(enable);
++
++        operation_complete_cb(operation->pulse->ctx, ok, operation);
++        return;
++    }
++
+     op = pa_context_get_sink_info_by_index(operation->pulse->ctx,
+                                            operation->pulse->sink_id,
+                                            set_output_port, operation);
