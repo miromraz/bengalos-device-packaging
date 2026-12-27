@@ -246,6 +246,14 @@ From the command line, use `a52-record --stabilize --seconds 5 clip.mp4`. The op
 
 On 27 December the stationary A52 on review27 with BengalOS 0.26.1225.2 produced 152 center crops before trimming a five-second clip. In a separate headless GTK session, **Stop and save** produced 103 center crops and a portrait MP4 with two-channel AAC. Both clips decoded. Neither recording applied a motion correction. Handheld performance and physical audio synchronization remain unverified.
 
+### Take a photo while recording
+
+During ordinary 1080p or 4K recording, tap the camera button next to **Stop and save**. Wait for **Photo saved** before taking another. Photos go to **Pictures → A52 Video**. After stopping, choose **View photo** to open the last one. Gyro, Hyperlapse and Single Take use separate recording modes without this button.
+
+The [recorder](recording/recorder.py) copies a full camera frame before H.264 compression. It removes the encoder padding, rotates the picture for portrait viewing and leaves the front photo unmirrored. A worker encodes one JPEG at a time. A photo error leaves the recording running.
+
+On 27 December the [installed app test](tests/test-live-ui.py) on December review27 saved a 2160 × 3840 JPEG during Main 4K video. Front, Ultra-wide and Macro each saved a 1080 × 1920 JPEG during 1080p video. The four clips decoded with stereo audio. The tests used real cameras, simulated presses, a private display and temporary storage. The [generated frames](tests/test-live-photo.py) also checked cropping, front rotation, filename collisions and failed saves. Samsung’s larger still during recording, physical lip sync and touch remain open.
+
 ### Single Take
 
 Choose **Main**, enable **Single Take · 10 seconds**, open the camera and tap **Record**. The app switches to 1080p with sound. It stops automatically after about ten seconds. Tap **Stop and save** to finish earlier.
