@@ -15,7 +15,7 @@ from PIL import Image, ImageOps
 
 tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'photos/a52-photo'))
 capture = tool['capture']
-CAMERAS = {k: (v[0], v[1], 320, 240, v[4]) for k, v in tool['CAMERAS'].items()}
+CAMERAS = {k: (*v[:3], 320, 240, v[-1]) for k, v in tool['CAMERAS'].items()}
 METER = 'Stock 3A daemon, pipeline delay 3\n3A converged after 22 warm-up frames\n'
 ICP = 'ICP still: gain 2 lux 380\n'
 SINGLE = METER + 'Photo type 0x000 at lux 180\n' + ICP
@@ -54,6 +54,7 @@ class Photo(unittest.TestCase):
     def test_round_trip(self):
         with patch.dict(capture.__globals__, acquire=self.synth):
             for camera, landscape, orientation in [('main', False, 6), ('front', False, 8),
+                                                    ('wide', False, 6), ('macro', False, 6),
                                                     ('main', True, 1)]:
                 capture(camera, self.target, landscape)
                 self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
@@ -77,8 +78,9 @@ class Photo(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'runtime'):
                 capture('main', self.target)
         for mode in ('photo', 'night', 'hdr'):
-            with self.assertRaisesRegex(ValueError, 'main camera'):
-                capture('front', self.target, mode=mode)
+            for lens in ('front', 'wide', 'macro'):
+                with self.assertRaisesRegex(ValueError, 'main camera'):
+                    capture(lens, self.target, mode=mode)
 
         def short(folder, camera, mode, w, h):
             (folder / 'still.bin').write_bytes(b'x')
@@ -120,6 +122,35 @@ class Photo(unittest.TestCase):
             self.assertNotIn('LIBCAMERA_CAMSS_3A_SOCKET', env)
             self.assertNotIn('LIBCAMERA_CAMSS_PHOTO', env)
             self.assertIn('--strict-formats', cam.call_args.args[0])
+
+    def test_auxiliary_stills(self):
+        self.runtime()
+        for lens, route, name, size in [
+                ('wide', 'ac4a000/i2c-bus@1/camera@2d', 'uw', (4000, 3000)),
+                ('macro', 'ac4b000/i2c-bus@0/camera@3f', 'macro', (2576, 1932))]:
+            self.assertEqual(tool['CAMERAS'][lens][3:5], size)
+            acquire = tool['acquire']
+            good = f'Stock tuning /run/a52q-3a/3a-{name}-samsung\n' + METER + ICP
+            for log in (good, good.replace(name + '-samsung', 'depth-samsung'),
+                        good.replace(name + '-samsung', name + '-samsung-video'),
+                        good.replace(ICP, ''), good + ICP, good + ' ERROR',
+                        good.replace(METER, ''), good + 'using the built-in AE and AWB'):
+                shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 50000', log)
+                with self.subTest(lens=lens, log=log), patch('subprocess.run', return_value=shot) as cam:
+                    if log != good:
+                        with self.assertRaises(ValueError):
+                            acquire(self.root, lens, 'native', *size)
+                        continue
+                    self.assertEqual(acquire(self.root, lens, 'native', *size), (50000, 1))
+                    cmd, = cam.call_args.args
+                    env = cam.call_args.kwargs['env']
+                    self.assertIn('/base/soc@0/cci@' + route, cmd)
+                    self.assertIn('--strict-formats', cmd)
+                    self.assertIn(f'role=still,width={size[0]},height={size[1]},pixelformat=NV12', cmd)
+                    self.assertEqual(env['LIBCAMERA_CAMSS_CAMERAS'], name)
+                    self.assertEqual(env['A52Q_TUNING_VARIANT'], 'samsung')
+                    self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
+                    self.assertNotIn('LIBCAMERA_CAMSS_PHOTO', env)
 
     def test_modes(self):
         runtime = self.runtime()

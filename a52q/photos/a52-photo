@@ -13,10 +13,14 @@ import tempfile
 
 RUNTIME = Path(__file__).resolve().parents[1] / 'lib/a52-photo-8bd7283'
 CAMERAS = {
-    # Port, address, width, height, clockwise/counterclockwise EXIF orientation.
-    'main': ('ac4a000', '2d', 9248, 6936, 6),
-    'front': ('ac4b000', '1a', 6528, 4896, 8),
+    # Port, bus, address, width, height, clockwise/counterclockwise EXIF orientation.
+    'main': ('ac4a000', 0, '2d', 9248, 6936, 6),
+    'front': ('ac4b000', 0, '1a', 6528, 4896, 8),
+    'wide': ('ac4a000', 1, '2d', 4000, 3000, 6),
+    'macro': ('ac4b000', 0, '3f', 2576, 1932, 6),
 }
+# These modes already use the full sensor. Only Main and Front switch sensor mode.
+SINGLE = {'wide': 'uw', 'macro': 'macro'}
 HDR_MODE = {'photo': 0, 'night': 4, 'hdr': 2}
 PHOTO_SIZE = (4624, 3468)
 
@@ -103,7 +107,7 @@ def confirmed_frames(mode, log, exposure):
 
 
 def acquire(folder, camera, mode, w, h):
-    port, addr, *_ = CAMERAS[camera]
+    port, bus, addr, *_ = CAMERAS[camera]
     for part in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'ipa/ipa_camss.so',
                  'ipa/ipa_camss.so.sign', 'camss_ipa_proxy', 'tools/cameras/cams4/still.py'):
         if not (RUNTIME / part).is_file():
@@ -118,7 +122,10 @@ def acquire(folder, camera, mode, w, h):
                LIBCAMERA_PIPELINES_MATCH_LIST='camss',
                LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung')
     options = []
-    if mode == 'native':
+    if camera in SINGLE:
+        env.update(LIBCAMERA_CAMSS_CAMERAS=SINGLE[camera], LIBCAMERA_LOG_NO_COLOR='1',
+                   LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
+    elif mode == 'native':
         env['LIBCAMERA_CAMSS_FULL_SIZE'] = 'native'
     else:
         env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock',
@@ -130,7 +137,7 @@ def acquire(folder, camera, mode, w, h):
             env['LIBCAMERA_LOG_NO_COLOR'] = '1'
         (folder / 'mode.yaml').write_text(f'frames:\n  - 0:\n      HdrMode: {HDR_MODE[mode]}\n')
         options.append('--script=mode.yaml')
-    camera_id = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
+    camera_id = f'/base/soc@0/cci@{port}/i2c-bus@{bus}/camera@{addr}'
     shot = subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream',
                            f'role=still,width={w},height={h},pixelformat=NV12',
                            '--strict-formats', *options, '--capture=1', '--metadata', '--file=still.bin'],
@@ -142,7 +149,17 @@ def acquire(folder, camera, mode, w, h):
     if len(values) != 1 or not re.fullmatch(r'[1-9]\d*', values[0]):
         raise ValueError('missing or ambiguous exposure time')
     exposure = int(values[0])
-    if mode == 'native':
+    if camera in SINGLE:
+        profiles = re.findall(r'Stock tuning /run/a52q-3a/3a-([^\s]+)', shot.stderr)
+        if (profiles != [SINGLE[camera] + '-samsung']
+                or shot.stderr.count('Stock 3A daemon, pipeline delay ') != 1
+                or 'using the built-in AE' in shot.stderr):
+            raise ValueError('lens metering unavailable')
+        if (shot.stderr.count('ICP still: gain ') != 1
+                or re.search(r'\bERROR\b|\bFATAL\b|Native RAW |Photo type ', shot.stderr)):
+            raise ValueError('single-frame processing was not confirmed')
+        frames = 1
+    elif mode == 'native':
         if f'Native RAW {w}x{h} ' not in shot.stderr:
             raise ValueError('native capture was not confirmed')
         frames = 1
@@ -184,7 +201,7 @@ def capture(camera, output, landscape=False, mode='native'):
         raise ValueError('choose a .jpg or .jpeg filename')
     if os.path.lexists(output):
         raise FileExistsError('destination already exists')
-    _, _, w, h, orientation = CAMERAS[camera]
+    _, _, _, w, h, orientation = CAMERAS[camera]
     if mode != 'native':
         w, h = PHOTO_SIZE
     scratch = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')

@@ -17,7 +17,12 @@ import gst_run
 from media_review import Review
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
-LENSES = {'main': ('ac4a000', '2d'), 'front': ('ac4b000', '1a')}
+LENSES = {
+    'main': 'cci@ac4a000/i2c-bus@0/camera@2d',
+    'front': 'cci@ac4b000/i2c-bus@0/camera@1a',
+    'wide': 'cci@ac4a000/i2c-bus@1/camera@2d',
+    'macro': 'cci@ac4b000/i2c-bus@0/camera@3f',
+}
 # Label, preview lens, optional JPEG helper mode. Keep native as the default.
 CHOICES = (('Main · 64 MP', 'main', None),
            ('Front · 32 MP', 'front', None),
@@ -29,12 +34,13 @@ if HDR_SERVICE.is_file():
 if Path(__file__).with_name('libpanorama.so').is_file():
     import panorama
     CHOICES += (('Main Panorama', 'main', 'panorama'),)
+CHOICES += (('Ultra-wide · 12 MP', 'wide', None),
+            ('Macro · 5 MP', 'macro', None))
 WIDTH, HEIGHT = 360, 480
 
 
 def sweep_view():
-    port, addr = LENSES['main']
-    path = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
+    path = '/base/soc@0/' + LENSES['main']
     return f'''libcamerasrc camera-name="{path}" !
         video/x-raw,format=NV12,width=1920,height=1088,framerate=30/1 !
         queue leaky=downstream max-size-buffers=1 max-size-bytes=0 !
@@ -45,9 +51,8 @@ def sweep_view():
 
 
 def viewfinder(lens):
-    port, addr = LENSES[lens]
-    path = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
-    rotate = '90r' if lens == 'main' else '90l ! videoflip video-direction=horiz'
+    path = '/base/soc@0/' + LENSES[lens]
+    rotate = '90r' if lens != 'front' else '90l ! videoflip video-direction=horiz'
     return f'''libcamerasrc camera-name="{path}" !
         video/x-raw,format=NV12,width=1440,height=1080,framerate=30/1 !
         queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true !
@@ -206,7 +211,7 @@ class Photo(Gtk.Application):
                     output = save(self.camera, self.capture_mode)
                 text = 'Saved in ' + output.parent.name + '\n' + output.name
             else:
-                os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front'
+                os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front,uw,macro'
                 os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
                 if self.capture_mode == 'panorama':
                     self.sweep = panorama.Sweep()
@@ -255,6 +260,8 @@ class Photo(Gtk.Application):
                 hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
                 if self.capture_mode == 'panorama':
                     hint = 'Hold upright · Turn slowly after Start'
+                if self.camera == 'macro':
+                    hint = 'Hold about 4 cm away in good light'
                 self.status.set_text(hint if fresh else 'Waiting for preview…')
         return True
 
