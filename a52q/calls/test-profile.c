@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Include the patched source to exercise the exact static selection callback.
+// Historical b82bad16 fixture. Apply speaker.patch and restore-profile.patch only.
+// With transitions.patch the callback takes different data. Use test-transitions.sh.
 // Compile with function sections and garbage-collect the unused daemon code.
 #include <assert.h>
 #include "cad-pulse.c"
