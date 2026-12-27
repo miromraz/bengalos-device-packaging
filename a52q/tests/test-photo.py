@@ -130,10 +130,15 @@ class Photo(unittest.TestCase):
                 ('macro', 'ac4b000/i2c-bus@0/camera@3f', 'macro', (2576, 1932))]:
             self.assertEqual(tool['CAMERAS'][lens][3:5], size)
             acquire = tool['acquire']
-            good = f'Stock tuning /run/a52q-3a/3a-{name}-samsung\n' + METER + ICP
+            model = 's5k3l6xx' if lens == 'wide' else 'gc5035_macro'
+            path = f'a52q still: {model} {size[0]}x{size[1]}, multi-pass IPE\n'
+            good = f'Stock tuning /run/a52q-3a/3a-{name}-samsung\n' + METER + path + ICP
             for log in (good, good.replace(name + '-samsung', 'depth-samsung'),
                         good.replace(name + '-samsung', name + '-samsung-video'),
                         good.replace(ICP, ''), good + ICP, good + ' ERROR',
+                        good.replace(path, ''), good.replace(model, 'other'), good + path,
+                        good + 'a52q still: back to the padded frame without IPE settings',
+                        good + 'a52q still: IPE node without IQ controls, passthrough',
                         good.replace(METER, ''), good + 'using the built-in AE and AWB'):
                 shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 50000', log)
                 with self.subTest(lens=lens, log=log), patch('subprocess.run', return_value=shot) as cam:

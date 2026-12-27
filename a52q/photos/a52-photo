@@ -171,7 +171,13 @@ def acquire(folder, camera, mode, w, h, settings=None):
                 or shot.stderr.count('Stock 3A daemon, pipeline delay ') != 1
                 or 'using the built-in AE' in shot.stderr):
             raise ValueError('lens metering unavailable')
+        # The driver reports a successful ICP still even after retrying
+        # on a padded frame with the lens processing disabled.
+        model = {'wide': 's5k3l6xx', 'macro': 'gc5035_macro'}[camera]
         if (shot.stderr.count('ICP still: gain ') != 1
+                or shot.stderr.count(f'a52q still: {model} {w}x{h}, multi-pass IPE') != 1
+                or 'without IPE settings' in shot.stderr
+                or 'passthrough' in shot.stderr
                 or re.search(r'\bERROR\b|\bFATAL\b|Native RAW |Photo type ', shot.stderr)):
             raise ValueError('single-frame processing was not confirmed')
         frames = 1
