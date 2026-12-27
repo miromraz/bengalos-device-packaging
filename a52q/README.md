@@ -288,9 +288,9 @@ On 27 December, stopping early on Main left a clip with 125 video frames and 194
 
 The [selection](tests/test-single-take.py) and [replay tests](tests/test-replay.py) use generated scenes. Run [the GTK exercise](tests/test-take-ui.py) with `simulate` in a private headless Phoc session. Its `--installed` and `--replay` options use the real camera and microphone. The latter stops early.
 
-### Silent 4× Hyperlapse
+### Silent Hyperlapse
 
-On the December test phone, choose **Main → 4×** and tap **Open camera**, then **Record**. Hold the phone upright. Record for at least a second, then tap **Stop and save**. The app uses automatic white balance and keeps every fourth processed frame. The microphone stays off. The maximum input length is one minute.
+On the December test phone, choose **Main → 4×** or **Main → Auto TL** and tap **Open camera**, then **Record**. Hold the phone upright. Record for at least a second, then tap **Stop and save**. Both use automatic white balance. The fixed speed keeps every fourth processed frame. The microphone stays off. The maximum input length is one minute.
 
 ```sh
 a52-record --hyperlapse --seconds 8 clip.mp4
@@ -298,7 +298,15 @@ a52-record --hyperlapse --seconds 8 clip.mp4
 
 On 27 December this command produced a two-second, 60-frame 1080p clip on review27. In the separate headless app test, a simulated tap on **Stop and save** saved 64 frames. Both portrait MP4s decoded. The phone stayed still, so handheld stabilization remains unverified.
 
-The 4× option needs the updated private gyro helper. The app hides the option without it. [Host tests](tests/test-hyperlapse.py) check frame timing, cancellation and recovery of silent clips. Use `tests/test-video.py --simulate-hyperlapse` to exercise the controls without camera hardware.
+Auto starts at 4×. Every tenth of a second it checks for brightness changes across the picture and within smaller regions. It discounts uniform shifts in brightness. When the scene stays quiet, it can move up to 8× and then 16×. It returns to a lower speed when it detects movement.
+
+```sh
+a52-record --auto-hyperlapse --seconds 8 clip.mp4
+```
+
+With the phone still, the installed app selected 26 of 253 processed frames and saved a silent 1080p MP4. A separate one-second command-line recording saved eight frames. Motion response has only been checked with generated pictures. Night Hyperlapse is unavailable.
+
+The app shows each option only when the installed private gyro helper supports it. [Host tests](tests/test-hyperlapse.py) check frame timing, cancellation and recovery of silent clips. Use `python3 tests/test-video.py --simulate-auto-hyperlapse` or `python3 tests/test-video.py --simulate-hyperlapse` to exercise the controls without camera hardware.
 
 ### Recover an interrupted recording
 
