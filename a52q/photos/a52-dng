@@ -9,6 +9,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
 # Match by device tree path. Probe order can change between boots.
@@ -16,6 +17,7 @@ MODES = {
     'main': ('s5kgw1p', 'ac4a000', '2d', 9248, 6936, 'GRBG'),
     'front': ('imx616', 'ac4b000', '1a', 6528, 4896, 'RGGB'),
 }
+RUNTIME = Path(__file__).resolve().parents[1] / 'lib/a52-dng-09669f8'
 
 
 def profile_black(path):
@@ -43,13 +45,18 @@ def field(data, offset, tag, types, count=1):
     raise ValueError(f'missing DNG tag {tag}')
 
 
-def check_frame(data, width, height, order, black):
+def check_frame(data, width, height, order, black, exposure=None):
     """Check cam's one-strip raw SubIFD, ignoring the reduced RGB thumbnail."""
     if data[:4] != b'II*\0':
         raise ValueError('unexpected TIFF header')
     root, = struct.unpack_from('<I', data, 4)
     if field(data, root, 50706, (1,), 4)[0][0] != 1:
         raise ValueError('unsupported DNG version')
+    if exposure is not None:
+        (exif,), _ = field(data, root, 34665, (4, 13))
+        (num, den), _ = field(data, exif, 33434, (5,))
+        if not num or not den or abs(num * 1000000 - exposure * den) > 2 * den:
+            raise ValueError('EXIF shutter differs from capture metadata')
     (raw,), _ = field(data, root, 330, (4, 13))
     pattern = tuple('RGB'.index(c) for c in order)
     for tag, expected in ((256, width), (257, height), (258, 10), (259, 1),
@@ -75,10 +82,12 @@ def check_frame(data, width, height, order, black):
     if not raw < pos <= start - 32 or not all(levels[1::2]):
         raise ValueError('invalid black level metadata')
     if not any(levels[::2]):
+        if exposure is not None:
+            raise ValueError('missing metered black levels')
         struct.pack_into('<8I', data, pos, *((black, 1) * 4))
 
 
-def capture(camera, output):
+def capture(camera, output, unmetered=False):
     sensor, bus, addr, width, height, order = MODES[camera]
     if output.suffix.lower() != '.dng':
         raise ValueError('choose a .dng filename')
@@ -86,32 +95,57 @@ def capture(camera, output):
         raise FileExistsError('destination already exists')
     if shutil.disk_usage(output.parent).free < width * height * 10 // 8 + 4 * 1024**2:
         raise OSError('insufficient space for full resolution')
-    black = profile_black(Path('/usr/share/libcamera/ipa/simple') / (sensor + '.yaml'))
+    metered = not unmetered and RUNTIME.is_dir()
+    env = dict(os.environ, LIBCAMERA_PIPELINES_MATCH_LIST='simple',
+               LIBCAMERA_A52Q_HW='0', LIBCAMERA_LOG_LEVELS='*:ERROR')
+    exposure = black = None
+    if metered:
+        for name in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'camss_ipa_proxy',
+                     'ipa/ipa_camss.so', 'ipa/ipa_camss.so.sign'):
+            if not (RUNTIME / name).is_file():
+                raise ValueError('incomplete metering runtime, try --unmetered')
+        env.pop('LIBCAMERA_LOG_FILE', None)
+        env.update(LD_LIBRARY_PATH=str(RUNTIME), LIBCAMERA_IPA_MODULE_PATH=str(RUNTIME / 'ipa'),
+                   LIBCAMERA_IPA_PROXY_PATH=str(RUNTIME), LIBCAMERA_PIPELINES_MATCH_LIST='camss',
+                   LIBCAMERA_CAMSS_NATIVE_RAW='1', LIBCAMERA_CAMSS_CAMERAS='front',
+                   LIBCAMERA_A52Q_HW='1', A52Q_TUNING_VARIANT='samsung',
+                   LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO')
+    else:
+        black = profile_black(Path('/usr/share/libcamera/ipa/simple') / (sensor + '.yaml'))
     camera_id = f'/base/soc@0/cci@{bus}/i2c-bus@0/camera@{addr}'
     stream = f'role=raw,width={width},height={height},pixelformat=S{order}10_CSI2P'
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as tmp:
         # Keep the user's path out of cam's filename pattern syntax.
-        subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream', stream,
-                        '--strict-formats', '--capture=1', '--file=frame.dng'],
-                       cwd=tmp, check=True, timeout=30, stdout=subprocess.DEVNULL,
-                       env=dict(os.environ, LIBCAMERA_PIPELINES_MATCH_LIST='simple',
-                                LIBCAMERA_A52Q_HW='0', LIBCAMERA_LOG_LEVELS='*:ERROR'))
+        shot = subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream', stream,
+                               '--strict-formats', '--capture=1', '--metadata', '--file=frame.dng'],
+                              cwd=tmp, check=True, timeout=40, capture_output=True,
+                              env=env, text=True, errors='replace')
+        if metered:
+            values = re.findall(r'\bExposureTime = ([1-9]\d*)\b', shot.stdout)
+            warm = re.search(r'3A (not )?converged after (\d+) warm-up frames', shot.stderr)
+            if not warm or f'Native RAW {width}x{height} ' not in shot.stderr or len(values) != 1:
+                raise ValueError('cannot confirm native metering, try --unmetered')
+            if warm[1]:
+                print('Warning: exposure did not settle before capture', file=sys.stderr)
+            exposure = int(values[0])
         frame = Path(tmp) / 'frame.dng'
         frame.chmod(0o600)
         with frame.open('r+b') as f, mmap.mmap(f.fileno(), 0) as data:
-            check_frame(data, width, height, order, black)
+            check_frame(data, width, height, order, black, exposure)
             data.flush()
             os.fsync(f.fileno())
         os.link(frame, output)  # Atomic, fails if another writer won the name.
-    print(f'Saved {camera} {width} × {height} raw DNG to {output}')
+    mode = f'{exposure} µs' if metered else 'unmetered'
+    print(f'Saved {camera} {width} × {height} raw DNG ({mode}) to {output}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera', choices=MODES, default='main')
+    parser.add_argument('--unmetered', action='store_true', help='skip automatic exposure')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     try:
-        capture(args.camera, args.output)
+        capture(args.camera, args.output, args.unmetered)
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
         parser.exit(1, f'Capture failed: {error}\n')

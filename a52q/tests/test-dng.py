@@ -4,6 +4,7 @@
 from pathlib import Path
 import runpy
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,6 +32,45 @@ def fixture():
 
 
 class TestDNG(unittest.TestCase):
+    def test_metered(self):
+        data = fixture()
+        struct.pack_into('<H', data, 8, 3)
+        struct.pack_into('<HHII', data, 34, 34665, 13, 1, 350)
+        struct.pack_into('<HHHII', data, 350, 1, 33434, 5, 1, 400)
+        struct.pack_into('<II', data, 400, 1, 10)
+        with self.assertRaisesRegex(ValueError, 'black levels'):
+            tool['check_frame'](data, 4, 2, 'GRBG', None, 100000)
+        struct.pack_into('<8I', data, 300, *((64, 1) * 4))
+        with self.assertRaisesRegex(ValueError, 'EXIF'):
+            tool['check_frame'](data, 4, 2, 'GRBG', None, 95000)
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / 'runtime'
+            (runtime / 'ipa').mkdir(parents=True)
+            out = Path(tmp) / 'shot.dng'
+
+            def shoot(args, cwd, **kw):
+                self.assertEqual(kw['env']['LIBCAMERA_CAMSS_NATIVE_RAW'], '1')
+                self.assertEqual(kw['env']['LD_LIBRARY_PATH'], str(runtime))
+                (Path(cwd) / 'frame.dng').write_bytes(data)
+                return subprocess.CompletedProcess(args, 0, 'ExposureTime = 100001',
+                    '3A converged after 12 warm-up frames\nNative RAW 4x2 exposure')
+
+            with patch.dict(tool['capture'].__globals__, RUNTIME=runtime,
+                            MODES={'main': ('test', '1', '2', 4, 2, 'GRBG')}), \
+                    patch('subprocess.run', side_effect=shoot):
+                with self.assertRaisesRegex(ValueError, 'incomplete metering'):
+                    tool['capture']('main', out)
+                for name in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'camss_ipa_proxy',
+                             'ipa/ipa_camss.so', 'ipa/ipa_camss.so.sign'):
+                    (runtime / name).touch()
+                tool['capture']('main', out)
+                self.assertEqual(out.read_bytes(), data)
+                out.unlink()
+                struct.pack_into('<II', data, 400, 1, 0)
+                with self.assertRaisesRegex(ValueError, 'EXIF'):
+                    tool['capture']('main', out)
+                self.assertFalse(out.exists())
+
     def test_correct_once(self):
         data = fixture()
         tool['check_frame'](data, 4, 2, 'GRBG', 17)

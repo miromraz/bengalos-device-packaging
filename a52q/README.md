@@ -1,6 +1,6 @@
 # BengalOS for Samsung Galaxy A52 4G
 
-**SM-A525F · a52q · 26 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
+**SM-A525F · a52q · 27 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
 The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. The private ARM64 system `0.26.1225.2` is installed in the spare slot. **The phone has yet to boot this system.** The active slot is unchanged and review26 remains the kernel fallback.
 
@@ -34,9 +34,13 @@ On the tested September system, close other camera apps and run one of these com
 ~/.local/bin/a52-dng --camera front front.dng
 ```
 
-On 26 December, review27 with a52q13wb3 saved a 9248 × 6936 main DNG and a 6528 × 4896 front DNG. Allow about 81 MB and 41 MB respectively. The [command](photos/a52-dng) is installed separately for the phone user. It needs Python 3, the A52 sensor profiles, a filesystem with hard links and a DNG-enabled libcamera `cam`.
+On 27 December, review27 with the metered command saved a 9248 × 6936 main DNG and a 6528 × 4896 front DNG. Allow about 81 MB and 41 MB respectively. The [command](photos/a52-dng) is installed separately for the phone user. It needs Python 3, the A52 sensor profiles, a filesystem with hard links and a DNG-enabled libcamera `cam`.
 
-The command selects the simple pipeline for one capture. It checks every raw row and fills in the black level from the local sensor profile if the writer supplied only zeros. [Synthetic tests](tests/test-dng.py) cover incomplete frames and filename collisions. The raw files still need development in a photo editor. Exposure, focus and color remain unverified. The normal camera app has no full-resolution processed mode yet.
+The test phone has a separate camera library in `~/.local/lib/a52-dng-09669f8`. Only this command uses it. The camera meters the scene at preview resolution, then switches to the full sensor size. The command checks each raw row and compares the shutter time in the file with the camera metadata before saving. Close other camera apps if capture fails.
+
+The public script alone uses the system’s simple pipeline without metering. Use `--unmetered` to select this mode on the test phone. It fills in a missing black level from the local sensor profile. [Synthetic tests](tests/test-dng.py) cover both paths, invalid shutter times, incomplete frames and filename collisions.
+
+Both modes produce raw files for development in a photo editor. Focus, brightness and color still need a scene comparison. The normal camera app has no full-resolution processed mode yet.
 
 ## A52 Video
 
