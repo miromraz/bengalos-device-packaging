@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 
 import gst_run
 import gyro_record
@@ -57,9 +59,88 @@ def source(height, point=None, *, camera='main'):
         '''
 
 
-def pipeline(height, live=False, point=None, *, camera='main'):
+class VideoPhotos:
+    """One pending request or encoder job per recording. Never queue a burst."""
+    def __init__(self, height, camera, folder, notify):
+        self.height = height
+        self.camera = camera
+        self.width, self.padded = {1080: (1920, 1088), 2160: (3840, 2176)}[height]
+        self.size = self.width * self.padded * 3 // 2
+        self.folder = folder
+        self.notify = notify
+        self.requested = threading.Event()
+        self.lock = threading.Lock()
+        self.closed = self.busy = False
+        self.job = None
+        self.saved = []
+
+    def request(self):
+        with self.lock:
+            if self.closed or self.busy:
+                return False
+            self.busy = True
+            self.requested.set()
+            return True
+
+    def _done(self, path):
+        with self.lock:
+            self.busy = False
+        self.notify(path)
+
+    def deliver(self, data):
+        if data is None or len(data) != self.size:
+            self._done(None)
+            return
+        self.job = threading.Thread(target=self._save, args=(data,))
+        try:
+            self.job.start()
+        except RuntimeError:
+            self.job = None
+            self._done(None)
+
+    def _save(self, data):
+        from frames import save_jpeg
+        path = None
+        try:
+            # Match the MP4's bottom crop and display matrix. The front
+            # viewfinder is mirrored, but the saved clip and JPEG are not.
+            turn = 'cclock' if self.camera == 'front' else 'clock'
+            result = subprocess.run([
+                'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-f', 'rawvideo',
+                '-pixel_format', 'nv12', '-video_size', f'{self.width}x{self.padded}',
+                '-i', 'pipe:0', '-filter_threads', '2',
+                '-vf', f'crop={self.width}:{self.height}:0:0,transpose={turn}',
+                '-frames:v', '1', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p',
+                '-threads', '2', '-q:v', '2', '-f', 'image2pipe', 'pipe:1',
+            ], input=data, capture_output=True, timeout=8, check=True)
+            jpeg = result.stdout
+            if jpeg.startswith(b'\xff\xd8') and jpeg.endswith(b'\xff\xd9'):
+                name = datetime.now().strftime('A52-%Y%m%d-%H%M%S-%f')
+                path = save_jpeg(self.folder, name, jpeg)
+                self.saved.append(path)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        self._done(path)
+
+    def finish(self):
+        with self.lock:
+            self.closed = True
+        if self.job:
+            self.job.join()
+        if self.requested.is_set():
+            self.requested.clear()
+            self._done(None)
+
+
+def pipeline(height, live=False, point=None, *, camera='main', photos=False):
     mb, level = (12, '4') if height == 1080 else (48, '5.1')
     branch = f'tee name=split ! {preview(camera)} split. ! queue ! ' if live else ''
+    if photos:
+        if not live:
+            raise ValueError('Photo capture needs a live recording')
+        branch = (f'tee name=split ! {preview(camera)} split. ! '
+                  'appsink name=photo async=false sync=false enable-last-sample=false '
+                  'max-buffers=1 drop=true wait-on-eos=false split. ! queue ! ')
     return source(height, point, camera=camera) + branch + f'''v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30" !
         video/x-h264,level=(string){level} ! h264parse ! queue ! mux.
@@ -249,7 +330,7 @@ def recover(capture, output):
         publish(raw, output, int(height), None if length == 'live' else ('x4' if length == 'x4' else int(length)), camera)
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False):
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None):
     output = check_output(output)
     if not 1 <= seconds <= 60:
         raise ValueError('Choose 1 to 60 seconds')
@@ -257,6 +338,8 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
         if not gyro_record.hyperlapse_available():
             raise ValueError('Hyperlapse recorder is not installed')
         stabilize = True
+    if shots and (stabilize or (height, camera) != (shots.height, shots.camera)):
+        raise ValueError('Photo mode does not match the video')
     if stabilize:
         if camera != 'main' or height != 1080 or point is not None:
             raise ValueError('Gyro video needs the main camera at 1080p with auto white balance')
@@ -269,7 +352,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
         raise OSError('Insufficient space for capture and remux')
     configure()
     if not stabilize:
-        desc = pipeline(height, live=bool(on_frame), point=point, camera=camera)
+        desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots))
     length = 'x4' if hyperlapse else ('live' if on_frame else seconds)
     prefix = f'.a52-{camera}-{height}-{length}-'
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=prefix, suffix='.mkv',
@@ -282,7 +365,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
                 target = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
-                started = gst_run.run(target, seconds + 5, on_frame=on_frame, stop=stop)
+                started = gst_run.run(target, seconds + 5, on_frame=on_frame, stop=stop, shots=shots)
             if started is False:
                 if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
                     capture.unlink()

@@ -31,6 +31,8 @@ class Video(Gtk.Application):
         self.frame = None
         self.closing = False
         self.inhibitor = 0
+        self.shots = None
+        self.photo_note = ''
 
     def do_activate(self):
         if self.window:
@@ -85,7 +87,17 @@ class Video(Gtk.Application):
         self.button.set_size_request(180, 56)
         self.button.add_css_class('pill')
         self.button.connect('clicked', self.tap)
-        for widget in (self.picture, self.status, self.button):
+        self.shutter = Gtk.Button.new_from_icon_name('camera-photo-symbolic')
+        self.shutter.set_tooltip_text('Save a photo at video resolution')
+        self.shutter.update_property([Gtk.AccessibleProperty.LABEL], ['Take photo'])
+        self.shutter.set_size_request(56, 56)
+        self.shutter.add_css_class('circular')
+        self.shutter.connect('clicked', self.take_photo)
+        self.shutter.set_visible(False)
+        controls = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        controls.append(self.button)
+        controls.append(self.shutter)
+        for widget in (self.picture, self.status, controls):
             body.append(widget)
         self.library = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
         self.review = Review('Play last clip', 'Livi', 'org.sigxcpu.Livi.desktop')
@@ -327,7 +339,17 @@ class Video(Gtk.Application):
             self.halt()
         return True
 
+    def take_photo(self, *_):
+        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request():
+            self.shutter.set_sensitive(False)
+            self.photo_note = 'Saving photo…'
+
+    def photo_saved(self, path):
+        self.photo_note = 'Photo saved' if path else 'Photo unavailable'
+        self.shutter.set_sensitive(self.mode == 'recording')
+
     def halt(self):
+        self.shutter.set_visible(False)
         self.mode = 'stopping'
         self.choices(False)
         self.stop.set()
@@ -363,6 +385,11 @@ class Video(Gtk.Application):
                                           'Recording video')
         height = 2160 if self.resolution.get_selected() == 1 else 1080
         point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
+        self.photo_note = ''
+        self.shots = None
+        if recording and not self.gyro and not self.take.get_active():
+            self.shots = recorder.VideoPhotos(height, self.lens, pictures(),
+                                              lambda path: GLib.idle_add(self.photo_saved, path))
         threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
                                                   self.gyro, self.hyperlapse, self.take.get_active())).start()
 
@@ -375,11 +402,15 @@ class Video(Gtk.Application):
             if self.first is None:
                 self.first = time.monotonic()
                 self.button.set_sensitive(True)
+                self.shutter.set_visible(self.shots is not None)
+                self.shutter.set_sensitive(True)
                 self.choices(self.mode == 'preview')
                 self.preview_status()
         if self.mode == 'recording' and self.first is not None:
             elapsed = time.monotonic() - self.first
             detail = '4× Hyperlapse · Silent' if self.hyperlapse else 'Microphone on'
+            if self.photo_note:
+                detail += ' · ' + self.photo_note
             self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  {detail}')
             if elapsed >= (10 if self.take.get_active() else 60):
                 self.halt()
@@ -403,7 +434,8 @@ class Video(Gtk.Application):
             if recording:
                 output = self.destination()
                 saved = recorder.record(output, height, 10 if take else 60, on_frame=frame, stop=self.stop,
-                                        point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse)
+                                        point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse,
+                                        shots=self.shots)
                 if saved is False:
                     output = None
                     error = 'Stopped before enough frames arrived to save a clip'
@@ -417,6 +449,8 @@ class Video(Gtk.Application):
         except Exception as exc:
             error = str(exc).partition("\n")[0] or 'Camera unavailable'
         finally:
+            if self.shots:
+                self.shots.finish()
             GLib.idle_add(self.finished, output, error, take)
 
     def select_photos(self, output):
@@ -440,6 +474,8 @@ class Video(Gtk.Application):
             self.inhibitor = 0
         self.picture.set_paintable(None)
         self.frame = None
+        self.shutter.set_visible(False)
+        shots, self.shots = self.shots, None
         if self.mode in ('switching', 'refreshing') and not error and not self.closing:
             self.start(self.mode == 'switching')
             return
@@ -468,8 +504,14 @@ class Video(Gtk.Application):
             self.best.path = None
             self.best.set_visible(False)
             if photos:
+                self.best.set_label('View best shot')
                 self.best.saved(photos[0])
+            elif shots and shots.saved:
+                self.best.set_label('View photo')
+                self.best.saved(shots.saved[-1])
             message = f'Saved in {output.parent.name}\n{output.name}'
+            if shots and self.photo_note:
+                message += ' · ' + self.photo_note
             if photos is not None:
                 kind = 'Video and replay' if replay else 'Video'
                 message = f'{kind} in {output.parent.name}'

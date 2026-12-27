@@ -79,8 +79,13 @@ class Frames:
 
 def save_photo(folder, video, index, data):
     """Publish the exact JPEG used for preview, without replacing an earlier photo."""
+    return save_jpeg(folder, f'{Path(video).stem[:48]}-frame-{index+1:04d}', data)
+
+
+def save_jpeg(folder, name, data):
+    if not name or Path(name).name != name:
+        raise ValueError('Expected a photo name')
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    name = f'{Path(video).stem[:48]}-frame-{index+1:04d}'
     with tempfile.NamedTemporaryFile(dir=folder) as temp:
         temp.write(data)
         temp.flush()

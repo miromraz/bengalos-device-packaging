@@ -35,8 +35,45 @@ def viewer(pipe, bind, on_frame, frame_bytes):
     return sink, refresh
 
 
+def shutter(pipe, bind, shots):
+    """Copy one complete camera buffer on demand. Never hold it during JPEG encoding."""
+    ptr, size = c.c_void_p, c.c_size_t
+    pull = c.CDLL("libgstapp-1.0.so.0").gst_app_sink_try_pull_sample
+    pull.restype, pull.argtypes = ptr, [ptr, c.c_uint64]
+    unref = bind('sample_unref', None, ptr)
+    buffer = bind('sample_get_buffer', ptr, ptr)
+    length = bind('buffer_get_size', size, ptr)
+    extract = bind('buffer_extract', size, ptr, size, ptr, size)
+    sink = bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'photo')
+    if not sink:
+        raise RuntimeError('Photo sink unavailable')
+
+    def check():
+        if not shots.requested.is_set():
+            return
+        shots.requested.clear()
+        # Drop the pre-click sample. The encoder has its own queue.
+        previous = pull(sink, 0)
+        if previous:
+            unref(previous)
+        sample = pull(sink, 100_000_000)
+        data = None
+        if sample:
+            try:
+                buf = buffer(sample)
+                if length(buf) == shots.size:
+                    target = c.create_string_buffer(shots.size)
+                    if extract(buf, 0, target, shots.size) == shots.size:
+                        data = target
+            finally:
+                unref(sample)
+        shots.deliver(data)
+
+    return sink, check
+
+
 def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
-        frame_bytes=288 * 512 * 3):
+        frame_bytes=288 * 512 * 3, shots=None):
     """Return False if cancelled before startup, otherwise wait for EOS."""
     if stop is not None and stop.is_set():
         return False
@@ -53,7 +90,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
     state = bind('element_set_state', c.c_int, ptr, c.c_int)
     poll = bind('bus_timed_pop_filtered', ptr, ptr, c.c_uint64, c.c_uint)
     release = bind('object_unref', None, ptr)
-    bus = msg = sink = None
+    bus = msg = sink = photo_sink = None
     debug = c.c_char_p()
     glib = c.CDLL("libglib-2.0.so.0")
     pipe = parse(description.encode(), c.byref(err))
@@ -64,6 +101,8 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         bus = bind('element_get_bus', ptr, ptr)(pipe)
         if on_frame:
             sink, refresh = viewer(pipe, bind, on_frame, frame_bytes)
+        if shots:
+            photo_sink, check_photo = shutter(pipe, bind, shots)
         # The window can lose focus during parsing or preview setup.
         # Once playing, keep the normal EOS path so audio and video drain.
         if stop is not None and stop.is_set():
@@ -72,13 +111,15 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         timeout = seconds if seconds is not None else 180
         start = time.monotonic()
         deadline = start + timeout
-        interactive = on_frame or stop
+        interactive = on_frame or stop or shots
         while True:
             left = max(0, deadline - time.monotonic())
             wait = min(left, 0.045) if interactive else left
             msg = poll(bus, int(wait * 1e9) if ready else 0, 3)  # EOS or ERROR
             if msg or not ready or time.monotonic() >= deadline or (stop and stop.is_set()):
                 break
+            if shots:
+                check_photo()
             if on_frame:
                 refresh()
         requested = not msg and ready and seconds is not None
@@ -109,6 +150,8 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         if pipe:
             state(pipe, 1)  # NULL
             release(pipe)
+        if photo_sink:
+            release(photo_sink)
         if sink:
             release(sink)
         if bus:
