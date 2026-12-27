@@ -29,7 +29,11 @@ Run `bash tests/test-gnss.sh` from this directory on a Linux build host with Pyt
 
 ## Full-resolution JPEG photos
 
-On the test phone, close other camera apps and hold the phone upright. Run one command and keep still until it reports the saved file. Choose a new name each time.
+On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. Select **Main · 64 MP** or **Front · 32 MP**, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+
+The [launcher](photos/a52_photo.py) needs the installed command below. It uses GTK 4, PyGObject, GStreamer with the libcamera plugin and the [preview helper](recording/gst_run.py). With those in place, run [install-photo-ui.sh](photos/install-photo-ui.sh) as the desktop user. It validates the desktop entry and refuses to replace an existing installation. On 27 December the [GTK test](tests/test-photo-ui.py) switched from Main to Front and saved a 6528 × 4896 JPEG in temporary storage on the phone. The headless session simulated focus. Touch, background behavior and the normal Pictures folder remain untested.
+
+For terminal capture choose a new name each time.
 
 ```sh
 ~/.local/bin/a52-photo main.jpg

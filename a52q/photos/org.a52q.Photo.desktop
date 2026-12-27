@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=A52 Photo
+Comment=Take a full-resolution main or front photo
+Exec=a52-photo-ui
+Icon=camera-photo-symbolic
+Terminal=false
+Categories=Graphics;Photography;
+StartupNotify=true

@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+[[ $(id -u) != 0 && $HOME =~ ^/[a-zA-Z0-9._/-]+$ ]]
+test -x "$HOME/.local/bin/a52-photo"
+dest=$HOME/.local/lib/a52-photo-ui
+desktop=$HOME/.local/share/applications/org.a52q.Photo.desktop
+mkdir -p "${desktop%/*}" "${dest%/*}"
+mkdir "$dest"
+trap 'rm -f -- "$dest"/{a52_photo.py,gst_run.py,org.a52q.Photo.desktop}; rmdir "$dest"' EXIT
+install -m700 a52_photo.py "$dest"
+install -m600 ../recording/gst_run.py "$dest"
+entry=$dest/org.a52q.Photo.desktop
+sed "s|^Exec=.*|Exec=$dest/a52_photo.py|" org.a52q.Photo.desktop > "$entry"
+desktop-file-validate "$entry"
+ln -T "$entry" "$desktop"
+trap - EXIT
+rm "$entry"

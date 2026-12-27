@@ -8,7 +8,7 @@ class Error(c.Structure):
     _fields_ = [('domain', c.c_uint), ('code', c.c_int), ('message', c.c_char_p)]
 
 
-def viewer(pipe, bind, on_frame):
+def viewer(pipe, bind, on_frame, frame_bytes):
     """Pull at most one RGB frame per poll. The dropping appsink bounds latency."""
     app = c.CDLL("libgstapp-1.0.so.0")
     ptr, size = c.c_void_p, c.c_size_t
@@ -17,7 +17,7 @@ def viewer(pipe, bind, on_frame):
     buffer = bind('sample_get_buffer', ptr, ptr)
     extract = bind('buffer_extract', size, ptr, size, ptr, size)
     unref = bind('sample_unref', None, ptr)
-    target = c.create_string_buffer(288 * 512 * 3)
+    target = c.create_string_buffer(frame_bytes)
     sink = bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'view')
     if not sink:
         raise RuntimeError('Preview sink unavailable')
@@ -35,7 +35,8 @@ def viewer(pipe, bind, on_frame):
     return sink, refresh
 
 
-def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None):
+def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
+        frame_bytes=288 * 512 * 3):
     """Wait for EOS, optionally requesting it after a bounded live capture."""
     g = c.CDLL("libgstreamer-1.0.so.0")
     ptr, err = c.c_void_p, c.POINTER(Error)()
@@ -60,7 +61,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None):
             raise RuntimeError(err.contents.message.decode() if err else 'empty pipeline')
         bus = bind('element_get_bus', ptr, ptr)(pipe)
         if on_frame:
-            sink, refresh = viewer(pipe, bind, on_frame)
+            sink, refresh = viewer(pipe, bind, on_frame, frame_bytes)
         ready = state(pipe, 4)  # PLAYING
         timeout = seconds if seconds is not None else 180
         start = time.monotonic()
