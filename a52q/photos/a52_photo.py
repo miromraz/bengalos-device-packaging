@@ -36,6 +36,13 @@ if Path(__file__).with_name('libpanorama.so').is_file():
     CHOICES += (('Main Panorama', 'main', 'panorama'),)
 CHOICES += (('Ultra-wide · 12 MP', 'wide', None),
             ('Macro · 5 MP', 'macro', None))
+import pro
+try:
+    pro.profile()
+except ValueError:
+    pass
+else:
+    CHOICES += (('Main Pro · 16 MP', 'main', 'pro'),)
 WIDTH, HEIGHT = 360, 480
 
 
@@ -50,10 +57,11 @@ def sweep_view():
         max-buffers=1 wait-on-eos=false'''
 
 
-def viewfinder(lens):
+def viewfinder(lens, manual=None):
     path = '/base/soc@0/' + LENSES[lens]
+    settings = manual.preview() if manual else ''
     rotate = '90r' if lens != 'front' else '90l ! videoflip video-direction=horiz'
-    return f'''libcamerasrc camera-name="{path}" !
+    return f'''libcamerasrc {settings}camera-name="{path}" !
         video/x-raw,format=NV12,width=1440,height=1080,framerate=30/1 !
         queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true !
         video/x-raw,framerate=12/1 ! videoconvertscale !
@@ -67,7 +75,7 @@ def pictures():
     return Path(folder or Path.home() / 'Pictures') / 'A52 Photo'
 
 
-def save(lens, mode=None):
+def save(lens, mode=None, manual=None):
     folder = pictures()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     prefix = f'{lens}-{mode}' if mode else lens
@@ -77,6 +85,8 @@ def save(lens, mode=None):
     args = [COMMAND, '--camera', lens]
     if mode:
         args.extend(['--mode', mode])
+    if manual:
+        args.extend(manual.options())
     subprocess.run([*args, output], check=True, stdout=subprocess.DEVNULL)
     return output
 
@@ -121,7 +131,27 @@ class Photo(Gtk.Application):
         self.shutter.connect('clicked', self.tap)
         self.review = Review('View photo', 'Loupe', 'org.gnome.Loupe.desktop')
         self.review.connect('clicked', self.view_photo)
-        for widget in (self.preview, self.status, self.shutter, self.review):
+        self.panel = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
+        self.panel.set_visible(False)
+        self.temps = (None, *(p[0] for p in pro.presets()))
+        fields = [('Shutter', [f'1/{d} s' for d in pro.SPEEDS], 1),
+                  ('ISO', [str(i) for i in pro.ISO], 2),
+                  ('Focus', ['Auto', '∞', '2 m', '1 m', '50 cm', '25 cm', '17 cm', '13 cm', '10 cm'], 0),
+                  ('White balance', ['Auto'] + [f'{t} K' for t in self.temps[1:]], 0)]
+        self.pickers = []
+        for i, (name, labels, default) in enumerate(fields):
+            picker = Gtk.DropDown.new_from_strings(labels)
+            picker.set_selected(default)
+            picker.connect('notify::selected', self.adjust)
+            self.pickers.append((picker, default))
+            field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            field.append(Gtk.Label(label=name))
+            field.append(picker)
+            self.panel.attach(field, i % 2, i // 2, 1, 1)
+        reset = Gtk.Button(label='Reset')
+        reset.connect('clicked', self.reset_pro)
+        self.panel.attach(reset, 2, 0, 1, 2)
+        for widget in (self.preview, self.panel, self.status, self.shutter, self.review):
             box.append(widget)
         self.window.set_child(box)
         self.window.present()
@@ -156,12 +186,29 @@ class Photo(Gtk.Application):
     def controls(self, enabled):
         self.shutter.set_sensitive(enabled)
         self.lens.set_sensitive(enabled)
+        self.panel.set_sensitive(enabled)
+
+    def adjust(self, *_):
+        if self.mode == 'preview' and self.capture_mode == 'pro':
+            self.halt('switch', 'Applying settings…')
+
+    def reset_pro(self, *_):
+        for picker, default in self.pickers:
+            picker.set_selected(default)
+
+    def settings(self):
+        if self.capture_mode != 'pro':
+            return None
+        values = (pro.SPEEDS, pro.ISO, pro.FOCUS, self.temps)
+        return pro.Shot(*(options[picker.get_selected()] for options, (picker, _) in
+                          zip(values, self.pickers)))
 
     def switch(self, *_):
+        _, lens, mode = CHOICES[self.lens.get_selected()]
+        self.panel.set_visible(mode == 'pro')
         if self.mode == 'preview':
-            _, lens, mode = CHOICES[self.lens.get_selected()]
-            if lens == self.camera and 'panorama' not in (mode, self.capture_mode):
-                # All Main still modes use the same live stream.
+            if lens == self.camera and not {'pro', 'panorama'}.intersection((mode, self.capture_mode)):
+                # Automatic Main still modes use the same live stream.
                 self.capture_mode = mode
             else:
                 self.halt('switch', 'Switching camera…')
@@ -193,6 +240,14 @@ class Photo(Gtk.Application):
         self.review.set_visible(False)
         self.controls(False)
         _, self.camera, self.capture_mode = CHOICES[self.lens.get_selected()]
+        try:
+            self.manual = self.settings()
+        except ValueError:
+            self.controls(True)
+            self.mode = 'idle'
+            self.shutter.set_label('Open camera')
+            self.status.set_text('Pro settings unavailable. Check the camera profile.')
+            return
         self.stop = threading.Event()
         self.last = self.frame = None
         self.mode = 'preview'
@@ -207,6 +262,8 @@ class Photo(Gtk.Application):
             if capture:
                 if self.capture_mode == 'panorama':
                     output = self.sweep.save(pictures())
+                elif self.manual:
+                    output = save(self.camera, self.capture_mode, self.manual)
                 else:
                     output = save(self.camera, self.capture_mode)
                 text = 'Saved in ' + output.parent.name + '\n' + output.name
@@ -218,12 +275,15 @@ class Photo(Gtk.Application):
                     gst_run.run(sweep_view(), 120, on_frame=self.sweep_frame, stop=self.stop,
                                 frame_bytes=panorama.W * panorama.H * 3)
                 else:
-                    gst_run.run(viewfinder(self.camera), 120, on_frame=self.update,
+                    stream = viewfinder(self.camera, self.manual) if self.manual else viewfinder(self.camera)
+                    gst_run.run(stream, 120, on_frame=self.update,
                                 stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
         except Exception as exc:
             print(type(exc).__name__, str(exc).splitlines()[:1], flush=True)
             text = ('Could not save. Check free space and close other camera apps.'
                     if capture else 'Preview unavailable. Close other camera apps and try again.')
+            if capture and self.capture_mode == 'pro':
+                text = 'Could not confirm Pro settings. Try Auto focus or reset.'
             if capture and self.capture_mode == 'hdr':
                 text = 'HDR could not save. Try Photo or Night instead.'
         GLib.idle_add(self.finished, text, output)
@@ -248,6 +308,7 @@ class Photo(Gtk.Application):
                 self.preview.set_paintable(Gdk.MemoryTexture.new(
                     width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
                 self.lens.set_sensitive(self.mode == 'preview')
+                self.panel.set_sensitive(self.mode == 'preview')
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)
                 self.status.set_text(f'{count} / {panorama.LIMIT} · {self.sweep.hint}')
@@ -260,6 +321,8 @@ class Photo(Gtk.Application):
                 hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
                 if self.capture_mode == 'panorama':
                     hint = 'Hold upright · Turn slowly after Start'
+                if self.capture_mode == 'pro':
+                    hint = 'Focus distance is approximate · Flash off'
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
                 self.status.set_text(hint if fresh else 'Waiting for preview…')

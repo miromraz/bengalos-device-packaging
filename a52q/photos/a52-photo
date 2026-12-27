@@ -25,16 +25,17 @@ HDR_MODE = {'photo': 0, 'night': 4, 'hdr': 2}
 PHOTO_SIZE = (4624, 3468)
 
 
-def exif(orientation, exposure):
-    """APP1 with just orientation and shutter time in seconds."""
+def exif(orientation, exposure, iso=None):
+    """APP1 with orientation, measured shutter time and optional Pro ISO."""
     if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_000:
         raise ValueError('invalid orientation or shutter time')
-    # IFD0 at 8, EXIF IFD at 38, one unsigned rational at 56.
+    sensitivity = b'' if iso is None else struct.pack('<HHII', 34855, 3, 1, iso)
+    # IFD0 at 8, EXIF IFD at 38, rational follows all entries.
     body = (b'Exif\0\0II' + struct.pack('<HIH', 42, 8, 2)
             + struct.pack('<HHII', 274, 3, 1, orientation)
             + struct.pack('<HHII', 34665, 4, 1, 38)
-            + struct.pack('<IH', 0, 1)
-            + struct.pack('<HHII', 33434, 5, 1, 56)
+            + struct.pack('<IH', 0, 1 + bool(sensitivity))
+            + struct.pack('<HHII', 33434, 5, 1, 56 + len(sensitivity)) + sensitivity
             + struct.pack('<III', 0, exposure, 1_000_000))
     return b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body
 
@@ -106,7 +107,7 @@ def confirmed_frames(mode, log, exposure):
     return int(frames)
 
 
-def acquire(folder, camera, mode, w, h):
+def acquire(folder, camera, mode, w, h, manual=None):
     port, bus, addr, *_ = CAMERAS[camera]
     for part in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'ipa/ipa_camss.so',
                  'ipa/ipa_camss.so.sign', 'camss_ipa_proxy', 'tools/cameras/cams4/still.py'):
@@ -122,7 +123,12 @@ def acquire(folder, camera, mode, w, h):
                LIBCAMERA_PIPELINES_MATCH_LIST='camss',
                LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung')
     options = []
-    if camera in SINGLE:
+    if manual:
+        env.update(LIBCAMERA_LOG_NO_COLOR='1',
+                   LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:DEBUG,IPACamss:INFO')
+        (folder / 'mode.yaml').write_text(manual.script())
+        options.append('--script=mode.yaml')
+    elif camera in SINGLE:
         env.update(LIBCAMERA_CAMSS_CAMERAS=SINGLE[camera], LIBCAMERA_LOG_NO_COLOR='1',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
     elif mode == 'native':
@@ -149,7 +155,10 @@ def acquire(folder, camera, mode, w, h):
     if len(values) != 1 or not re.fullmatch(r'[1-9]\d*', values[0]):
         raise ValueError('missing or ambiguous exposure time')
     exposure = int(values[0])
-    if camera in SINGLE:
+    if manual:
+        manual.confirm(exposure, shot.stdout, shot.stderr)
+        frames = 1
+    elif camera in SINGLE:
         profiles = re.findall(r'Stock tuning /run/a52q-3a/3a-([^\s]+)', shot.stderr)
         if (profiles != [SINGLE[camera] + '-samsung']
                 or shot.stderr.count('Stock 3A daemon, pipeline delay ') != 1
@@ -170,7 +179,7 @@ def acquire(folder, camera, mode, w, h):
     return exposure, frames
 
 
-def develop(folder, w, h, orientation, exposure, dest):
+def develop(folder, w, h, orientation, exposure, dest, iso=None):
     if (folder / 'still.bin').stat().st_size != w * h * 3 // 2:
         raise ValueError('incomplete NV12 picture')
     subprocess.run(['/usr/bin/ffmpeg', '-v', 'error', '-nostdin', '-n', '-threads', '1',
@@ -187,16 +196,27 @@ def develop(folder, w, h, orientation, exposure, dest):
         if src.read(2) != b'\xff\xd9':
             raise ValueError('incomplete JPEG')
         src.seek(2)
-        out.write(b'\xff\xd8' + exif(orientation, exposure))
+        out.write(b'\xff\xd8' + exif(orientation, exposure, iso))
         shutil.copyfileobj(src, out)
         out.flush()
         os.fchmod(out.fileno(), 0o600)
         os.fsync(out.fileno())
 
 
-def capture(camera, output, landscape=False, mode='native'):
+def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso=None,
+            focus=None, kelvin=None):
     if mode != 'native' and camera != 'main':
-        raise ValueError('photo, night and HDR modes require the main camera')
+        raise ValueError('Photo, Night, HDR and Pro require the main camera')
+    manual = None
+    if mode == 'pro':
+        sys.path.insert(0, str(RUNTIME.parent / 'a52-photo-ui'))
+        try:
+            from pro import Shot
+        except ImportError:
+            raise ValueError('Install the Main Pro helper first') from None
+        manual = Shot(shutter, iso, focus, kelvin)
+    elif any(x is not None for x in (shutter, iso, focus, kelvin)):
+        raise ValueError('Manual settings require --mode pro')
     if output.suffix.lower() not in ('.jpg', '.jpeg'):
         raise ValueError('choose a .jpg or .jpeg filename')
     if os.path.lexists(output):
@@ -210,9 +230,10 @@ def capture(camera, output, landscape=False, mode='native'):
     with tempfile.TemporaryDirectory(dir=scratch, prefix='a52-photo-') as tmp, \
             tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as stage:
         folder = Path(tmp)
-        exposure, frames = acquire(folder, camera, mode, w, h)
+        extra = {'manual': manual} if manual else {}
+        exposure, frames = acquire(folder, camera, mode, w, h, **extra)
         dest = Path(stage) / 'new.jpg'
-        develop(folder, w, h, 1 if landscape else orientation, exposure, dest)
+        develop(folder, w, h, 1 if landscape else orientation, exposure, dest, iso)
         os.link(dest, output)
     count = '1 frame' if frames == 1 else f'{frames} frames'
     print(f'Saved {camera} {mode} {w} × {h} JPEG ({count}, {exposure} µs) to {output}')
@@ -221,13 +242,18 @@ def capture(camera, output, landscape=False, mode='native'):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera', choices=CAMERAS, default='main')
-    parser.add_argument('--mode', choices=('native', *HDR_MODE), default='native',
+    parser.add_argument('--mode', choices=('native', 'pro', *HDR_MODE), default='native',
                         help='native (default) uses full resolution. Main camera at 16 MP '
                              'supports photo (1, 3 or 5 frames), night (12 or 6) or HDR (6 in good light).')
+    parser.add_argument('--shutter', type=int, help='Pro shutter denominator, e.g. 50 for 1/50 s')
+    parser.add_argument('--iso', type=int, help='Pro sensitivity, 50, 100, 200, 400 or 800')
+    parser.add_argument('--focus', type=float, help='Pro focus in dioptres, default autofocus')
+    parser.add_argument('--kelvin', type=int, help='Pro white balance preset, default auto')
     parser.add_argument('--landscape', action='store_true', help='leave sensor orientation unchanged')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     try:
-        capture(args.camera, args.output, args.landscape, args.mode)
+        capture(args.camera, args.output, args.landscape, args.mode, shutter=args.shutter,
+                iso=args.iso, focus=args.focus, kelvin=args.kelvin)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Photo failed: {error}\n')
