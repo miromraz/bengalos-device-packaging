@@ -312,7 +312,7 @@ On 25 December, review27 recorded and decoded both five-second MP4s at about 30 
 
 The first app to connect to the September sensor service could see only proximity and wait indefinitely for the accelerometer. On 25 December UTC the A52 reproduced that failure with the old startup script. All four sensors appeared later, but the client received no update. With [56cf3cc](https://github.com/miromraz/bengalos-device-packaging/commit/56cf3ccd94bbe5ea788ebf9998575dea30f1cefc), the first reply included all four and the service announced availability without readings. A client that requested acceleration then received `normal` and `vertical`. Rotation lock stayed on.
 
-The [build script](sensors/build.sh) applies [Jan-Michael Brummer’s discovery change](https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/merge_requests/415) and [Michael McAllister’s availability change](https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/merge_requests/418) to iio-sensor-proxy 3.9. Both are pinned proposals. The A52 keeps its four-second registry delay and board orientation correction. It no longer needs to hide or reannounce sensors through udev.
+The [build script](sensors/build.sh) applies [Jan-Michael Brummer’s discovery change](https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/merge_requests/415) and [Michael McAllister’s availability change](https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/merge_requests/418) to iio-sensor-proxy 3.9. Both are pinned proposals. The [local input driver fix](sensors/input-proximity.patch) lets the last client release the touchscreen’s ear detection device. The A52 keeps its four-second registry delay and board orientation correction. It no longer needs to hide or reannounce sensors through udev.
 
 For a new image, run these steps on an x86-64 build host from this directory immediately after `./prepare.sh recipes` below. Without this step the profile retains the original Debian service and workaround.
 
@@ -332,6 +332,21 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
 The [staging script](sensors/stage.sh) checks the ARM64 output and original profile files. It installs the new executable alongside Debian’s and replaces the old discovery workaround. The [handset check](tests/test-sensor-start.py) uses `--restart-proxy` to restart just the sensor service. Run it under the phone lock when changing the stack. It observes availability before requesting any measurements. It does not change rotation lock.
 
 The installed phone uses separate extensions for the September and December systems. Both selected the correct files in isolated mounts. The December loader resolved the proxy’s dependencies. On 26 December UTC a passive observer on the September system saw all four capabilities at the first bus reply after boot. The service did not restart. A separate timed sleep test stopped the service before suspend and restarted it after wake. All four were present afterwards. Continuous resume, physical screen rotation and compass calibration remain unverified.
+
+On 27 December the December default kept the touchscreen device open after the last proximity request ended. With the new proxy (`8f3e3c3d`) on review27, the device opened and closed with the request. Two clients running as the desktop user then shared it. It stayed open after the first released it and closed when the other disconnected. A physical near/far transition and screen blanking during calls still need testing. September retains the earlier proxy.
+
+The [proximity test](tests/test-proximity.py) uses a private bus, two clients and the upstream mock input device. Its recorded switch bitmap needs padding to match the 64-bit driver. With the old binary the final release left one device descriptor open. With the fix, releasing the first client kept the second connected. The final release and a separate disconnect each closed the device.
+
+Run this in a 64-bit native test build with PyGObject, python3-dbusmock and umockdev. Set `src` to the patched source and `proxy` to the native executable.
+
+```sh
+data=$src/tests/input-proximity-data
+bitmap=$(mktemp)
+trap 'rm -f "$bitmap"' EXIT
+sed 's/ 4 \([0-9A-F]*\)$/ 8 \100000000/' "$data/ioctl" >"$bitmap"
+dbus-run-session -- umockdev-run -d "$data/device" -i "/dev/input/event4=$bitmap" -- \
+  python3 tests/test-proximity.py "$proxy"
+```
 
 Use `--observe-boot` for a passive startup check. Start it before the sensor service acquires its bus name. It waits for the desktop to start the service and exits after checking the first and settled replies. It does not claim a sensor. The [OBS source recipe](obs/PACKAGING.md) is a draft for building the proxy separately. It has not produced an installable package.
 

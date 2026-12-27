@@ -62,9 +62,14 @@ dpkg-source -b iio-sensor-proxy-a52q-3.9
 ```
 
 Review only the resulting .dsc and the two tarballs it names as potential
-OBS inputs. The script selects the upstream Git archive, two named diffs
-and explicit packaging files. Keep the device overlay, firmware, camera
+OBS inputs. The script selects the upstream Git archive, two named diffs,
+the [input driver fix](../sensors/input-proximity.patch) and explicit packaging files. Keep the device overlay, firmware, camera
 material, keys, logs and local worktrees out of the source package.
+
+On 27 December the offline check applied and removed all three patches.
+The proxy, discovery test and input driver matched their expected hashes.
+The [input driver fix](../sensors/input-proximity.patch) is local. The A52
+uses a separately cross-built binary. There is still no OBS package.
 
 ## Provenance and activation
 
