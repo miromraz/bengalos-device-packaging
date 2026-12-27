@@ -22,6 +22,9 @@ CHOICES = (('Main · 64 MP', 'main', None),
            ('Front · 32 MP', 'front', None),
            ('Main Photo · 16 MP', 'main', 'photo'),
            ('Main Night · 16 MP', 'main', 'night'))
+HDR_SERVICE = Path('/usr/lib/systemd/system/a52q-mf@.service.d/50-a52q-hdr.conf')
+if HDR_SERVICE.is_file():
+    CHOICES += (('Main HDR · 16 MP', 'main', 'hdr'),)
 WIDTH, HEIGHT = 360, 480
 
 
@@ -174,6 +177,8 @@ class Photo(Gtk.Application):
             print(type(exc).__name__, str(exc).splitlines()[:1], flush=True)
             text = ('Could not save. Check free space and close other camera apps.'
                     if capture else 'Preview unavailable. Close other camera apps and try again.')
+            if capture and self.capture_mode == 'hdr':
+                text = 'HDR could not save. Try Photo or Night instead.'
         GLib.idle_add(self.finished, text)
 
     def update(self, pixels):
@@ -193,7 +198,8 @@ class Photo(Gtk.Application):
             if self.last is not None:
                 fresh = self.fresh()
                 self.shutter.set_sensitive(fresh)
-                self.status.set_text('Hold upright · Flash off' if fresh else 'Waiting for preview…')
+                hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
+                self.status.set_text(hint if fresh else 'Waiting for preview…')
         return True
 
     def finished(self, text):

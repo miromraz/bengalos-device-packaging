@@ -12,9 +12,11 @@ import traceback
 from unittest.mock import patch
 
 night = sys.argv[1:] == ['--installed-night']
-device = night or sys.argv[1:] == ['--installed']
+hdr = sys.argv[1:] == ['--installed-hdr']
+binned = night or hdr
+device = binned or sys.argv[1:] == ['--installed']
 if not __debug__ or not (device or len(sys.argv) == 1):
-    raise SystemExit('Run without optimization and with no arguments, --installed or --installed-night')
+    raise SystemExit('Run without optimization and with no arguments, --installed, --installed-hdr or --installed-night')
 if device:
     assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
     tmp = Path(os.environ['TMPDIR']).resolve()
@@ -24,7 +26,13 @@ if device:
 
 base = Path.home() / '.local/lib/a52-photo-ui'
 sys.path.insert(0, str(base))
-import a52_photo as photo
+if device:
+    import a52_photo as photo
+else:
+    # Simulate the installed December service marker only.
+    real_is_file = Path.is_file
+    with patch.object(Path, 'is_file', lambda p: p.name == '50-a52q-hdr.conf' or real_is_file(p)):
+        import a52_photo as photo
 
 real_view = photo.viewfinder
 real_save = photo.save
@@ -32,9 +40,9 @@ real_run = photo.gst_run.run
 running = False
 seen, saved, steps = [], [], []
 # Picker index, lens and helper mode. Hardware runs take just the requested shot.
-shots = [(1, 'front', None), (0, 'main', None), (2, 'main', 'photo'), (3, 'main', 'night')]
+shots = [(1, 'front', None), (0, 'main', None), (2, 'main', 'photo'), (3, 'main', 'night'), (4, 'main', 'hdr')]
 if device:
-    shots = shots[-1:] if night else shots[:1]
+    shots = shots[-1:] if hdr else shots[3:4] if night else shots[:1]
 app = photo.Photo()
 started = time.monotonic()
 
@@ -70,23 +78,24 @@ def verify_jpeg(output, report):
     frame, = info['frames']
     assert stream['codec_name'] == 'mjpeg'
     dims = (stream['width'], stream['height'])
-    assert dims == ((4624, 3468) if night else (6528, 4896))
+    assert dims == ((4624, 3468) if binned else (6528, 4896))
     # FFmpeg 8.1 consumes Orientation to make a display matrix and prefixes
     # ExposureTime with the IFD name. Read the original orientation directly.
     with output.open('rb') as image:
         assert image.read(12) == b'\xff\xd8\xff\xe1\x00HExif\0\0'
         tiff = image.read(64)
     assert struct.unpack_from('<2sHIH', tiff) == (b'II', 42, 8, 2)
-    assert struct.unpack_from('<HHII', tiff, 10) == (274, 3, 1, 6 if night else 8)
+    assert struct.unpack_from('<HHII', tiff, 10) == (274, 3, 1, 6 if binned else 8)
     tags = frame['tags']
     stamp = tags.get('ExifIFD/ExposureTime') or tags['ExposureTime']
     numerator, denominator = map(int, stamp.split(':'))
     assert 0 < numerator <= 10 * denominator
     exposure = round(numerator * 1_000_000 / denominator)
     stats = []
-    if night:
-        match = re.match(r'Saved main night 4624 × 3468 JPEG \((6|12) frames, (\d+) µs\) to ', report)
-        assert match and int(match[2]) == exposure
+    if binned:
+        name = 'hdr' if hdr else 'night'
+        match = re.match(rf'Saved main {name} 4624 × 3468 JPEG \((6|12) frames, (\d+) µs\) to ', report)
+        assert match and int(match[2]) == exposure and (not hdr or match[1] == "6")
         # Sample the decoded JPEG luma plane in memory, before display rotation.
         gray = subprocess.check_output([
             'ffmpeg', '-v', 'error', '-nostdin', '-threads', '1', '-filter_threads', '1',
@@ -97,7 +106,7 @@ def verify_jpeg(output, report):
         sample = sorted(gray[::37])
         stats = [f'frames={match[1]}', f'gray_median={sample[len(sample) // 2]}',
                  f'gray_p99={sample[len(sample) * 99 // 100]}']
-    print('Night' if night else 'Front', 'JPEG', f'{dims[0]},{dims[1]}',
+    print('HDR' if hdr else 'Night' if night else 'Front', 'JPEG', f'{dims[0]},{dims[1]}',
           'mode 0600', f'exposure_us={exposure}', *stats)
 
 
@@ -148,7 +157,7 @@ def drive():
                 print('Simulating focus on mapped window')
                 app.window.is_active = lambda: True
             assert not seen and not saved
-            if night:
+            if binned:
                 app.lens.set_selected(shots[0][0])
             app.shutter.emit('clicked')
             assert not app.shutter.get_sensitive()
@@ -205,7 +214,7 @@ with tempfile.TemporaryDirectory(dir=tmp if device else None) as work:
     assert app.run([]) == 0
     assert steps[-1:] == ['done'], steps
     if device:
-        assert seen == (['main'] if night else ['main', 'front'])
+        assert seen == (['main'] if binned else ['main', 'front'])
     else:
-        assert seen == ['main', 'front', 'front', 'front', 'main', 'main', 'main']
+        assert seen == ['main', 'front', 'front', 'front', 'main', 'main', 'main', 'main']
     print('PASS', steps, seen, saved)

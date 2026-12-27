@@ -17,7 +17,7 @@ CAMERAS = {
     'main': ('ac4a000', '2d', 9248, 6936, 6),
     'front': ('ac4b000', '1a', 6528, 4896, 8),
 }
-HDR_MODE = {'photo': 0, 'night': 4}
+HDR_MODE = {'photo': 0, 'night': 4, 'hdr': 2}
 PHOTO_SIZE = (4624, 3468)
 
 
@@ -35,6 +35,34 @@ def exif(orientation, exposure):
     return b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body
 
 
+def confirmed_hdr(kind, log, exposure):
+    """The driver can finish a successful request after falling back to one exposure."""
+    if kind != 0x63:
+        raise ValueError('ordinary HDR needs a brighter scene, try Photo or Night')
+    if ('Sensor delays: exposure 3, gain 3 frames' not in log
+            or 'without HDR' in log or 'No HDR' in log or 'library error' in log
+            or 'MFNR photo:' in log or 'Night photo:' in log):
+        raise ValueError('HDR unavailable or incomplete')
+    events = re.findall(r'HDR photo: ([^\n]*)', log)
+    if len(events) != 9:
+        raise ValueError('expected one complete HDR sequence')
+    plan = re.fullmatch(r'type 0x0?63, EV 0 of ([0-9.]+) ms, gain [0-9.]+, EV -2 of '
+                        r'[0-9.]+ ms, gain [0-9.]+, EV 1 of [0-9.]+ ms, gain [0-9.]+, EV 0 of 3 raws',
+                        events[0])
+    if not plan or abs(float(plan[1]) * 1000 - exposure) > 1:
+        raise ValueError('wrong HDR plan or reference exposure')
+    previous = -1
+    for n, ev in enumerate((0, 0, 0, 0, -2, 1)):
+        raw = re.match(r'raw (\d+), frame (\d+), EV (-?\d+): \d+ ms, level ', events[n+1])
+        if not raw or int(raw[1]) != n or int(raw[3]) != ev or int(raw[2]) - previous < (3 if ev else 1):
+            raise ValueError('missing or out-of-order HDR frame')
+        previous = int(raw[2])
+    if not (re.fullmatch(r'merged in \d+ ms', events[-2])
+            and re.fullmatch(r'finished \d+ ms after its first frame', events[-1])):
+        raise ValueError('HDR merge was not confirmed')
+    return 6
+
+
 def confirmed_frames(mode, log, exposure):
     """Check the decision and the completed image path in the pinned CAMSS runtime."""
     if ('Stock 3A daemon, pipeline delay ' not in log
@@ -47,6 +75,8 @@ def confirmed_frames(mode, log, exposure):
     if len(choices) != 1:
         raise ValueError('expected one photo decision')
     kind = int(choices[0], 16)
+    if mode == 'hdr':
+        return confirmed_hdr(kind, log, exposure)
     icp = log.count('ICP still: gain ')
     if mode == 'photo' and kind == 0:
         if icp != 1 or ' photo: ' in log:
@@ -94,6 +124,10 @@ def acquire(folder, camera, mode, w, h):
         env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock',
                    LIBCAMERA_CAMSS_PHOTO='auto', LIBCAMERA_A52Q_IPE='multi',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
+        if mode == 'hdr':
+            # Avoid reusing the short exposure for the bright frame.
+            env['LIBCAMERA_CAMSS_SENSOR_DELAYS'] = '3,3'
+            env['LIBCAMERA_LOG_NO_COLOR'] = '1'
         (folder / 'mode.yaml').write_text(f'frames:\n  - 0:\n      HdrMode: {HDR_MODE[mode]}\n')
         options.append('--script=mode.yaml')
     camera_id = f'/base/soc@0/cci@{port}/i2c-bus@0/camera@{addr}'
@@ -145,7 +179,7 @@ def develop(folder, w, h, orientation, exposure, dest):
 
 def capture(camera, output, landscape=False, mode='native'):
     if mode != 'native' and camera != 'main':
-        raise ValueError('photo and night modes require the main camera')
+        raise ValueError('photo, night and HDR modes require the main camera')
     if output.suffix.lower() not in ('.jpg', '.jpeg'):
         raise ValueError('choose a .jpg or .jpeg filename')
     if os.path.lexists(output):
@@ -172,7 +206,7 @@ if __name__ == '__main__':
     parser.add_argument('--camera', choices=CAMERAS, default='main')
     parser.add_argument('--mode', choices=('native', *HDR_MODE), default='native',
                         help='native (default) uses full resolution. Main camera at 16 MP '
-                             'supports photo (1, 3 or 5 frames) and night (12 or 6 in low light).')
+                             'supports photo (1, 3 or 5 frames), night (12 or 6) or HDR (6 in good light).')
     parser.add_argument('--landscape', action='store_true', help='leave sensor orientation unchanged')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()

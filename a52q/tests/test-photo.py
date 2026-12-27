@@ -29,6 +29,14 @@ Night photo: merged in 1001 ms
 ''' + ICP
 
 
+HDR = (METER + """Sensor delays: exposure 3, gain 3 frames
+Photo type 0x063 at lux 370
+HDR photo: type 0x063, EV 0 of 20.0238 ms, gain 10, EV -2 of 20.0238 ms, gain 2.5, EV 1 of 20.0238 ms, gain 20, EV 0 of 3 raws
+""" + ''.join(f'HDR photo: raw {i}, frame {i*3}, EV {ev}: {i*50} ms, level 10, 1 of the first\n'
+             for i, ev in enumerate((0, 0, 0, 0, -2, 1))) +
+       'HDR photo: merged in 800 ms\nHDR photo: finished 6000 ms after its first frame\n')
+
+
 class Photo(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -68,7 +76,7 @@ class Photo(unittest.TestCase):
         with patch.dict(capture.__globals__, RUNTIME=self.root):
             with self.assertRaisesRegex(ValueError, 'runtime'):
                 capture('main', self.target)
-        for mode in ('photo', 'night'):
+        for mode in ('photo', 'night', 'hdr'):
             with self.assertRaisesRegex(ValueError, 'main camera'):
                 capture('front', self.target, mode=mode)
 
@@ -126,6 +134,7 @@ class Photo(unittest.TestCase):
             self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
             self.assertEqual(env['LIBCAMERA_CAMSS_3A_SOCKET'], '/run/a52q-night/3a-samsung.sock')
             self.assertEqual(env['LIBCAMERA_CAMSS_PHOTO'], 'auto')
+            self.assertEqual(env.get('LIBCAMERA_CAMSS_SENSOR_DELAYS'), '3,3' if mode == 'hdr' else None)
             self.assertEqual(env['LIBCAMERA_A52Q_IPE'], 'multi')
             self.assertIn('IPACamss:INFO', env['LIBCAMERA_LOG_LEVELS'])
             self.assertIn('--script=mode.yaml', cmd)
@@ -142,6 +151,7 @@ class Photo(unittest.TestCase):
                                            ('photo', 0, 3, 80001, THREE),
                                            ('photo', 0, 5, 80001, five),
                                            ('night', 4, 12, 250330, NIGHT),
+                                           ('hdr', 2, 6, 20023, HDR),
                                            ('night', 4, 6, 250330, NIGHT.replace('12 frames', '6 frames'))]:
             with self.subTest(mode=mode, count=count), patch('subprocess.run', side_effect=camera), \
                     redirect_stdout(StringIO()) as out:
@@ -155,6 +165,15 @@ class Photo(unittest.TestCase):
                     self.assertAlmostEqual(float(exif.get_ifd(34665)[33434]), us / 1e6)
                 self.target.unlink()
                 self.assertEqual(list(self.root.iterdir()), [runtime])
+
+    def test_reject_hdr(self):
+        for log in (HDR.replace('0x063', '0x0a2'), HDR.replace('EV 1:', 'EV -2:'),
+                    HDR.replace('frame 15', 'frame 12'), HDR.replace('frame 15', 'frame 14'), HDR.replace('raw 2', 'raw 1'),
+                    HDR.replace('3, gain 3', '2, gain 2'), HDR.replace('20.0238', '20.1'),
+                    HDR.replace('merged in', 'library error 24, taking the picture without HDR'),
+                    HDR.replace('finished', 'aborted'), HDR * 2, HDR + 'MFNR photo:', NIGHT):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                tool['confirmed_frames']('hdr', log, 20023)
 
     def test_reject_unconfirmed(self):
         runtime = self.runtime()
