@@ -12,6 +12,7 @@ gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, GLib, Gtk
 
 from frame_picker import FramePicker
+from media_review import Review
 import gst_run
 import gyro_record
 import recorder
@@ -29,7 +30,6 @@ class Video(Gtk.Application):
         self.frame = None
         self.closing = False
         self.inhibitor = 0
-        self.last_clip = None
 
     def do_activate(self):
         if self.window:
@@ -79,16 +79,22 @@ class Video(Gtk.Application):
         self.button.connect('clicked', self.tap)
         for widget in (self.picture, self.status, self.button):
             body.append(widget)
-        self.library = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.library = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
+        self.review = Review('Play last clip', 'Livi', 'org.sigxcpu.Livi.desktop')
+        self.review.connect('clicked', self.play_clip)
+        self.library.append(self.review)
+        frames = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.library.append(frames)
         self.browse = Gtk.Button(label='Open video')
         self.browse.set_tooltip_text('Save a photo from a video')
         self.browse.connect('clicked', self.choose_clip)
         self.last = Gtk.Button(label='Frames from last clip')
         self.last.set_visible(False)
-        self.last.connect('clicked', lambda *_: self.open_clip(self.last_clip))
+        self.review.bind_property('visible', self.last, 'visible')
+        self.last.connect('clicked', self.last_frames)
         for button in (self.browse, self.last):
             button.set_size_request(-1, 44)
-            self.library.append(button)
+            frames.append(button)
         body.append(self.library)
         self.recovery = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=Gtk.Align.CENTER)
         self.clips = Gtk.DropDown()
@@ -168,6 +174,18 @@ class Video(Gtk.Application):
             GLib.idle_add(self.finished, None, 'Recovery failed. ' + tip)
         else:
             GLib.idle_add(self.finished, output, None)
+
+    @property
+    def last_clip(self):
+        return self.review.path
+
+    def last_frames(self, *_):
+        if self.mode == 'idle' and not self.closing and self.review.available(self.status):
+            self.open_clip(self.last_clip)
+
+    def play_clip(self, *_):
+        if self.mode == 'idle' and not self.closing:
+            self.review.open_saved(self.window, self.status)
 
     def choose_clip(self, *_):
         dialog = Gtk.FileDialog(title='Choose a video for frame capture')
@@ -368,8 +386,7 @@ class Video(Gtk.Application):
         if error:
             self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
         elif output:
-            self.last_clip = output
-            self.last.set_visible(True)
+            self.review.saved(output)
             self.status.set_text(f'Saved in {output.parent.name}\n{output.name}')
         else:
             self.status.set_text('Camera off')

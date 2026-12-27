@@ -14,6 +14,7 @@ gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, GLib, Gtk
 
 import gst_run
+from media_review import Review
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
 LENSES = {'main': ('ac4a000', '2d'), 'front': ('ac4b000', '1a')}
@@ -97,11 +98,17 @@ class Photo(Gtk.Application):
         self.shutter.add_css_class('pill')
         self.shutter.add_css_class('suggested-action')
         self.shutter.connect('clicked', self.tap)
-        for widget in (self.preview, self.status, self.shutter):
+        self.review = Review('View photo', 'Loupe', 'org.gnome.Loupe.desktop')
+        self.review.connect('clicked', self.view_photo)
+        for widget in (self.preview, self.status, self.shutter, self.review):
             box.append(widget)
         self.window.set_child(box)
         self.window.present()
         GLib.timeout_add(60, self.display)
+
+    def view_photo(self, *_):
+        if self.mode == 'idle' and not self.closing:
+            self.review.open_saved(self.window, self.status)
 
     def watch(self, window):
         window.get_surface().connect('notify::state', self.surface)
@@ -153,6 +160,7 @@ class Photo(Gtk.Application):
             self.halt('shutter', 'Hold still…')
 
     def open_preview(self):
+        self.review.set_visible(False)
         self.controls(False)
         _, self.camera, self.capture_mode = CHOICES[self.lens.get_selected()]
         self.stop = threading.Event()
@@ -163,7 +171,7 @@ class Photo(Gtk.Application):
         threading.Thread(target=self.worker, args=(False,)).start()
 
     def worker(self, capture):
-        text = None
+        output = text = None
         try:
             if capture:
                 output = save(self.camera, self.capture_mode)
@@ -179,7 +187,7 @@ class Photo(Gtk.Application):
                     if capture else 'Preview unavailable. Close other camera apps and try again.')
             if capture and self.capture_mode == 'hdr':
                 text = 'HDR could not save. Try Photo or Night instead.'
-        GLib.idle_add(self.finished, text)
+        GLib.idle_add(self.finished, text, output)
 
     def update(self, pixels):
         self.frame = (time.monotonic(), pixels)
@@ -202,7 +210,7 @@ class Photo(Gtk.Application):
                 self.status.set_text(hint if fresh else 'Waiting for preview…')
         return True
 
-    def finished(self, text):
+    def finished(self, text, output=None):
         self.preview.set_paintable(None)
         self.last = self.frame = None
         if not text and not self.closing and self.window.is_active():
@@ -217,6 +225,10 @@ class Photo(Gtk.Application):
         self.mode = 'idle'
         self.shutter.set_label('Open camera')
         self.controls(True)
+        if output:
+            self.review.saved(output)
+        else:
+            self.review.set_visible(self.review.path is not None)
         self.status.set_text(text or 'Camera off')
         if self.closing:
             self.window.close()

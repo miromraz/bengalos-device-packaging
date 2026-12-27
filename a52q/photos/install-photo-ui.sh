@@ -9,9 +9,9 @@ dest=$HOME/.local/lib/a52-photo-ui
 desktop=$HOME/.local/share/applications/org.a52q.Photo.desktop
 mkdir -p "${desktop%/*}" "${dest%/*}"
 mkdir "$dest"
-trap 'rm -f -- "$dest"/{a52_photo.py,gst_run.py,org.a52q.Photo.desktop}; rmdir "$dest"' EXIT
+trap 'rm -f -- "$dest"/{a52_photo.py,gst_run.py,media_review.py,org.a52q.Photo.desktop}; rmdir "$dest"' EXIT
 install -m700 a52_photo.py "$dest"
-install -m600 ../recording/gst_run.py "$dest"
+install -m600 ../recording/{gst_run,media_review}.py "$dest"
 entry=$dest/org.a52q.Photo.desktop
 sed "s|^Exec=.*|Exec=$dest/a52_photo.py|" org.a52q.Photo.desktop > "$entry"
 desktop-file-validate "$entry"
