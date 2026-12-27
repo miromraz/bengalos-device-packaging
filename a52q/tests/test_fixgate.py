@@ -9,7 +9,7 @@ import types
 gi = types.ModuleType("gi")
 gi.require_version = lambda *_: None
 gi.repository = types.ModuleType("gi.repository")
-for n in ("Qmi", "Qrtr", "GLib", "Gio"):
+for n in ("Qmi", "Qrtr", "GLib", "GLibUnix"):
     setattr(gi.repository, n, None)
 sys.modules.update({"gi": gi, "gi.repository": gi.repository})
 profile = Path(__file__).resolve().parents[1] / "device-a52q"

@@ -5,6 +5,5 @@ After=rmtfs.service qrtr-ns.service ModemManager.service
 Requires=a52q-gnss.socket
 
 [Service]
-# Socket-activated by geoclue connecting; the engine stops again 2 min after the
-# last client leaves.
+# Socket activation. Keep one session across brief client handoffs.
 ExecStart=/usr/lib/bengalos-a52q/loc-follow.py

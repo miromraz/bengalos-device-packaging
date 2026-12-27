@@ -6,7 +6,7 @@ Socket-activated by a52q-gnss.socket: owns one QMI LOC client for the whole
 start -> register -> listen lifecycle (a LOC session dies with the client that
 started it, which is why qmicli cannot do this), writes filtered NMEA to
 the connected clients, and stops the engine IDLE_EXIT seconds after the last
-client leaves. Shared with the Pixel 4a port. On modem silence it stops the
+client leaves. Based on the shared Pixel 4a bridge. On modem silence it stops the
 session so the next socket connection starts a fresh one.
 
 SET_NMEA_TYPES -> START(session 0x10) -> REGISTER_EVENTS(NMEA) as in
@@ -16,15 +16,16 @@ A52 bridge. "none" also allows positioning requests from the network.
 import os
 import re
 import signal
+import socket
 import sys
 
 import gi
 gi.require_version("Qmi", "1.0")
 gi.require_version("Qrtr", "1.0")
-from gi.repository import Qmi, Qrtr, GLib, Gio  # noqa: E402
+from gi.repository import Qmi, Qrtr, GLib, GLibUnix  # noqa: E402
 
 SESSION_ID = 0x10   # ModemManager's DEFAULT_LOC_SESSION_ID
-IDLE_EXIT = 120     # seconds without clients before the engine is stopped
+IDLE_EXIT = 5       # allow a short handoff between location clients
 SILENT_EXIT = 30    # seconds without NMEA (one batch a second) before giving up
 # GGA fix quality that is a real position: GPS, DGPS, RTK fixed, RTK float.
 # Not 0 (none), 6 (estimated/dead reckoning), 7 (manual), 8 (simulation).
@@ -85,11 +86,13 @@ class FixGate:
 
 class LocServer:
     def __init__(self):
-        self.conns = set()
+        self.conns = {}
+        self.listener = None
+        self.accept_watch = self.idle_timer = None
+        self.idle_expired = False
         self.loop = GLib.MainLoop()
         self.device = self.client = None
         self.stopping = False
-        self.idle_for = 0
         self.gate = FixGate()
         self.fixed = False
         self.rc = 0
@@ -100,12 +103,8 @@ class LocServer:
         if os.environ.get("LISTEN_FDS") != "1" or os.environ.get("LISTEN_PID") != str(os.getpid()):
             log("must be started by a52q-gnss.socket")
             return 1
-        service = Gio.SocketService.new()
-        service.add_socket(Gio.Socket.new_from_fd(3), None)
-        service.connect("incoming", self.on_incoming)
-        service.start()
-
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.shutdown)
+        self.listen(socket.socket(fileno=3))
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.shutdown)
         GLib.timeout_add_seconds(10, self.on_idle_check)
 
         _, node_id = Qrtr.get_node_for_uri("qrtr://0")
@@ -114,30 +113,67 @@ class LocServer:
         return self.rc
 
     # ---- clients ----
-    def on_incoming(self, _service, conn, _src):
-        conn.get_socket().set_timeout(5)  # drop a client that never reads
-        self.conns.add(conn)
-        return True  # keep the connection; we own its lifetime
+    def listen(self, listener):
+        self.listener = listener
+        listener.setblocking(False)
+        self.accept_watch = GLibUnix.fd_add_full(
+            GLib.PRIORITY_DEFAULT, listener.fileno(), GLib.IOCondition.IN, self.on_incoming)
+        self.arm_idle()
+
+    def arm_idle(self):
+        if not self.conns and not self.stopping and self.idle_timer is None:
+            self.idle_timer = GLib.timeout_add(IDLE_EXIT * 1000, self.on_idle_timeout)
+
+    def on_incoming(self, _fd, _condition, *_):
+        try:
+            conn, _ = self.listener.accept()
+        except (BlockingIOError, ConnectionAbortedError):
+            return GLib.SOURCE_CONTINUE
+        except OSError as e:
+            self.fail("GNSS accept", e.strerror)
+            self.accept_watch = None
+            return GLib.SOURCE_REMOVE
+        conn.setblocking(False)
+        closed = GLib.IOCondition.HUP | GLib.IOCondition.ERR | GLib.IOCondition.NVAL
+        self.conns[conn] = GLibUnix.fd_add_full(
+            GLib.PRIORITY_DEFAULT, conn.fileno(), closed, self.on_disconnect, conn)
+        if self.idle_timer is not None:
+            GLib.source_remove(self.idle_timer)
+            self.idle_timer = None
+        self.idle_expired = False
+        return GLib.SOURCE_CONTINUE
+
+    def on_disconnect(self, _fd, _condition, conn):
+        self.conns.pop(conn)
+        conn.close()
+        self.arm_idle()
+        return GLib.SOURCE_REMOVE
 
     def broadcast(self, line):
         data = (line.rstrip("\r\n") + "\r\n").encode()
-        for c in list(self.conns):
-            # ponytail: sync write; a few tiny lines per second on a local socket
+        for conn in list(self.conns):
+            # One slow reader must not stall QMI or other clients. Drop it
+            # on backpressure instead of sending a partial sentence later.
             try:
-                c.get_output_stream().write_all(data, None)
-            except GLib.Error:
-                self.conns.discard(c)
-                c.close(None)
+                conn.sendall(data)
+            except OSError:
+                GLib.source_remove(self.conns[conn])
+                self.on_disconnect(None, None, conn)
+
+    def on_idle_timeout(self):
+        self.idle_timer = None
+        if not self.conns:
+            # START and REGISTER may still be in flight. Finish the setup
+            # chain before sending STOP, unless a new client cancels idle.
+            self.idle_expired = True
+            if self.last_nmea is not None:
+                log("no clients, stopping the engine")
+                self.shutdown()
+        return GLib.SOURCE_REMOVE
 
     def on_idle_check(self):
-        # a departed client is only noticed on the next write (every second)
         if self.last_nmea is not None and GLib.get_monotonic_time() / 1e6 - self.last_nmea >= SILENT_EXIT:
             log(f"modem: no NMEA for {SILENT_EXIT} s, stopping the engine")
-            self.shutdown()
-            return GLib.SOURCE_REMOVE
-        self.idle_for = 0 if self.conns else self.idle_for + 10
-        if self.idle_for >= IDLE_EXIT:
-            log("no clients, stopping the engine")
             self.shutdown()
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
@@ -182,6 +218,8 @@ class LocServer:
         self.client.set_engine_lock(i, 10, None, self.on_engine_lock)
 
     def on_engine_lock(self, _src, res):
+        if self.stopping:
+            return
         try:
             self.client.set_engine_lock_finish(res).get_result()
         except GLib.Error as e:
@@ -192,6 +230,8 @@ class LocServer:
         self.client.set_nmea_types(i, 10, None, self.on_nmea_types)
 
     def on_nmea_types(self, _src, res):
+        if self.stopping:
+            return
         try:
             self.client.set_nmea_types_finish(res).get_result()
         except GLib.Error as e:
@@ -204,6 +244,8 @@ class LocServer:
         self.client.start(i, 10, None, self.on_start)
 
     def on_start(self, _src, res):
+        if self.stopping:
+            return
         try:
             self.client.start_finish(res).get_result()
         except GLib.Error as e:
@@ -213,6 +255,8 @@ class LocServer:
         self.client.register_events(i, 10, None, self.on_register)
 
     def on_register(self, _src, res):
+        if self.stopping:
+            return
         try:
             self.client.register_events_finish(res).get_result()
         except GLib.Error as e:
@@ -220,6 +264,8 @@ class LocServer:
         self.client.connect("nmea", self.on_nmea)
         self.last_nmea = GLib.get_monotonic_time() / 1e6
         log("GNSS engine running")
+        if self.idle_expired:
+            self.shutdown()
 
     def on_nmea(self, _client, out):
         # libqmi's GI getter returns either the string or (ok, string)
@@ -245,6 +291,14 @@ class LocServer:
         if self.stopping:
             return GLib.SOURCE_REMOVE
         self.stopping = True
+        # Stop accepting before the asynchronous STOP. systemd owns the
+        # listener and will pass queued connections to the next service.
+        if self.accept_watch is not None:
+            GLib.source_remove(self.accept_watch)
+            self.accept_watch = None
+        if self.idle_timer is not None:
+            GLib.source_remove(self.idle_timer)
+            self.idle_timer = None
         if self.client is None:
             self.quit()
             return GLib.SOURCE_REMOVE
@@ -255,11 +309,22 @@ class LocServer:
 
     def on_stop(self, _src, res):
         try:
-            self.client.stop_finish(res)
-        except GLib.Error:
-            pass
+            self.client.stop_finish(res).get_result()
+            log("GNSS stop acknowledged")
+        except GLib.Error as e:
+            log(f"LOC stop failed: {e.message}")
+            self.rc = 1
         self.device.release_client(self.client, Qmi.DeviceReleaseClientFlags.RELEASE_CID,
-                                   10, None, lambda _s, _r: self.quit())
+                                   10, None, self.on_release)
+
+    def on_release(self, _src, res):
+        try:
+            if not self.device.release_client_finish(res):
+                self.rc = 1
+        except GLib.Error as e:
+            log(f"LOC release failed: {e.message}")
+            self.rc = 1
+        self.quit()
 
     def quit(self):
         if self.loop.is_running():
