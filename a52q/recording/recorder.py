@@ -73,6 +73,7 @@ class VideoPhotos:
         self.closed = self.busy = False
         self.job = None
         self.saved = []
+        self.failed = 0
 
     def request(self):
         with self.lock:
@@ -84,6 +85,8 @@ class VideoPhotos:
 
     def _done(self, path):
         with self.lock:
+            if path is None:
+                self.failed += 1
             self.busy = False
         self.notify(path)
 
@@ -122,9 +125,13 @@ class VideoPhotos:
             pass
         self._done(path)
 
-    def finish(self):
+    def close_requests(self):
+        # Serialize with the GTK thread before the final appsink pull.
         with self.lock:
             self.closed = True
+
+    def finish(self):
+        self.close_requests()
         if self.job:
             self.job.join()
         if self.requested.is_set():

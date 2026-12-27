@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert save.called == (failure == 'storage')
         else:
             shots.finish()
-        assert results == [None] and not shots.saved
+        assert results == [None] and not shots.saved and shots.failed == 1
 
     stop = threading.Event()
     results = []

@@ -7,7 +7,7 @@ import subprocess as sp
 import sys
 import time
 
-if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro']):
+if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro'], ['--quick-stop']):
     raise SystemExit('Specify simulate or --installed inside a private display')
 device = sys.argv[1] != 'simulate'
 here = Path.cwd()
@@ -70,7 +70,8 @@ wait_for(app.window.is_active, 5)
 lens = sys.argv[1][2:] if sys.argv[1] in ('--front', '--wide', '--macro') else 'main'
 app.camera.set_selected(tuple(recorder.CAMERAS).index(lens))
 assert app.lens == lens
-height = 2160 if device and lens == 'main' else 1080
+quick_stop = sys.argv[1] == '--quick-stop'
+height = 2160 if device and lens == 'main' and not quick_stop else 1080
 width = height * 16 // 9
 app.resolution.set_selected(int(height == 2160))
 assert not app.shutter.get_visible()
@@ -91,11 +92,28 @@ photo, = pictures().glob('*.jpg')
 assert photo.stat().st_mode & 0o777 == 0o600
 assert not list(app.video_folder().glob('*.mp4'))
 print('PASS JPEG while recording ms', round(1000 * (time.monotonic() - pressed)))
+if quick_stop:
+    # Save one more normally. Accept the final press and Stop in a single
+    # GTK dispatch without leaving the main loop a chance to process events.
+    app.shutter.emit('clicked')
+    wait_for(lambda: app.shutter.get_sensitive(), 8)
+    assert app.photo_note == 'Photo saved' and len(app.shots.saved) == 2
 wait_for(lambda: time.monotonic() - pressed >= 2.4, 4)
 assert app.mode == 'recording' and app.button.get_sensitive()
+session = app.shots
+if quick_stop:
+    app.shutter.emit('clicked')
+    assert not app.shutter.get_sensitive()
 app.button.emit('clicked')
 wait_for(lambda: app.mode == 'idle', 20)
-assert not app.shutter.get_visible() and app.best.path == photo and app.best.get_visible()
+assert not app.shutter.get_visible() and app.best.get_visible()
+assert app.best.path == session.saved[-1] and session.failed == 0
+assert len(session.saved) == (3 if quick_stop else 1)
+assert len(set(session.saved)) == len(session.saved)
+assert set(pictures().glob('*.jpg')) == set(session.saved)
+if quick_stop:
+    assert '3 photos saved' in app.status.get_text()
+    print('PASS three photos including final shutter and stop')
 clip, = app.video_folder().glob('*.mp4')
 assert app.last_clip == clip and clip.stat().st_mode & 0o777 == 0o600
 assert not list(app.video_folder().glob('*.mkv'))
@@ -108,9 +126,11 @@ def inspect(path):
         'stream=codec_name,width,height,nb_read_frames,channels', '-of', 'json', path]))['streams']
 
 
-image, = inspect(photo)
-assert (image['codec_name'], image['width'], image['height'], int(image['nb_read_frames'])) == (
-    'mjpeg', height, width, 1)
+for saved in session.saved:
+    assert saved.stat().st_mode & 0o777 == 0o600
+    image, = inspect(saved)
+    assert (image['codec_name'], image['width'], image['height'], int(image['nb_read_frames'])) == (
+        'mjpeg', height, width, 1)
 print('PASS upright JPEG', height, width)
 if device:
     stream, video, audio = recorder.probe(str(clip))

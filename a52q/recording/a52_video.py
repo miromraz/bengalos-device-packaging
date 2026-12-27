@@ -493,25 +493,34 @@ class Video(Gtk.Application):
         self.choices(True)
         self.library.set_visible(True)
         self.refresh_clips()
+        # JPEGs are independent saves. Keep the latest one accessible even
+        # if the movie needs recovery or the final shutter attempt failed.
+        count = len(shots.saved) if shots else 0
+        photo_result = ''
+        if count:
+            self.best.set_label('View photo')
+            self.best.set_tooltip_text('View photo in Loupe')
+            self.best.saved(shots.saved[-1])
+            photo_result = ' · Photo saved' if count == 1 else f' · {count} photos saved'
+        if shots and shots.failed:
+            photo_result += ' · Photo unavailable' if shots.failed == 1 else f' · {shots.failed} photos unavailable'
         if error:
-            self.status.set_text('Could not save video. ' + error[:140] if output else error[:140])
+            message = 'Could not save video. ' + error[:140] if output else error[:140]
+            self.status.set_text(message + photo_result)
         elif output:
             self.review.saved(output)
             self.replay.path = None
             self.replay.set_visible(False)
             if replay:
                 self.replay.saved(replay)
-            self.best.path = None
-            self.best.set_visible(False)
             if photos:
                 self.best.set_label('View best shot')
+                self.best.set_tooltip_text('View best shot in Loupe')
                 self.best.saved(photos[0])
-            elif shots and shots.saved:
-                self.best.set_label('View photo')
-                self.best.saved(shots.saved[-1])
-            message = f'Saved in {output.parent.name}\n{output.name}'
-            if shots and self.photo_note:
-                message += ' · ' + self.photo_note
+            elif not count:
+                self.best.path = None
+                self.best.set_visible(False)
+            message = f'Saved in {output.parent.name}\n{output.name}' + photo_result
             if photos is not None:
                 kind = 'Video and replay' if replay else 'Video'
                 message = f'{kind} in {output.parent.name}'

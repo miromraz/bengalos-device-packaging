@@ -48,15 +48,17 @@ def shutter(pipe, bind, shots):
     if not sink:
         raise RuntimeError('Photo sink unavailable')
 
-    def check():
+    def check(*, stopping=False):
         if not shots.requested.is_set():
             return
         shots.requested.clear()
-        # Drop the pre-click sample. The encoder has its own queue.
-        previous = pull(sink, 0)
-        if previous:
-            unref(previous)
-        sample = pull(sink, 100_000_000)
+        # During recording wait for a fresh frame. At stop use the last
+        # buffered one, without extending capture or waiting for the camera.
+        sample = pull(sink, 0)
+        if not stopping:
+            if sample:
+                unref(sample)
+            sample = pull(sink, 100_000_000)
         data = None
         if sample:
             try:
@@ -123,6 +125,10 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
             if on_frame:
                 refresh()
         requested = not msg and ready and seconds is not None
+        if shots:
+            shots.close_requests()
+            if requested:
+                check_photo(stopping=True)
         if requested:
             eos = bind('event_new_eos', ptr)()
             if not bind('element_send_event', c.c_int, ptr, ptr)(pipe, eos):

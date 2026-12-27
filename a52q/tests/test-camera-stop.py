@@ -53,6 +53,33 @@ class Stop(unittest.TestCase):
             self.assertIs(result, False)
             self.assertEqual(list(self.directory.iterdir()), [])
 
+    def test_shutter_immediately_before_stop(self):
+        results = []
+        shots = recorder.VideoPhotos(1080, 'main', self.directory, results.append)
+        desc = recorder.pipeline(1080, live=True, photos=True)
+        branches = desc[desc.index('tee name='):desc.index('v4l2h264enc')]
+        stream = ('videotestsrc is-live=true ! video/x-raw,format=NV12,width=1920,'
+                  'height=1088,framerate=30/1 ! ' + branches + 'fakesink sync=false')
+
+        def click_and_stop(_frame):
+            self.assertTrue(shots.request())
+            self.assertFalse(shots.request())
+            self.stop.set()
+
+        def after_eos(_pipe, _bind):
+            self.assertTrue(shots.closed)
+            self.assertFalse(shots.requested.is_set())
+            self.assertFalse(shots.request())
+
+        gst_run.run(stream, 3, stop=self.stop, on_frame=click_and_stop, shots=shots, after_eos=after_eos)
+        shots.finish()
+        self.assertTrue(self.stop.is_set())
+        self.assertEqual(len(results), 1)
+        self.assertIsNotNone(results[0], 'accepted photo was lost at stop')
+        self.assertEqual(results, shots.saved)
+        self.assertTrue(results[0].read_bytes().startswith(b'\xff\xd8'))
+        self.assertFalse(shots.request())
+
     def test_active_stop(self):
         frames = []
         def frame(data):
