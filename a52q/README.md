@@ -12,7 +12,7 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
-| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. A second call verified the fix for restoring the previous mic. No SIM or live speech test. |
+| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic after paired hang-up requests. After a muted hang-up, the next voice session stayed muted until explicitly unmuted. No SIM or live speech test. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
 
@@ -28,6 +28,7 @@ To build the daemon, use [Debian’s callaudiod 0.1.99 source](https://deb.debia
 cp "$calls/a52-speaker.h" src/
 patch -p1 --fuzz=0 < "$calls/speaker.patch"
 patch -p1 --fuzz=0 < "$calls/restore-profile.patch"
+patch -p1 --fuzz=0 < "$calls/transitions.patch"
 meson setup build --prefix=/usr -Dbuildtype=release
 ninja -C build -j1 src/callaudiod
 cc -Wall -Werror -O2 "$calls/test-speaker.c" -lasound -o build/test-speaker
@@ -36,13 +37,25 @@ build/test-speaker
 
 The [test](calls/test-speaker.c) simulates amplifier controls and injected faults. The ARM64 control test passed under QEMU. The patch targets the A52 only. AI assistance was used for implementation and verification.
 
+### Repeated audio requests
+
+On 27 December the [ARM64 test](calls/test-transitions.c) reproduced four faults with simulated PulseAudio replies. The service tried to unmute an idle microphone, accepted a refused switch, left a caller waiting after a lookup error and issued two writes for overlapping requests. The [updated service](calls/transitions.patch) reads the active profile before cleanup and processes requests in order. The same test passed under QEMU, including failed writes, cancellation and headset fallback.
+
+On the phone, service `65215917` answered paired requests to enter and leave voice mode. Mic2, the speaker, volume and mute settings returned automatically. Two more hang-up requests left the muted desktop mic muted. These six requests used the real session bus without placing a call. Failure injection and counting profile writes were confined to the simulator.
+
+A second test found that `65215917` requested an unmute before it knew whether the switch back to desktop audio had succeeded. If the switch failed, the voice path could still be open. The installed build `b369ea91` leaves mute alone during hang-up and reads the new input’s actual mute state. The simulator confirmed that rejected and failed switches issued no unmute request.
+
+On the phone, **mute carried over to the next voice session**. The D-Bus property and hardware gain agreed. Explicitly unmuting restored the original gain. Both sessions returned to the original desktop settings. This check used the audio service directly without a SIM.
+
+To run the [cross-build check](calls/test-transitions.sh), put both test files beside the extracted `source/` and configured Meson `rel/` directories. Generate the D-Bus headers by building the daemon. With ARM64 pkg-config paths and QEMU configured as in the script, run `bash test-transitions.sh baseline` after the first two patches and `bash test-transitions.sh` after the third.
+
 ### GNOME Calls
 
 On 27 December, builds of the original GTK 4 and GTK 3 call screens kept the Mute and Speaker buttons pressed after a simulated refusal. The [UI patch](calls/call-ui.patch) waits for confirmation and ignores replies for replaced calls. Both controls now have accessible names. The [widget fixture](calls/test-call-ui.c) uses the upstream dummy call and provides its own audio callbacks.
 
 The first patched build of GNOME Calls was `71ccdb39` from the [installed source revision](https://gitlab.gnome.org/GNOME/calls/-/commit/469920879396600f45dfa4b2390a8c9443b16d77). Apply the UI patch with `patch -p1 --fuzz=0` from the root of its [pinned libcall-ui](https://gitlab.gnome.org/World/Phosh/libcall-ui/-/commit/3a2044f8e7c45387954ed35d22c6b6309e6751d6) before building Calls. The phone retains its original plugins. A user service override selects the patched executable on the matching December installation. The app and daemon changes are separate from the image recipe.
 
-In a private desktop session on that phone the dummy provider received a simulated incoming call. With simulated replies, both controls stayed off after refusal and switched on after acceptance. With requests relayed to audio service `6f87d9fc`, Mute reduced microphone gain to the minimum. Speaker enabled both amplifiers and switching back restored the earpiece. The first hang-up selected Mic1 instead of the previous Mic2. In a separate dummy call without button changes, the [profile fix](calls/restore-profile.patch) in callaudiod `b82bad16` restored the original devices, gains and mute settings on hang-up. The [profile test](calls/test-profile.c) also covers the fallback when the saved profile becomes unavailable.
+In a private desktop session on that phone the dummy provider received a simulated incoming call. With simulated replies, both controls stayed off after refusal and switched on after acceptance. With requests relayed to audio service `6f87d9fc`, Mute reduced microphone gain to the minimum. Speaker enabled both amplifiers and switching back restored the earpiece. The first hang-up selected Mic1 instead of the previous Mic2. In a separate dummy call without button changes, the [profile fix](calls/restore-profile.patch) in callaudiod `b82bad16` restored the original devices, gains and mute settings on hang-up. The earlier [profile test](calls/test-profile.c) applies before the third patch and covers the fallback when the saved profile becomes unavailable.
 
 ### Lock-screen calls
 
