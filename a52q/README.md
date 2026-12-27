@@ -61,7 +61,7 @@ In a private desktop session on that phone the dummy provider received a simulat
 
 On an isolated display on the A52, Phosh `7cef4633` answered and ended a dummy call through the accessibility interface. Muting in Calls left the lock screen showing a live mic. Switching on Speaker in Phosh left Calls showing it off. Both programs also requested the same audio profile at the start and end of the call.
 
-The phone now starts Phosh `0b3647fc` and Calls `6633f4a8`. Both followed the audio service’s state changes in the simulation. Each change could be reversed on the other screen. Calls selected voice mode once and restored the normal mode once. The test used simulated audio replies. Touch, ringing, real callers and interaction with the live lock screen remain untested.
+The phone first started Phosh `0b3647fc` and Calls `6633f4a8`. Both followed the audio service’s state changes in the simulation. Each change could be reversed on the other screen. Calls selected voice mode once and restored the normal mode once. The test used simulated audio replies. Touch, ringing, real callers and interaction with the live lock screen remain untested.
 
 For these builds, apply each patch with `patch -p1 --fuzz=0` inside the corresponding libcall-ui source directory, in the order shown.
 
@@ -69,6 +69,10 @@ For these builds, apply each patch with `patch -p1 --fuzz=0` inside the correspo
 | --- | --- |
 | GNOME Calls 51.1 | Use the revision and libcall-ui pin above. Apply [call controls](calls/call-ui.patch), [state updates](calls/peer-state.patch) and [GTK 4 cleanup](calls/gtk4-dispose.patch). |
 | [Phosh 0.59.0](https://gitlab.gnome.org/World/Phosh/phosh/-/commit/8aea91172d696e8310cf1f7accd8abad396dff9a) | Use its libcall-ui v0.1.5. Apply [call controls](calls/call-ui.patch), [accessible names](calls/phosh-actions.patch), [profile ownership](calls/phosh-mode.patch) and [state updates](calls/peer-state.patch). Only use this combination with Calls managing audio profiles. |
+
+On 27 December the A52 started Phosh `3987065d` with the same Calls binary. Apply [call proximity](calls/phosh-proximity.patch) and [feedback shutdown](calls/phosh-feedback.patch) at the root of the Phosh tree. The first patch fixes a sensor request that survived a quick hangup. The second keeps the feedback library available until notifications have been cleared.
+
+On the phone’s isolated display, a simulated call ended before the sensor replied. The new shell released the request immediately. During another call it requested the sensor again when the service restarted, including a restart while a reply was pending. Three simulated near readings produced three screen covers. The shell exited without the earlier feedback assertion. A call on the live lock screen and physical ear detection still need testing.
 
 The [nightly build job](https://salsa.debian.org/BengalOS-team/bengalos-debs/-/jobs/10912494) recorded the clone time but could not describe the Phosh commit. The selected revision was the latest on main at that time. All 109 embedded resources, 127 exported symbols and 39 shared library names matched the installed shell. The phone retains the original shell for fallback.
 
