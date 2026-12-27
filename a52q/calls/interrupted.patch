@@ -1,0 +1,151 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -444,19 +444,115 @@
+ static guint voice_users;
+ static guint voice_generation;
+ static gboolean voice_requested;
++static guint voice_retry_id;
++static guint voice_attempts;
++
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++static gboolean read_voice_mode (gpointer data);
++static void voice_reply (gboolean success, GError *error, gpointer data);
+
+
+ static void
+-voice_reply (gboolean success, GError *error, gpointer data)
++retry_voice_mode (void)
+ {
+-  /* A slow failure for a previous group must not invalidate a new one. */
+-  if (!success && GPOINTER_TO_UINT (data) == voice_generation)
++  static const guint delays[] = { 150, 300, 500, 700, 1000, 1500 };
++
++  if (voice_attempts == G_N_ELEMENTS (delays)) {
+     voice_requested = FALSE;
++    return;
++  }
++  voice_retry_id = g_timeout_add (delays[voice_attempts++], read_voice_mode,
++                                  GUINT_TO_POINTER (voice_generation));
++}
++
++
++/* A disappearing service can lose a reply either side of the hardware
++ * switch. Read the replacement's mode before issuing another command.
++ * This also works after the last display has already been destroyed. */
++static void
++voice_mode_read (GObject *object, GAsyncResult *result, gpointer data)
++{
++  g_autoptr (GVariant) reply = NULL;
++  g_autoptr (GVariant) values = NULL;
++  guint current = CALL_AUDIO_MODE_UNKNOWN;
++  guint target = voice_users ? CALL_AUDIO_MODE_CALL : CALL_AUDIO_MODE_DEFAULT;
++
++  reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (object), result, NULL);
++  if (GPOINTER_TO_UINT (data) != voice_generation)
++    return;
++
++  if (reply) {
++    values = g_variant_get_child_value (reply, 0);
++    g_variant_lookup (values, "AudioMode", "u", &current);
++  }
++  if (current == target)
++    return;
++  if (current != CALL_AUDIO_MODE_CALL && current != CALL_AUDIO_MODE_DEFAULT) {
++    retry_voice_mode ();
++    return;
++  }
++  if (!call_audio_is_inited () ||
++      !call_audio_select_mode_async (target, voice_reply, data))
++    voice_requested = FALSE;
++}
++
++
++static gboolean
++read_voice_mode (gpointer data)
++{
++  g_autoptr (GDBusConnection) bus = NULL;
++
++  if (GPOINTER_TO_UINT (data) != voice_generation)
++    return G_SOURCE_REMOVE;
++  voice_retry_id = 0;
++  bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
++  if (!bus) {
++    retry_voice_mode ();
++    return G_SOURCE_REMOVE;
++  }
++  g_dbus_connection_call (bus, CALL_AUDIO_BUS, CALL_AUDIO_PATH,
++                          "org.freedesktop.DBus.Properties", "GetAll",
++                          g_variant_new ("(s)", CALL_AUDIO_BUS), G_VARIANT_TYPE ("(a{sv})"),
++                          G_DBUS_CALL_FLAGS_NONE, 900, NULL, voice_mode_read, data);
++  return G_SOURCE_REMOVE;
++}
++
++
++static void
++voice_reply (gboolean success, GError *error, gpointer data)
++{
++  if (!success && GPOINTER_TO_UINT (data) == voice_generation) {
++    /* An explicit refusal from a ready daemon is final. A new process
++     * can own its bus name before its sound card has been discovered. */
++    if (g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY) ||
++        g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN) ||
++        g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER) ||
++        g_error_matches (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
++        (!error && call_audio_get_audio_mode () == CALL_AUDIO_MODE_UNKNOWN))
++      retry_voice_mode ();
++    else
++      voice_requested = FALSE;
++  }
+   on_libcallaudio_async_finished (success, error, NULL);
+ }
+
+
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++static void
++request_voice_mode (void)
++{
++  guint target = voice_users ? CALL_AUDIO_MODE_CALL : CALL_AUDIO_MODE_DEFAULT;
++
++  g_clear_handle_id (&voice_retry_id, g_source_remove);
++  voice_generation++;
++  voice_attempts = 0;
++  voice_requested = FALSE;
++  if (call_audio_is_inited () &&
++      call_audio_select_mode_async (target, voice_reply, GUINT_TO_POINTER (voice_generation)))
++    voice_requested = voice_users != 0;
++}
++
++
+ static void
+ set_voice_route (CuiCallDisplay *self, gboolean needed)
+ {
+@@ -465,24 +561,12 @@
+       self->owns_voice_route = TRUE;
+       voice_users++;
+     }
+-
+-    /* Retry on the next eligible transition after a failed request. */
+-    if (!voice_requested && call_audio_is_inited ()) {
+-      voice_generation++;
+-      voice_requested = call_audio_select_mode_async (CALL_AUDIO_MODE_CALL,
+-                                                      voice_reply,
+-                                                      GUINT_TO_POINTER (voice_generation));
+-    }
++    if (!voice_requested)
++      request_voice_mode ();
+   } else if (self->owns_voice_route) {
+     self->owns_voice_route = FALSE;
+-    if (--voice_users == 0) {
+-      voice_generation++;
+-      voice_requested = FALSE;
+-      if (call_audio_is_inited ())
+-        call_audio_select_mode_async (CALL_AUDIO_MODE_DEFAULT,
+-                                      on_libcallaudio_async_finished,
+-                                      NULL);
+-    }
++    if (--voice_users == 0)
++      request_voice_mode ();
+   }
+ }
+ G_GNUC_END_IGNORE_DEPRECATIONS

@@ -22,12 +22,16 @@ for stage in original patched; do
         echo '}'
         if [[ $stage == patched ]];then
             echo '#define PATCHED 1'
+            if grep -q '^voice_mode_read (' "$src/subprojects/libcall-ui/src/cui-call-display.c"; then
+                echo '#define INTERRUPTED 1'
+                sed -n '/^#define CALL_AUDIO_\(BUS\|PATH\) /p' "$src/subprojects/libcall-ui/src/cui-call-display.c"
+            fi
             sed -n '/^static guint voice_users;/,/^G_GNUC_END_IGNORE_DEPRECATIONS/p' \
               "$src/subprojects/libcall-ui/src/cui-call-display.c"
         fi
     } >"$tmp/methods.inc"
     # Set CC, RUN and PKG_CONFIG_LIBDIR for a cross test.
     ${CC:-cc} -Wall -Werror -O1 -I"$tmp" test-overlap.c \
-        $(pkg-config --cflags --libs gobject-2.0) -o "$tmp/probe"
+        $(pkg-config --cflags --libs gio-2.0) -o "$tmp/probe"
     ${RUN:-} "$tmp/probe"
 done

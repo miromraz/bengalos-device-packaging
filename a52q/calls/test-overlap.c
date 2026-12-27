@@ -1,7 +1,7 @@
 /* Extracted GTK callbacks with real GLib notification, timer and ref handling.
  * The label, state model, media service and the elapsed-time display are stubs.
  */
-#include <glib-object.h>
+#include <gio/gio.h>
 
 typedef enum {
   CUI_CALL_STATE_ACTIVE = 1, CUI_CALL_STATE_HELD = 2,
@@ -71,7 +71,76 @@ static inline void on_libcallaudio_async_finished (gboolean ok, GError *err, gpo
 {
   g_clear_error (&err);
 }
+#define CALL_AUDIO_MODE_UNKNOWN 255
+static guint reported_mode G_GNUC_UNUSED = CALL_AUDIO_MODE_DEFAULT;
+#define call_audio_get_audio_mode() (reported_mode)
+/* Deliver simulated GetAll results directly. Never open a desktop bus. */
+#define g_dbus_connection_call_finish(bus, result, error) ((GVariant *) (result))
+#define g_bus_get_sync(type, cancellable, error) (abort (), NULL)
 #include "methods.inc"
+
+#ifdef INTERRUPTED
+static void deliver (guint mode, gpointer generation)
+{
+  GVariantBuilder dict;
+  GVariant *reply;
+  g_variant_builder_init (&dict, G_VARIANT_TYPE_VARDICT);
+  g_variant_builder_add (&dict, "{sv}", "AudioMode", g_variant_new_uint32 (mode));
+  reply = g_variant_ref_sink (g_variant_new ("(a{sv})", &dict));
+  voice_mode_read (NULL, (GAsyncResult *) reply, generation);
+}
+
+static void lost (Request request)
+{
+  request.done (FALSE, g_error_new_literal (G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY, "lost"),
+                request.data);
+  g_assert_cmpuint (voice_retry_id, !=, 0);
+}
+
+static void check_interruption (void)
+{
+  CuiCallDisplay a = { 0 }, b = { 0 };
+  count = 0;
+  set_voice_route (&a, TRUE);
+  lost (requests[0]);
+  set_voice_route (&b, TRUE);
+  set_voice_route (&a, FALSE);
+  g_assert_cmpint (count, ==, 1);
+  g_clear_handle_id (&voice_retry_id, g_source_remove);
+  deliver (255, requests[0].data);
+  g_assert_cmpuint (voice_retry_id, !=, 0);
+  g_clear_handle_id (&voice_retry_id, g_source_remove);
+  deliver (0, requests[0].data);
+  g_assert_cmpint (count, ==, 2);
+  g_assert_cmpint (requests[1].mode, ==, 1);
+  lost (requests[1]);
+  set_voice_route (&b, FALSE);
+  g_assert_cmpuint (voice_retry_id, ==, 0);
+  deliver (0, requests[1].data);  /* Late reply after final hang-up */
+  g_assert_cmpint (count, ==, 3);
+  g_assert_cmpint (requests[2].mode, ==, 0);
+  lost (requests[2]);
+  set_voice_route (&a, TRUE);
+  deliver (1, requests[2].data);  /* Late desktop retry during new call */
+  g_assert_cmpuint (voice_retry_id, ==, 0);
+  g_assert_cmpint (count, ==, 4);
+  lost (requests[3]);
+  g_clear_handle_id (&voice_retry_id, g_source_remove);
+  deliver (1, requests[3].data);
+  g_assert_cmpint (count, ==, 4);
+  set_voice_route (&a, FALSE);
+  reported_mode = 255;
+  requests[4].done (FALSE, NULL, requests[4].data);
+  g_assert_cmpuint (voice_retry_id, !=, 0);
+  for (int i = 0; i < 6; i++) {
+    g_clear_handle_id (&voice_retry_id, g_source_remove);
+    deliver (255, requests[4].data);
+  }
+  g_assert_cmpuint (voice_retry_id, ==, 0);
+  g_assert_cmpint (count, ==, 5);
+  g_print ("Interrupted entry, survivor, stale replies, applied write and retry limit passed\n");
+}
+#endif
 
 static void check_delay (CuiCallState state)
 {
@@ -142,6 +211,9 @@ int main (void)
   g_assert_cmpint (count, ==, 4);
   set_voice_route (&a, FALSE);
   g_assert_cmpuint (voice_users, ==, 0);
+#ifdef INTERRUPTED
+  check_interruption ();
+#endif
   g_print ("Patched selector, timer, release, shared mode and retry checks passed\n");
 #else
   g_print ("Original wrong status, delayed active/held and cancelled reference reproduced\n");
