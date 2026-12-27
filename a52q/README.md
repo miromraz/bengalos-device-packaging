@@ -290,7 +290,7 @@ The [selection](tests/test-single-take.py) and [replay tests](tests/test-replay.
 
 ### Silent Hyperlapse
 
-On the December test phone, choose **Main → 4×** or **Main → Auto TL** and tap **Open camera**, then **Record**. Hold the phone upright. Record for at least a second, then tap **Stop and save**. Both use automatic white balance. The fixed speed keeps every fourth processed frame. The microphone stays off. The maximum input length is one minute.
+On the December test phone, choose **Main → 4×**, **Main → Auto TL** or **Main → Night TL** and tap **Open camera**, then **Record**. Hold the phone upright. Record for at least a second, then tap **Stop and save**. All three use automatic white balance. The fixed speed keeps every fourth processed frame. The microphone stays off. The maximum input length is one minute.
 
 ```sh
 a52-record --hyperlapse --seconds 8 clip.mp4
@@ -304,9 +304,17 @@ Auto starts at 4×. Every tenth of a second it checks for brightness changes acr
 a52-record --auto-hyperlapse --seconds 8 clip.mp4
 ```
 
-With the phone still, the installed app selected 26 of 253 processed frames and saved a silent 1080p MP4. A separate one-second command-line recording saved eight frames. Motion response has only been checked with generated pictures. Night Hyperlapse is unavailable.
+With the phone still, the installed app selected 26 of 253 processed frames and saved a silent 1080p MP4. A separate one-second command-line recording saved eight frames. Motion response has only been checked with generated pictures.
 
-The app shows each option only when the installed private gyro helper supports it. [Host tests](tests/test-hyperlapse.py) check frame timing, cancellation and recovery of silent clips. Use `python3 tests/test-video.py --simulate-auto-hyperlapse` or `python3 tests/test-video.py --simulate-hyperlapse` to exercise the controls without camera hardware.
+**Night TL** combines the first two frames, then groups of four. It favors the newest sample where brightness or color changes sharply. It brightens shadows in dim scenes. The preview during recording shows the merged frames.
+
+```sh
+a52-record --night-hyperlapse --seconds 8 clip.mp4
+```
+
+On 27 December the installed app saved a 63-frame silent MP4 on review27. The phone stayed still. A separate test with a temporary client shortened the exposure to check the shadow lift. The clip stayed very dark even with the lift. Natural low-light quality, motion trails and handheld correction remain unverified.
+
+The app shows each option only when the installed private gyro helper supports it. [Host tests](tests/test-hyperlapse.py) check frame timing, cancellation and recovery of silent clips. Use `python3 tests/test-video.py` with `--simulate-night-hyperlapse`, `--simulate-auto-hyperlapse` or `--simulate-hyperlapse` to exercise the controls without camera hardware.
 
 ### Recover an interrupted recording
 
