@@ -1,0 +1,25 @@
+Subject: [PATCH] libgeoclue: clear the weak initialization task at finish
+
+Maps can retain a GTask after gclue_simple_new_finish returns. When
+the next fix arrives, the non-null pointer makes GClueSimple complete
+the task twice instead of issuing notify::location. Release the weak
+pointer while finishing the matching task. The task itself may live on.
+
+Applies to GeoClue 2.8.2, libgeoclue under LGPL-2.1-or-later.
+Downstream change prepared with AI assistance.
+
+--- a/libgeoclue/gclue-simple.c
++++ b/libgeoclue/gclue-simple.c
+@@ -723,5 +723,11 @@ gclue_simple_init_finish
+ {
+         g_autoptr (GTask) task = G_TASK (result);
++        GClueSimplePrivate *priv = GCLUE_SIMPLE (initable)->priv;
++
++        /* A caller may retain the result after finish. Subsequent fixes
++         * must notify listeners even while that result is still alive. */
++        if (priv->task == task)
++                g_clear_weak_pointer (&priv->task);
+-
++
+         return g_task_propagate_boolean (task, error);
+ }

@@ -11,7 +11,7 @@ preset=$sys/system-preset/10-bengalos-a52q.preset
 units=(a52q-gnss.socket a52q-gnss.service a52q-gnss-assist.timer a52q-gnss-assist.service)
 
 packages=$(awk '/^Packages=/ {p=1; next} /^[^[:space:]]/ {p=0} p {print $1}' "$profile/mkosi.conf")
-for pkg in python3 python3-gi gir1.2-qmi-1.0 gir1.2-qrtr-1.0 geoclue-2.0 \
+for pkg in python3 python3-gi gir1.2-qmi-1.0 gir1.2-qrtr-1.0 geoclue-2.0 gnome-maps \
            libqmi-utils qrtr-tools ca-certificates tzdata; do
     grep -Fxq "$pkg" <<<"$packages" ||
         { echo "Missing GNSS dependency $pkg" >&2; exit 1; }

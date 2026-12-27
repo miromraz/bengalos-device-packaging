@@ -13,7 +13,7 @@ The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27`
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on the September system. A wake test restarted the service and found all four again. |
 | Call audio | Installed the ALSA profiles and voice helper as a system extension. One silent call-mode session selected the earpiece and closed cleanly. The modem reported no SIM. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
-| [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. A private GeoClue client received ten fresh updates after the filter change. Normal Maps access and outdoor accuracy remain open. |
+| [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
 
 ## Satellite positioning
 
@@ -26,6 +26,24 @@ The 26 December recipe includes both helpers and the timer for future builds. Th
 On 27 December the bridge began checking each sentence in a batch individually. It rejects missing or invalid fix times and out-of-range coordinates in the fix sentence. The test phone booted review27 with this filter. In an isolated application session, the first indoor fix took 8.5 s with assistance retained. GeoClue delivered ten updates, none before a fix. The session used a temporary Location preference and left the desktop setting off.
 
 Run `bash tests/test-gnss.sh` from this directory on a Linux build host with Python 3 and systemd. The [test](tests/test-gnss.sh) checks the declared packages, synthetic fixes, assistance messages and systemd configuration. It applies the socket and timer presets under a temporary root. The source profile and the profile prepared against the pinned BengalOS revision both passed offline.
+
+### GNOME Maps
+
+On the phone, enable **Location** in Settings before asking Maps for your position. The test on 27 December used a separate desktop with temporary permission and no network access. The installed Maps 51.2 received eleven GPS updates on review27 after reboot. The first indoor fix took 62.7 seconds. Three checks found the marker in view at the latest position. No update arrived before a valid fix. This leaves real desktop permissions, outdoor accuracy and tracking while walking untested.
+
+With simulated movement, the position could change in GeoClue while the Maps marker stayed behind. The GNOME Maps process held a reference to its finished initialization task. The [client fix](maps/gclue-init.patch) clears the weak pointer when initialization finishes so later fixes notify the app. A moving test on Debian forky reproduced 17 duplicate completion warnings with the original library and none with the fix. The phone had two warnings before the change and none after. The replacement is private to the Maps process. Other apps still use the system library.
+
+The device profile now requests the distribution’s `gnome-maps` package. Both supported mkosi configurations selected it. The September system uses an extension and the December spare predates the package change. Avoid overlaying the old Maps packages on a newer image. The library fix is a separate step for the tested Maps 51.2 and GeoClue 2.8.2 combination.
+
+To reproduce the ARM64 client on a Debian cross-build host, use the [pristine Debian source tarball](https://deb.debian.org/debian/pool/main/g/geoclue-2.0/geoclue-2.0_2.8.2.orig.tar.bz2), Meson, Ninja, GLib development tools and ARM64 headers, pkg-config and a cross compiler. The [preparation script](maps/prepare-client.sh) checks the source archive and patched file. Run from this directory.
+
+```sh
+maps/prepare-client.sh geoclue-2.0_2.8.2.orig.tar.bz2 client-src
+maps/build-client.sh client-src client-build --cross-file maps/arm64.ini
+aarch64-linux-gnu-strip --strip-unneeded -o libgeoclue-2.so.0 client-build/libgeoclue/libgeoclue-2.so.0.0.0
+```
+
+The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gnome-maps/`. Keep the distribution’s system copy intact. The patch applies to Red Hat’s LGPL-2.1-or-later client code by Zeeshan Ali (Khattak). AI assistance was used to develop and test the change.
 
 ## Full-resolution JPEG photos
 
