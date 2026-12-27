@@ -1,0 +1,355 @@
+--- a/src/calls-record-store.c
++++ b/src/calls-record-store.c
+@@ -431,6 +431,21 @@
+ };
+
+
++static void save_changes (CallsRecordStore *self, CallsCallRecord *record);
++
++
++/* Don't queue another INSERT while GOM is still assigning the row id.
++ * Coalesce identity and timestamp changes made during any pending write. */
++static void
++finish_save (CallsRecordStore *self,
++             GomResource      *resource)
++{
++  g_object_set_data (G_OBJECT (resource), "calls-saving", NULL);
++  if (g_object_steal_data (G_OBJECT (resource), "calls-dirty"))
++    save_changes (self, CALLS_CALL_RECORD (resource));
++}
++
++
+ static void
+ record_call_save_cb (GomResource                *resource,
+                      GAsyncResult               *res,
+@@ -458,8 +473,10 @@
+                          CALLS_CALL_RECORD (resource));
+
+     g_object_set_data (call_obj, "calls-call-start", NULL);
+-  }
+-
++    finish_save (data->self, resource);
++  }
++
++  data->self->busy--;
+   g_object_unref (data->call);
+   g_object_unref (data->self);
+   g_free (data);
+@@ -499,6 +516,8 @@
+   data->self = g_object_ref (self);
+   data->call = g_object_ref (call);
+
++  self->busy++;
++  g_object_set_data (G_OBJECT (record), "calls-saving", GINT_TO_POINTER (1));
+   gom_resource_save_async (GOM_RESOURCE (record),
+                            (GAsyncReadyCallback) record_call_save_cb,
+                            data);
+@@ -506,9 +525,9 @@
+
+
+ static void
+-update_cb (GomResource  *resource,
+-           GAsyncResult *res,
+-           gpointer     *unused)
++update_cb (GomResource      *resource,
++           GAsyncResult     *res,
++           CallsRecordStore *self)
+ {
+   g_autoptr (GError) error = NULL;
+   gboolean ok;
+@@ -524,14 +543,58 @@
+   } else {
+     g_debug ("Successfully updated call record in database");
+   }
+-}
+-
+-
+-static void
+-stamp_call (CallsCallRecord *record,
+-            const char      *stamp_name)
+-{
+-  GDateTime *stamp = NULL;
++
++  finish_save (self, resource);
++  self->busy--;
++  g_object_unref (self);
++}
++
++
++static void
++save_changes (CallsRecordStore *self,
++              CallsCallRecord  *record)
++{
++  if (g_object_get_data (G_OBJECT (record), "calls-saving")) {
++    g_object_set_data (G_OBJECT (record), "calls-dirty", GINT_TO_POINTER (1));
++    return;
++  }
++
++  self->busy++;
++  g_object_set_data (G_OBJECT (record), "calls-saving", GINT_TO_POINTER (1));
++  gom_resource_save_async (GOM_RESOURCE (record),
++                           (GAsyncReadyCallback) update_cb,
++                           g_object_ref (self));
++}
++
++
++static void
++on_call_id_changed (CallsUiCallData  *call,
++                    GParamSpec       *pspec,
++                    CallsRecordStore *self)
++{
++  CallsCallRecord *record = g_object_get_data (G_OBJECT (call), "calls-call-record");
++  const char *id = cui_call_get_id (CUI_CALL (call));
++  g_autofree char *target = NULL;
++
++  if (!record)
++    return;
++
++  g_object_get (record, "target", &target, NULL);
++  if (g_strcmp0 (target, id) == 0)
++    return;
++
++  /* A withdrawn number must also replace the previous dial target. */
++  g_object_set (record, "target", id, NULL);
++  save_changes (self, record);
++}
++
++
++static void
++stamp_call (CallsRecordStore *self,
++            CallsCallRecord  *record,
++            const char       *stamp_name)
++{
++  g_autoptr (GDateTime) stamp = NULL;
+
+   /* Check the call has not already been stamped */
+   g_object_get (record,
+@@ -546,11 +609,7 @@
+   g_object_set (record,
+                 stamp_name, stamp,
+                 NULL);
+-  g_date_time_unref (stamp);
+-
+-  gom_resource_save_async (GOM_RESOURCE (record),
+-                           (GAsyncReadyCallback) update_cb,
+-                           NULL);
++  save_changes (self, record);
+ }
+
+
+@@ -590,11 +649,11 @@
+   case STARTED:
+     switch (new_rec_state) {
+     case ANSWERED:
+-      stamp_call (record, "answered");
++      stamp_call (self, record, "answered");
+       break;
+
+     case ENDED:
+-      stamp_call (record, "end");
++      stamp_call (self, record, "end");
+       break;
+
+     case STARTED:
+@@ -606,7 +665,7 @@
+   case ANSWERED:
+     switch (new_rec_state) {
+     case ENDED:
+-      stamp_call (record, "end");
++      stamp_call (self, record, "end");
+       break;
+
+     case STARTED:
+@@ -651,6 +710,8 @@
+
+   record_call (self, call);
+
++  g_signal_connect_object (call, "notify::id",
++                           G_CALLBACK (on_call_id_changed), self, 0);
+   g_signal_connect_swapped (call,
+                             "state-changed",
+                             G_CALLBACK (state_changed_cb),
+@@ -668,7 +729,7 @@
+     g_object_get_data (G_OBJECT (call), "calls-call-record");
+
+   if (record)
+-    stamp_call (record, "end");
++    stamp_call (self, record, "end");
+
+   g_signal_handlers_disconnect_by_data (call, self);
+ }
+--- a/src/calls-contacts-provider.c
++++ b/src/calls-contacts-provider.c
+@@ -502,7 +502,7 @@
+   CallsBestMatch *best_match;
+
+   g_return_if_fail (CALLS_IS_CONTACTS_PROVIDER (self));
+-  g_return_if_fail (phone_number || *phone_number);
++  g_return_if_fail (!STR_IS_NULL_OR_EMPTY (phone_number));
+   g_return_if_fail (self->can_add_contacts);
+
+   best_match = g_hash_table_lookup (self->best_matches, phone_number);
+--- a/src/calls-call-record-row.c
++++ b/src/calls-call-record-row.c
+@@ -59,6 +59,8 @@
+   guint            date_change_timeout;
+
+   CallsBestMatch  *contact;
++  GBindingGroup   *contact_bindings;
++  GBinding        *add_contact_binding;
+ };
+
+ G_DEFINE_TYPE (CallsCallRecordRow, calls_call_record_row, GTK_TYPE_LIST_BOX_ROW)
+@@ -310,12 +312,13 @@
+
+   contacts_provider = calls_manager_get_contacts_provider (calls_manager_get_default ());
+
+-  if (calls_contacts_provider_get_can_add_contacts (contacts_provider) &&
+-      self->contact) {
+-    g_object_bind_property (self->contact, "has-individual",
+-                            action_new_contact, "enabled",
+-                            G_BINDING_SYNC_CREATE |
+-                            G_BINDING_INVERT_BOOLEAN);
++  g_clear_pointer (&self->add_contact_binding, g_binding_unbind);
++  if (!STR_IS_NULL_OR_EMPTY (target) && self->contact &&
++      calls_contacts_provider_get_can_add_contacts (contacts_provider)) {
++    self->add_contact_binding =
++      g_object_bind_property (self->contact, "has-individual",
++                              action_new_contact, "enabled",
++                              G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
+   } else {
+     g_simple_action_set_enabled (G_SIMPLE_ACTION (action_new_contact), FALSE);
+   }
+@@ -323,38 +326,40 @@
+
+
+ static void
+-setup_contact (CallsCallRecordRow *self)
+-{
+-  g_autofree gchar *target = NULL;
+-  CallsContactsProvider *contacts_provider;
+-
+-
+-  // Get the target number
+-  g_object_get (G_OBJECT (self->record),
+-                "target", &target,
+-                NULL);
+-
+-  // Look up the best match object
+-  contacts_provider = calls_manager_get_contacts_provider (calls_manager_get_default ());
+-  self->contact = calls_contacts_provider_lookup_id (contacts_provider, target);
+-
+-  if (!self->contact) {
+-    gtk_label_set_text (self->target, calls_best_match_get_primary_info (NULL));
+-    return;
+-  }
+-
+-  g_object_bind_property (self->contact, "primary-info",
+-                          self->target, "label",
+-                          G_BINDING_SYNC_CREATE);
+-
+-  g_object_bind_property (self->contact, "has-individual",
+-                          self->avatar, "show-initials",
+-                          G_BINDING_SYNC_CREATE);
+-
+-  g_object_bind_property (self->contact, "avatar",
+-                          self->avatar, "custom-image",
+-                          G_BINDING_SYNC_CREATE);
+-
++on_target_changed (CallsCallRecord    *record,
++                   GParamSpec         *pspec,
++                   CallsCallRecordRow *self)
++{
++  CallsContactsProvider *provider;
++  GtkActionable *button = GTK_ACTIONABLE (self->button);
++  g_autofree char *protocol = NULL;
++  g_autofree char *target = NULL;
++
++  g_object_get (record, "target", &target, "protocol", &protocol, NULL);
++
++  gtk_actionable_set_action_name (button, NULL);
++  if (STR_IS_NULL_OR_EMPTY (target)) {
++    gtk_actionable_set_action_target_value (button, NULL);
++    gtk_widget_set_sensitive (GTK_WIDGET (button), FALSE);
++  } else {
++    g_autofree char *action = g_strdup_printf ("app.dial-%s", protocol ?: "tel");
++
++    gtk_widget_set_sensitive (GTK_WIDGET (button), TRUE);
++    gtk_actionable_set_action_target (button, "(ss)", target, "");
++    gtk_actionable_set_action_name (button, action);
++  }
++
++  /* Matches are shared by number. Switch all bindings to the new match,
++   * including the anonymous one, without modifying a cached contact. */
++  provider = calls_manager_get_contacts_provider (calls_manager_get_default ());
++  g_clear_pointer (&self->add_contact_binding, g_binding_unbind);
++  g_clear_object (&self->contact);
++  self->contact = calls_contacts_provider_lookup_id (provider, target);
++  g_binding_group_set_source (self->contact_bindings, self->contact);
++
++  /* Defer the SMS handler lookup for ordinary rows until the first menu. */
++  if (pspec || STR_IS_NULL_OR_EMPTY (target))
++    setup_popover_actions (self);
+ }
+
+
+@@ -432,9 +437,6 @@
+   gboolean inbound;
+   g_autoptr (GDateTime) answered = NULL;
+   g_autoptr (GDateTime) end = NULL;
+-  g_autofree char *protocol = NULL;
+-  g_autofree char *action_name = NULL;
+-  g_autofree char *target = NULL;
+
+   G_OBJECT_CLASS (calls_call_record_row_parent_class)->constructed (object);
+
+@@ -442,28 +444,20 @@
+                 "inbound", &inbound,
+                 "answered", &answered,
+                 "end", &end,
+-                "protocol", &protocol,
+-                "target", &target,
+                 NULL);
+-
+-  /* Fall back to "app.dial-tel" action if no protocol was given */
+-  if (protocol)
+-    action_name = g_strdup_printf ("app.dial-%s", protocol);
+-  else
+-    action_name = g_strdup ("app.dial-tel");
+-
+-  gtk_actionable_set_action_name (GTK_ACTIONABLE (self->button), action_name);
+-
+-  if (STR_IS_NULL_OR_EMPTY (target))
+-    gtk_actionable_set_action_name (GTK_ACTIONABLE (self->button), NULL);
+-  else
+-    /* TODO add origin ID to action target */
+-    gtk_actionable_set_action_target (GTK_ACTIONABLE (self->button),
+-                                      "(ss)", target, "");
+-
+   setup_time (self, inbound, answered, end);
+
+-  setup_contact (self);
++  self->contact_bindings = g_binding_group_new ();
++  g_binding_group_bind (self->contact_bindings, "primary-info",
++                        self->target, "label", G_BINDING_DEFAULT);
++  g_binding_group_bind (self->contact_bindings, "has-individual",
++                        self->avatar, "show-initials", G_BINDING_DEFAULT);
++  g_binding_group_bind (self->contact_bindings, "avatar",
++                        self->avatar, "custom-image", G_BINDING_DEFAULT);
++
++  g_signal_connect_object (self->record, "notify::target",
++                           G_CALLBACK (on_target_changed), self, 0);
++  on_target_changed (self->record, NULL, self);
+ }
+
+
+@@ -495,7 +489,9 @@
+
+   g_clear_pointer (&popover, gtk_widget_unparent);
+
++  g_clear_pointer (&self->add_contact_binding, g_binding_unbind);
++  g_clear_object (&self->contact_bindings);
+   g_clear_object (&self->contact);
+   g_clear_object (&self->action_map);
+
+   g_clear_handle_id (&self->date_change_timeout, g_source_remove);

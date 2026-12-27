@@ -1,0 +1,15 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -641,6 +641,12 @@
++  /* A number can arrive or be withheld without a display-name change.
++   * D-Bus only forwards the properties that actually changed. */
++  g_signal_connect_object (call, "notify::id",
++                           G_CALLBACK (on_update_contact_information),
++                           self,
++                           G_CONNECT_SWAPPED);
+   g_signal_connect_object (call,
+                            "notify::display-name",
+                            G_CALLBACK (on_update_contact_information),
+                            self,
+                            G_CONNECT_SWAPPED);
+   on_update_contact_information (self);

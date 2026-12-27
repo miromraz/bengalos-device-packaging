@@ -1,0 +1,185 @@
+--- a/src/calls-ui-call-data.c
++++ b/src/calls-ui-call-data.c
+@@ -62,6 +62,9 @@
+
+   CallsCall      *call;
+   CallsBestMatch *best_match;
++  char           *id;
++  char           *display_name;
++  gboolean        favourite;
+
+   GTimer         *timer;
+   gdouble         active_time;
+@@ -91,10 +94,7 @@
+   g_return_val_if_fail (CALLS_IS_UI_CALL_DATA (self), NULL);
+   g_return_val_if_fail (!!self->call, NULL);
+
+-  if (calls_best_match_has_individual (self->best_match))
+-    return calls_best_match_get_name (self->best_match);
+-  else
+-    return calls_call_get_name (self->call);
++  return self->display_name;
+ }
+
+ static const char *
+@@ -105,7 +105,7 @@
+   g_return_val_if_fail (CALLS_IS_UI_CALL_DATA (self), NULL);
+   g_return_val_if_fail (!!self->call, NULL);
+
+-  return calls_call_get_id (self->call);
++  return self->id;
+ }
+
+ static CuiCallState
+@@ -360,6 +360,14 @@
+ {
+   g_assert (CALLS_IS_UI_CALL_DATA (self));
+
++  if (self->removed)
++    return;
++
++  if (calls_best_match_has_individual (self->best_match))
++    g_set_str (&self->display_name, calls_best_match_get_name (self->best_match));
++  else
++    g_set_str (&self->display_name, calls_call_get_name (self->call));
++
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_DISPLAY_NAME]);
+ }
+
+@@ -369,7 +377,8 @@
+ {
+   g_assert (CALLS_IS_UI_CALL_DATA (self));
+
+-  g_object_notify_by_pspec (G_OBJECT (self), props[PROP_AVATAR_ICON]);
++  if (!self->removed)
++    g_object_notify_by_pspec (G_OBJECT (self), props[PROP_AVATAR_ICON]);
+ }
+
+
+@@ -387,43 +396,34 @@
+ {
+   g_assert (CALLS_IS_UI_CALL_DATA (self));
+
++  if (self->removed)
++    return;
++
++  self->favourite = calls_best_match_is_favourite (self->best_match);
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_FAVOURITE]);
+ }
+
+
+ static void
+-set_call_data (CallsUiCallData *self,
+-               CallsCall       *call)
++on_notify_id (CallsUiCallData *self)
+ {
+   CallsManager *manager;
+   CallsContactsProvider *contacts_provider;
+
+-  g_return_if_fail (CALLS_IS_UI_CALL_DATA (self));
+-  g_return_if_fail (CALLS_IS_CALL (call));
+-
+-  self->call = call;
+-  g_signal_connect_object (self->call,
+-                           "notify::state",
+-                           G_CALLBACK (on_notify_state),
+-                           self,
+-                           G_CONNECT_SWAPPED);
+-
+-  g_signal_connect_object (self->call,
+-                           "notify::encrypted",
+-                           G_CALLBACK (on_notify_encrypted),
+-                           self,
+-                           G_CONNECT_SWAPPED);
+-
+-  on_notify_state (self);
++  if (self->removed)
++    return;
+
+-  self->call_type = calls_call_get_call_type (call);
++  /* The provider caches matches. Detach just this call before switching,
++   * even when a withheld number maps back to the same shared object. */
++  if (self->best_match) {
++    g_signal_handlers_disconnect_by_data (self->best_match, self);
++    g_clear_object (&self->best_match);
++  }
+
++  g_set_str (&self->id, calls_call_get_id (self->call));
+   manager = calls_manager_get_default ();
+   contacts_provider = calls_manager_get_contacts_provider (manager);
+-
+-  self->best_match =
+-    calls_contacts_provider_lookup_id (contacts_provider,
+-                                       calls_call_get_id (call));
++  self->best_match = calls_contacts_provider_lookup_id (contacts_provider, self->id);
+   g_assert (self->best_match);
+
+   g_signal_connect_object (self->best_match,
+@@ -447,6 +447,46 @@
+                            self,
+                            G_CONNECT_SWAPPED);
+
++  /* libcall-ui reads the number on display-name notifications, including
++   * transitions between two numbers without a contact name. */
++  g_object_freeze_notify (G_OBJECT (self));
++  on_notify_name (self);
++  on_notify_avatar (self);
++  on_notify_favourite (self);
++  g_object_notify_by_pspec (G_OBJECT (self), props[PROP_ID]);
++  g_object_thaw_notify (G_OBJECT (self));
++}
++
++
++static void
++set_call_data (CallsUiCallData *self,
++               CallsCall       *call)
++{
++  g_return_if_fail (CALLS_IS_UI_CALL_DATA (self));
++  g_return_if_fail (CALLS_IS_CALL (call));
++
++  self->call = call;
++  g_signal_connect_object (self->call,
++                           "notify::state",
++                           G_CALLBACK (on_notify_state),
++                           self,
++                           G_CONNECT_SWAPPED);
++
++  g_signal_connect_object (self->call,
++                           "notify::encrypted",
++                           G_CALLBACK (on_notify_encrypted),
++                           self,
++                           G_CONNECT_SWAPPED);
++
++  on_notify_state (self);
++
++  self->call_type = calls_call_get_call_type (call);
++
++  g_signal_connect_object (self->call, "notify::id",
++                           G_CALLBACK (on_notify_id), self, G_CONNECT_SWAPPED);
++  g_signal_connect_object (self->call, "notify::name",
++                           G_CALLBACK (on_notify_name), self, G_CONNECT_SWAPPED);
++  on_notify_id (self);
+ }
+
+
+@@ -606,6 +646,8 @@
+   g_clear_object (&self->call);
+   g_clear_object (&self->best_match);
+
++  g_clear_pointer (&self->id, g_free);
++  g_clear_pointer (&self->display_name, g_free);
+   g_clear_pointer (&self->origin_id, g_free);
+
+   g_clear_handle_id (&self->timer_id, g_source_remove);
+@@ -805,10 +847,7 @@
+ {
+   g_return_val_if_fail (CALLS_IS_UI_CALL_DATA (self), FALSE);
+
+-  if (!self->best_match)
+-    return FALSE;
+-
+-  return calls_best_match_is_favourite (self->best_match);
++  return self->favourite;
+ }
+
+ /**
