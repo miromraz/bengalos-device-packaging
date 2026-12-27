@@ -1,0 +1,42 @@
+--- a/src/calls-call-selector-item.c
++++ b/src/calls-call-selector-item.c
+@@ -65,4 +65,17 @@
+
+ static void
++on_party_changed (CuiCall    *call,
++                  GParamSpec *pspec,
++                  GtkLabel   *label)
++{
++  const char *name = cui_call_get_display_name (call);
++
++  if (STR_IS_NULL_OR_EMPTY (name))
++    name = cui_call_get_id (call);
++  gtk_label_set_text (label, STR_IS_NULL_OR_EMPTY (name) ? _("Unknown") : name);
++}
++
++
++static void
+ set_party (CallsCallSelectorItem *self)
+ {
+@@ -76,7 +89,9 @@
+   call = cui_call_display_get_call (self->display);
+
+-  g_object_bind_property (call, "display-name",
+-                          self->name, "label",
+-                          G_BINDING_SYNC_CREATE);
++  g_signal_connect_object (call, "notify::display-name",
++                           G_CALLBACK (on_party_changed), self->name, 0);
++  g_signal_connect_object (call, "notify::id",
++                           G_CALLBACK (on_party_changed), self->name, 0);
++  on_party_changed (call, NULL, self->name);
+ }
+
+--- a/src/calls-call-window.c
++++ b/src/calls-call-window.c
+@@ -266,4 +266,6 @@
+
+   gtk_widget_init_template (GTK_WIDGET (self));
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self->show_calls),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Show calls"), -1);
+
+   self->calls = g_list_store_new (CALLS_TYPE_CALL_SELECTOR_ITEM);

@@ -1,0 +1,195 @@
+--- a/src/calls-ui-call-data.h
++++ b/src/calls-ui-call-data.h
+@@ -48,3 +48,8 @@
+ CuiCallState  calls_call_state_to_cui_call_state   (CallsCallState state);
+ CuiCallType   calls_call_type_to_cui_call_type     (CallsCallType type);
++G_GNUC_INTERNAL
++gboolean calls_ui_call_data_mark_removed (CallsUiCallData *self);
++G_GNUC_INTERNAL
++gboolean calls_ui_call_data_was_declined (CallsUiCallData *self);
++
+ G_END_DECLS
+--- a/src/calls-ui-call-data.c
++++ b/src/calls-ui-call-data.c
+@@ -76,4 +76,5 @@
+   gboolean        ui_active; /* whether a UI should be shown (or the ringer should ring) */
+   guint           set_active_id;
++  gboolean        removed;
+ };
+
+@@ -201,5 +202,6 @@
+   g_return_if_fail (!!self->call);
+
+-  calls_call_answer (self->call);
++  if (!self->removed)
++    calls_call_answer (self->call);
+ }
+
+@@ -213,5 +215,6 @@
+   g_return_if_fail (!!self->call);
+
+-  calls_call_hang_up (self->call);
++  if (!self->removed)
++    calls_call_hang_up (self->call);
+ }
+
+@@ -226,5 +229,6 @@
+   g_return_if_fail (!!self->call);
+
+-  calls_call_send_dtmf_tone (self->call, *dtmf);
++  if (!self->removed)
++    calls_call_send_dtmf_tone (self->call, *dtmf);
+ }
+
+@@ -322,4 +326,7 @@
+   g_assert (CALLS_IS_UI_CALL_DATA (self));
+
++  if (self->removed)
++    return;
++
+   state = calls_call_get_state (self->call);
+   set_state (self, calls_call_state_to_cui_call_state (state));
+@@ -327,4 +334,26 @@
+
+
++/* The origin may drop a leg without a final state change. Stop the
++ * alert and release the UI's voice claim without telling the provider
++ * to delete the call a second time. */
++gboolean
++calls_ui_call_data_mark_removed (CallsUiCallData *self)
++{
++  if (self->removed)
++    return FALSE;
++
++  self->removed = TRUE;
++  set_state (self, CUI_CALL_STATE_DISCONNECTED);
++  return TRUE;
++}
++
++
++gboolean
++calls_ui_call_data_was_declined (CallsUiCallData *self)
++{
++  return calls_call_get_we_hung_up (self->call);
++}
++
++
+ static void
+ on_notify_name (CallsUiCallData *self)
+@@ -550,4 +579,5 @@
+   case PROP_ACTIVE_TIME:
+     g_value_set_double (value, self->active_time);
++    break;
+
+   case PROP_SILENCED:
+--- a/src/calls-manager.c
++++ b/src/calls-manager.c
+@@ -266,8 +266,20 @@
+ struct CallsRemoveData {
+   CallsManager *manager;
+-  CallsCall    *call;
++  CallsCall       *call;
++  CallsUiCallData *ui;
+ };
+
+
++static void
++free_remove_data (gpointer user_data)
++{
++  struct CallsRemoveData *data = user_data;
++
++  g_object_unref (data->ui);
++  g_object_unref (data->manager);
++  g_free (data);
++}
++
++
+ static gboolean
+ on_remove_delayed (struct CallsRemoveData *data)
+@@ -279,14 +291,10 @@
+
+   call_data = g_hash_table_lookup (data->manager->calls, data->call);
+-  if (!call_data) {
+-    g_warning ("Could not find call %s in UI call hash table",
+-               calls_call_get_id (data->call));
+-  } else {
++  if (call_data == data->ui) {
+     g_signal_emit (data->manager, signals[UI_CALL_REMOVED], 0, call_data);
+-    g_hash_table_remove (data->manager->calls, data->call);
++    if (g_hash_table_lookup (data->manager->calls, data->call) == call_data)
++      g_hash_table_remove (data->manager->calls, data->call);
+   }
+
+-  g_free (data);
+-
+   return G_SOURCE_REMOVE;
+ }
+@@ -298,4 +306,5 @@
+ {
+   struct CallsRemoveData *data;
++  CallsUiCallData *ui;
+
+   g_return_if_fail (CALLS_IS_MANAGER (self));
+@@ -303,14 +312,23 @@
+   g_return_if_fail (CALLS_IS_CALL (call));
+
++  ui = g_hash_table_lookup (self->calls, call);
++  if (!ui)
++    return;
++
+   data = g_new (struct CallsRemoveData, 1);
+-  data->manager = self;
+-  data->call = call;
++  data->manager = g_object_ref (self);
++  data->ui = g_object_ref (ui);
++  data->call = call; /* owned by ui */
++  if (!calls_ui_call_data_mark_removed (ui)) {
++    free_remove_data (data);
++    return;
++  }
+
+   /** Having the delay centrally managed makes sure our UI
+    *  and the DBus side stays consistent
+    */
+-  g_timeout_add (DELAY_CALL_REMOVE_MS,
+-                 G_SOURCE_FUNC (on_remove_delayed),
+-                 data);
++  g_timeout_add_full (G_PRIORITY_DEFAULT, DELAY_CALL_REMOVE_MS,
++                      G_SOURCE_FUNC (on_remove_delayed), data,
++                      free_remove_data);
+
+   /* Notify that remote side hung up */
+--- a/src/calls-notifier.c
++++ b/src/calls-notifier.c
+@@ -105,5 +105,6 @@
+
+   if (old_state == CUI_CALL_STATE_INCOMING &&
+-      new_state == CUI_CALL_STATE_DISCONNECTED)
++      new_state == CUI_CALL_STATE_DISCONNECTED &&
++      !calls_ui_call_data_was_declined (CALLS_UI_CALL_DATA (call)))
+     notify (self, call);
+
+@@ -115,4 +116,5 @@
+       g_list_store_remove (self->unanswered, i);
+       g_signal_handlers_disconnect_by_data (item, self);
++      break;
+     }
+   }
+--- a/src/calls-dbus-manager.c
++++ b/src/calls-dbus-manager.c
+@@ -273,8 +273,6 @@
+                                NULL, NULL, NULL);
+
+-  g_signal_connect (call,
+-                    "notify::ui-active",
+-                    G_CALLBACK (on_notify_update_hints),
+-                    iface);
++  g_signal_connect_object (call, "notify::ui-active",
++                           G_CALLBACK (on_notify_update_hints), iface, 0);
+   on_notify_update_hints (CALLS_UI_CALL_DATA (call), NULL, iface);
+
+@@ -284,3 +282,3 @@
+
+-  g_list_store_append (self->objs, g_steal_pointer (&object));
++  g_list_store_append (self->objs, object);
+ }
