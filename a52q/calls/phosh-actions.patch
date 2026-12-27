@@ -1,0 +1,9 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -625,4 +625,6 @@
+ #else
++  atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (self->answer)), _("Answer"));
++  atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (self->hang_up)), _("Hang up"));
+   atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (self->mute)), _("Mute"));
+   atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (self->speaker)), _("Speaker"));
+ #endif

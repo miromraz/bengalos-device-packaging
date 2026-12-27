@@ -1,0 +1,25 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -310,17 +310,5 @@
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-    /* TODO Only switch to "call" audio mode for cellular calls */
+-    call_audio_select_mode_async (CALL_AUDIO_MODE_CALL,
+-                                  on_libcallaudio_async_finished,
+-                                  NULL);
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-    self->needs_cam_reset = TRUE;
+-    break;
+-
+-  case CUI_CALL_STATE_DISCONNECTED:
+-    if (self->needs_cam_reset) {
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-      call_audio_select_mode_async (CALL_AUDIO_MODE_DEFAULT,
+-                                    on_libcallaudio_async_finished,
+-                                    NULL);
+-G_GNUC_END_IGNORE_DEPRECATIONS
+-    }
++    /* The corresponding GNOME Calls window owns the audio profile.
++     * Phosh mirrors its controls, including when a call is already active. */
++    break;
++
++  case CUI_CALL_STATE_DISCONNECTED:

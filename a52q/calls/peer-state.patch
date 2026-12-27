@@ -1,0 +1,98 @@
+--- a/src/cui-call-display.c
++++ b/src/cui-call-display.c
+@@ -79,2 +79,4 @@
+-  guint                   audio_generation;
+-};
++  guint                   audio_generation;
++  GDBusConnection        *audio_bus;
++  guint                   audio_watch;
++};
+@@ -130,3 +130,60 @@
+-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+-static void
+-sync_audio_buttons (CuiCallDisplay *self)
++/* Phosh and Calls embed different copies of this widget. libcallaudio
++ * exposes cached values but no public notification API at these pins. */
++#define CALL_AUDIO_BUS "org.mobian_project.CallAudio"
++
++static void
++audio_changed (GDBusConnection *bus,
++               const char      *sender,
++               const char      *path,
++               const char      *interface,
++               const char      *signal,
++               GVariant        *parameters,
++               gpointer         data)
++{
++  CuiCallDisplay *self = data;
++  g_autoptr (GVariant) props = NULL;
++  guint value;
++
++  if (!self->call || !g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sa{sv}as)")))
++    return;
++
++  props = g_variant_get_child_value (parameters, 1);
++  if (g_variant_lookup (props, "MicState", "u", &value))
++    show_audio_state (self, self->mute, value == CALL_AUDIO_MIC_OFF);
++  if (g_variant_lookup (props, "SpeakerState", "u", &value))
++    show_audio_state (self, self->speaker, value == CALL_AUDIO_SPEAKER_ON);
++}
++
++
++static void
++watch_audio (CuiCallDisplay *self)
++{
++  if (self->audio_bus || !self->call)
++    return;
++
++  self->audio_bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
++  if (!self->audio_bus)
++    return;
++
++  self->audio_watch =
++    g_dbus_connection_signal_subscribe (self->audio_bus, CALL_AUDIO_BUS,
++                                        "org.freedesktop.DBus.Properties", "PropertiesChanged",
++                                        "/org/mobian_project/CallAudio", CALL_AUDIO_BUS,
++                                        G_DBUS_SIGNAL_FLAGS_NONE, audio_changed, self, NULL);
++}
++
++
++static void
++unwatch_audio (CuiCallDisplay *self)
++{
++  if (self->audio_watch) {
++    g_dbus_connection_signal_unsubscribe (self->audio_bus, self->audio_watch);
++    self->audio_watch = 0;
++  }
++  g_clear_object (&self->audio_bus);
++}
++
++
++G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++static void
++sync_audio_buttons (CuiCallDisplay *self)
+@@ -545,3 +545,5 @@
+-cui_call_display_dispose (GObject *object)
+-{
+-  CuiCallDisplay *self = CUI_CALL_DISPLAY (object);
++cui_call_display_dispose (GObject *object)
++{
++  CuiCallDisplay *self = CUI_CALL_DISPLAY (object);
++
++  unwatch_audio (self);
+@@ -637,1 +637,5 @@
+-  gtk_accessible_update_property (GTK_ACCESSIBLE (self->mute),
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self->answer),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Answer"), -1);
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self->hang_up),
++                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Hang up"), -1);
++  gtk_accessible_update_property (GTK_ACCESSIBLE (self->mute),
+@@ -715,2 +715,6 @@
+-  self->call = call;
+-  gtk_widget_set_sensitive (GTK_WIDGET (self), !!self->call);
++  self->call = call;
++  gtk_widget_set_sensitive (GTK_WIDGET (self), !!self->call);
++  if (call)
++    watch_audio (self);
++  else
++    unwatch_audio (self);
