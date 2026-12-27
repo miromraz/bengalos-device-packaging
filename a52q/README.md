@@ -2,7 +2,7 @@
 
 **SM-A525F · a52q · 27 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
-The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. The private ARM64 system `0.26.1225.2` is installed in the spare slot. **The phone has yet to boot this system.** The active slot is unchanged and review26 remains the kernel fallback.
+The phone runs BengalOS `0.26.0925.2`, Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. On 27 December the phone booted the private ARM64 system `0.26.1225.2` from the spare slot, started Phosh and returned to September automatically. September remains the default and review26 remains the kernel fallback.
 
 | Component | State on 27 December |
 | --- | --- |
@@ -238,15 +238,17 @@ The [transfer test](tests/test-sysupdate.sh) requires systemd-sysupdate, Python 
 
 ### Boot and camera checks
 
-The 216 MiB boot image exceeds the 92 MiB free on the boot partition. A small menu entry can reuse the installed review27 kernel for a one-time trial. In QEMU, the phone’s version of systemd-boot passed the new options to an EFI test app once and restored the default on restart. Cancellation, a missing entry and a missing target also returned to the default. These eight starts tested menu selection only. The A52 also verified the boot files, prepared the one-time selector in memory and checked the systemd units for a twelve-minute return timer. Neither the timer nor the selector was armed.
+The 216 MiB image exceeded the 92 MiB free on the boot partition. The trial used a separate 70 MiB image with the review27 kernel. December automatically installed its signed systemd-boot loader. The previous loader remained available as a fallback. Both active loader files matched the December image and September booted through the updated loader.
 
 The December image includes PipeWire 1.6.12, Snapshot 51 and libcamera 0.8. The original extensions left PipeWire on 0.8 while the camera tool and GStreamer used 0.7. A December-only extension supplies the local Snapshot 50 build and matching plugins. A later check caught two 0.8 camera modules still visible beside the 0.7 set. A second December extension now supplies a52q13wb3 and isolates its module and worker directories. Preserve the overlay extended attributes when backing it up.
 
 On 25 December, the A52 selected each slot’s camera libraries in isolated mounts. With December’s system files, all six module signatures passed and all three camera clients resolved libcamera 0.7. Each of five sensors returned two frames. A 98-frame stream reported the expected white balance changes. A52 Video received 33 off-screen preview frames. The running kernel and services came from the September boot.
 
-In a separate test the review27 kernel verified all 611,298 data blocks of the spare through a temporary dm-verity mapping. The mapped bytes matched the release digest. The image mounted read-only and the mapping closed cleanly. The check used a pinned root hash. Boot-time verification on the handset remains open. The current boot arguments permit a plain `/usr` and the extensions are separate from the verified image.
+In a separate test the review27 kernel verified all 611,298 data blocks of the spare through a temporary dm-verity mapping. The mapped bytes matched the release digest. The image mounted read-only and the mapping closed cleanly. The check used a pinned root hash. At startup on 27 December, the A52 mounted `/usr` read-only through dm-verity with the same root hash. September still permits a plain `/usr`. Both systems use mutable extensions.
 
-The A52 checked the compact trial image in memory, both camera layers, the spare partitions and the return units without arming the timer. The handset trial still needs to verify startup, the sensor service, Wi-Fi, camera access in the booted system and automatic return to September.
+The first two starts failed to mount the boot and home partitions. Checking only the release file missed nonzero bytes after the signature. The corrected installer checks the entire 16 KiB partition. The startup hash also made systemd expect partition IDs different from those on disk. Passing the hash only to the initial RAM disk retained verification and restored both mounts.
+
+The first return required manual help. The revised service mounted the boot partition and returned automatically. A conflicting local account blocked desktop login until the camera setup rule and account were repaired. The next December trial started Phosh, connected to Wi-Fi and returned to the September desktop. A follow-up with the updated loader received two frames from each of the five cameras. The running sensor service reported all four capabilities. The configured A52 update feed returned HTTP 403. The spare came from a private build.
 
 ### Verified startup rehearsal · 25 December
 
