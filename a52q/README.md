@@ -12,7 +12,7 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-revie
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
 | Sensor discovery | With the updated service, the first query found the accelerometer, light sensor, compass and proximity input. The first query at boot passed on September. December reported the same four capabilities. A wake test restarted the service and found all four again. |
-| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic after paired hang-up requests. In a second simulated call, both screens showed Mute on and all 302 transmit gain readings were zero before unmute. No SIM or live speech test. |
+| Call audio | [GNOME Calls and audio changes](#call-audio) installed. A simulated incoming call switched the real amplifiers and microphone gain. The phone restored the previous mic even when another client selected the voice profile first. In a second simulated call, both screens showed Mute on and all 302 transmit gain readings were zero before unmute. No SIM or live speech test. |
 | Wi-Fi | Disabled the development service that rebooted the phone when the router disappeared. The replacement checks for an idle interface and repeated empty scans. Simulated failures passed. Live network loss remains untested. |
 | [Location](#satellite-positioning) | The updated September extension on review27 delivered an indoor GPS fix in 48.8 s. The raw socket is restricted to root and GeoClue. GNOME Maps displayed the current position in an isolated session after reboot. Desktop Location is off. Normal permissions and outdoor accuracy remain open. |
 
@@ -29,6 +29,8 @@ cp "$calls/a52-speaker.h" src/
 patch -p1 --fuzz=0 < "$calls/speaker.patch"
 patch -p1 --fuzz=0 < "$calls/restore-profile.patch"
 patch -p1 --fuzz=0 < "$calls/transitions.patch"
+patch -p1 --fuzz=0 < "$calls/external-profile.patch"
+patch -p1 --fuzz=0 < "$calls/source-mute.patch"
 meson setup build --prefix=/usr -Dbuildtype=release
 ninja -C build -j1 src/callaudiod
 cc -Wall -Werror -O2 "$calls/test-speaker.c" -lasound -o build/test-speaker
@@ -43,7 +45,7 @@ On 27 December the [ARM64 test](calls/test-transitions.c) reproduced four faults
 
 On the phone, service `65215917` answered paired requests to enter and leave voice mode. Mic2, the speaker, volume and mute settings returned automatically. Two more hang-up requests left the muted desktop mic muted. These six requests used the real session bus without placing a call. Failure injection and counting profile writes were confined to the simulator.
 
-A second test found that `65215917` requested an unmute before it knew whether the switch back to desktop audio had succeeded. If the switch failed, the voice path could still be open. The installed build `b369ea91` leaves mute alone during hang-up and reads the new input’s actual mute state. The simulator confirmed that rejected and failed switches issued no unmute request.
+A second test found that `65215917` requested an unmute before it knew whether the switch back to desktop audio had succeeded. If the switch failed, the voice path could still be open. Build `b369ea91` left mute alone during hang-up and read the new input’s initial mute state. The simulator confirmed that rejected and failed switches issued no unmute request.
 
 After a muted hang-up, the next voice session showed **Mute** on. A closer check on 27 December found that the old voice profile briefly inherited the desktop microphone gain. Four nonzero readings spanned 14.56 ms after both voice streams were prepared.
 
@@ -51,7 +53,13 @@ The updated profile sets transmit gain to zero before connecting the microphone.
 
 The [virtual ALSA card test](tests/test-voice-ucm.py) also found that the headset microphone setup ran after voice startup. The profile now inserts it before startup. Run `python3 tests/test-voice-ucm.py` with alsa-utils and alsa-ucm-conf installed. The test substitutes marker commands for mixer writes and the voice helper. A physical headset remains untested.
 
-To run the [cross-build check](calls/test-transitions.sh), put both test files beside the extracted `source/` and configured Meson `rel/` directories. Generate the D-Bus headers by building the daemon. With ARM64 pkg-config paths and QEMU configured as in the script, run `bash test-transitions.sh baseline` after the first two patches and `bash test-transitions.sh` after the third.
+### When another app changes audio
+
+WirePlumber can select the voice profile before the dialler asks for it. On 27 December, selecting that profile from a separate client on the phone left the service reporting desktop mode. On hang-up Mic1 replaced the original Mic2. The [profile change](calls/external-profile.patch) tracks the last available desktop route and checks the active profile. Build `9394cd7b` restored Mic2 and also respected a different mic chosen before the dialler finished hanging up. The test used the real sound server and simulated the timing of a modem event.
+
+That build could still report **Mute** on while the microphone was live. A second client unmuted the source and restored transmit gain to 84, but the service kept reporting mute. The [source change](calls/source-mute.patch) tracks microphone updates and sends explicit requests even when its cached state already matches. In a dummy call with `cb9113de`, both Calls and Phosh followed external changes. Their own buttons also switched the gain between 0 and 84. Hang-up restored desktop audio. No SIM or remote speech test.
+
+To run the [cross-build check](calls/test-transitions.sh), put both test files beside the extracted `source/` and configured Meson `rel/` directories. Generate the D-Bus headers by building the daemon. With ARM64 pkg-config paths and QEMU configured as in the script, run `bash test-transitions.sh baseline` after the first two patches, `bash test-transitions.sh prior` after the third, `bash test-transitions.sh external` after the fourth and `bash test-transitions.sh` after the fifth. The fourth reproduces false mute success when the cached value is stale or the server refuses dispatch. The final test also checks a reply for a replaced source.
 
 ### GNOME Calls
 
