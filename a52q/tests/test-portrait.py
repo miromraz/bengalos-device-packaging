@@ -3,8 +3,10 @@
 """Portrait without a camera: the mark in the preview, the plain photo on any error, and what the blur helper is given."""
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'photos'))
@@ -65,11 +67,26 @@ for _ in range(2):
     sys.stdout.buffer.write(bytes([level]) * {size})
     sys.stdout.buffer.flush()
 """)
-    live = portrait.Live()
-    assert [live(bytes(size), level) for level in (7, 0, 5, 5)] == [b'\7' * size] + [bytes(size)] * 3
+    live = portrait.Live(tmp, '/h/x', 1)
+    assert [live(bytes((level,)), bytes(size)) for level in (7, 0, 5, 5)] == [b'\7' * size] + [bytes(size)] * 3
     assert live.off and live.process.poll() is not None
     live.close()
     helper.unlink()
     os.environ['PATH'] = str(tmp)
-    assert portrait.Live()(b'as it was', 5) == b'as it was'
+    assert portrait.Live(tmp, '/h/x')(b'5', b'as it was') == b'as it was'
+
+# The rear preview: the depth picture from the same moment, the touched point, and no blur without fresh depth pictures.
+s = portrait.Portrait(None)
+assert s.show(b'plain') == b'plain'
+with tempfile.TemporaryFile() as s.rows:
+    s.live = lambda head, pixels: (struct.unpack('<3H', head), pixels, os.pread(s.rows.fileno(), 9, 0))
+    now = time.monotonic() - s.LATE
+    s.depth = SimpleNamespace(error=None, stride=3232, recent=[(now + t, name) for t, name in ((-.09, b'old'), (.01, b'now'), (.08, b'new'))])
+    assert s.show(b'p') == ((240, 180, portrait.LEVEL), b'p', b'now')
+    s.spot, s.level = (1, .25), 7
+    assert s.show(b'p') == ((479, 90, 7), b'p', b'now')
+    s.depth.recent = [(now - 1, b'old')]
+    assert s.show(b'p') == b'p'
+    s.depth = SimpleNamespace(error=OSError('gone'), recent=[(now, b'now')])
+    assert s.show(b'p') == b'p'
 print('PASS portrait')

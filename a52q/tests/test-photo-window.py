@@ -3,8 +3,9 @@
 main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
 other: Front, Ultra-wide and Macro.
 portrait: Portrait in the middle, at a touched point, then Photo.
-front: Front Portrait, then Front. Without a face in view the first must say so and stay plain. A52_FACE, a file with an
-       upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview. Its background must then change.
+front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
+A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
+followed by the rows of the depth camera. Its background must then change.
 """
 import os
 from pathlib import Path
@@ -50,14 +51,16 @@ face = Path(face).read_bytes() if face else None
 took, changed, levels, before = [], [], [], [None, None]
 
 
-def live(self, pixels, level, real=photo.portrait.Live.__call__):
+def live(self, head, pixels, real=photo.portrait.Live.__call__):
     start = time.monotonic()
-    before.append(face or pixels)
-    out = real(self, before[-1], level)
+    before.append(face[:len(pixels)] if face else pixels)
+    if face and self.fds:
+        os.pwrite(self.fds[0], face[len(pixels):], 0)
+    out = real(self, head, before[-1])
     took.append(time.monotonic() - start)
     # The filter is one picture late once it has started.
     changed.append(len(took) > 5 and not self.off and out not in before)
-    levels.append(level)
+    levels.append(head[0 if len(head) == 1 else 4])
     del before[0]
     return out
 
@@ -83,12 +86,17 @@ def finish(new):
         good = size == (SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
     if mode == 'portrait' and lens == 'front':
         size += ' plain, ' + app.notice if app.session.plain else ' blurred'
-        size += (f', {len(took)} preview pictures, {sum(changed)} with blur, {sorted(took)[len(took) // 2] * 1e3:.0f} ms each,'
-                 f' longest {max(took) * 1e3:.0f} ms')
-        good = good and not app.session.live.off and bool(sum(changed)) == bool(face) and levels[-1] == 7
     elif mode == 'portrait':
         good = good and not app.session.plain
         size += f' depth {app.session.details.get("depth")} ms away, sharp at {app.session.spot}'
+    if mode == 'portrait':
+        size += (f', {len(took)} preview pictures, {sum(changed)} with blur, {sorted(took)[len(took) // 2] * 1e3:.0f} ms each,'
+                 f' longest {max(took) * 1e3:.0f} ms')
+        # Whether the real room gives the rear blur enough to go by is not ours to say.
+        good = good and not app.session.live.off and levels[-1] == 7 and \
+            (bool(sum(changed)) == bool(face) or lens == 'main' and not face)
+        took.clear()
+        changed.clear()
     way = 'preview kept running' if app.session and not app.session.fallback else 'camera restarted'
     print('PASS' if good else 'FAIL', lens, mode or 'native', size, f'{seconds:.1f} s, {way},',
           f'longest preview gap {max(late, default=0):.2f} s, opened {opened}x', flush=True)
@@ -125,7 +133,7 @@ def drive():
                 scale = min(w / 360, h / 480)
                 app.aim(None, 1, w / 2 + 36 * scale, h / 2 + 120 * scale)
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
-            if lens == 'front':
+            if mode == 'portrait':
                 app.blur.set_value(7)
             shot = time.monotonic(), files()
             app.shutter.emit('clicked')
