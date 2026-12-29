@@ -150,18 +150,18 @@ def confirmed_frames(mode, log, exposure):
     return int(frames)
 
 
-def acquire(folder, camera, mode, w, h, settings=None):
-    port, bus, addr, *_ = CAMERAS[camera]
+def environment(folder, camera, mode, settings, runtime=None):
+    runtime = runtime or RUNTIME
     for part in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'ipa/ipa_camss.so',
                  'ipa/ipa_camss.so.sign', 'camss_ipa_proxy', 'tools/cameras/cams4/still.py'):
-        if not (RUNTIME / part).is_file():
+        if not (runtime / part).is_file():
             raise ValueError('the A52 camera runtime is missing')
     env = dict(PATH='/usr/bin:/bin', HOME=str(folder), TMPDIR=str(folder),
                XDG_RUNTIME_DIR=os.environ.get('XDG_RUNTIME_DIR', str(folder)),
-               PYTHONDONTWRITEBYTECODE='1', LD_LIBRARY_PATH=str(RUNTIME),
-               LIBCAMERA_IPA_MODULE_PATH=str(RUNTIME / 'ipa'),
-               LIBCAMERA_IPA_PROXY_PATH=str(RUNTIME),
-               LIBCAMERA_A52Q_TOOLS=str(RUNTIME / 'tools'),
+               PYTHONDONTWRITEBYTECODE='1', LD_LIBRARY_PATH=str(runtime),
+               LIBCAMERA_IPA_MODULE_PATH=str(runtime / 'ipa'),
+               LIBCAMERA_IPA_PROXY_PATH=str(runtime),
+               LIBCAMERA_A52Q_TOOLS=str(runtime / 'tools'),
                LIBCAMERA_A52Q_CACHE=str(folder), LIBCAMERA_CAMSS_CAMERAS='front',
                LIBCAMERA_PIPELINES_MATCH_LIST='camss',
                LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung',
@@ -182,6 +182,8 @@ def acquire(folder, camera, mode, w, h, settings=None):
         env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock',
                    LIBCAMERA_CAMSS_PHOTO='auto', LIBCAMERA_A52Q_IPE='multi',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
+        if mode == 'night' and Path('/run/a52q-camera-1229.ready').is_file():
+            env['LIBCAMERA_CAMSS_NIGHT_PLAIN'] = '1'
         if mode in ('hdr', 'night'):
             # Avoid reusing the short exposure for the bright frame. Night becomes HDR in good light.
             env['LIBCAMERA_CAMSS_SENSOR_DELAYS'] = '3,3'
@@ -192,6 +194,12 @@ def acquire(folder, camera, mode, w, h, settings=None):
         (folder / 'mode.yaml').write_text('frames:\n  - 0:\n' + ''.join(
             '      ' + value + '\n' for value in controls))
         options.append('--script=mode.yaml')
+    return env, options
+
+
+def acquire(folder, camera, mode, w, h, settings=None):
+    port, bus, addr, *_ = CAMERAS[camera]
+    env, options = environment(folder, camera, mode, settings)
     camera_id = f'/base/soc@0/cci@{port}/i2c-bus@{bus}/camera@{addr}'
     shot = subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream',
                            f'role=still,width={w},height={h},pixelformat=NV12',
@@ -200,6 +208,11 @@ def acquire(folder, camera, mode, w, h, settings=None):
                           text=True, errors='replace')
     if shot.returncode:
         raise ValueError('capture failed, close other camera apps and check the ICP driver')
+    return confirm(shot, camera, mode, w, h, settings)
+
+
+def confirm(shot, camera, mode, w, h, settings):
+    single = dict(SINGLE, front='front') if mode == 'photo' else SINGLE
     values = re.findall(r'^[ \t]*ExposureTime = (.*)$', shot.stdout, re.M)
     if len(values) != 1 or not re.fullmatch(r'[1-9]\d*', values[0]):
         raise ValueError('missing or ambiguous exposure time')
@@ -258,6 +271,15 @@ def develop(folder, w, h, dest, header):
         os.fsync(out.fileno())
 
 
+def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone):
+    dest = Path(stage) / 'new.jpg'
+    if tone is not None:
+        tone.apply_nv12(folder / 'still.bin', w, h)
+    develop(folder, w, h, dest, exif(orientation, exposure, iso,
+                                     ev, camera, when))
+    os.link(dest, output)
+
+
 def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso=None,
             focus=None, kelvin=None, ev=None, tone=None):
     if mode != 'native' and camera != 'main' and (camera, mode, ev) != ('front', 'photo', None):
@@ -294,12 +316,8 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
         extra = {'settings': settings} if settings else {}
         when = datetime.now()
         exposure, frames, measured = acquire(folder, camera, mode, w, h, **extra)
-        dest = Path(stage) / 'new.jpg'
-        if tone is not None:
-            tone.apply_nv12(folder / 'still.bin', w, h)
-        develop(folder, w, h, dest, exif(1 if landscape else orientation, exposure, iso or measured,
-                                         ev, camera, when))
-        os.link(dest, output)
+        publish(folder, stage, output, camera, w, h, 1 if landscape else orientation,
+                exposure, iso or measured, ev, when, tone)
     count = '1 frame' if frames == 1 else f'{frames} frames'
     print(f'Saved {camera} {mode} {w} × {h} JPEG ({count}, {exposure} µs) to {output}')
 
