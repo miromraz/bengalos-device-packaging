@@ -10,11 +10,12 @@ import sys
 import time
 
 HELPER = Path.home() / '.local/lib/a52-vdis/record.py'
+SUPER = Path.home() / '.local/lib/a52-vdis-super/record.py'  # Super Steady
 SIZE = 144 * 256 * 3
 
 
-def available():
-    return HELPER.is_file()
+def available(camera='main'):
+    return camera in ('main', 'wide') and (SUPER if camera == 'wide' else HELPER).is_file()
 
 
 def hyperlapse_available():
@@ -70,7 +71,7 @@ def target_frames(seconds, on_frame, hyperlapse):
     return seconds * 30 + (0 if on_frame or hyperlapse else 2)
 
 
-def drive(child, view, seconds, on_frame, stop, hyperlapse=False):
+def drive(child, view, seconds, on_frame, stop, hyperlapse=False, ahead=9):
     deadline = time.monotonic() + seconds + 25
     sent = False
     while True:
@@ -114,14 +115,14 @@ def drive(child, view, seconds, on_frame, stop, hyperlapse=False):
         summary = f'hyperlapse {count} sources {expected} encoded'.encode()
         if summary not in data.splitlines() or any(abs(t - i / 30) > 1e-8 for i, t in enumerate(pts)):
             raise ValueError('Hyperlapse frame selection or timing failed')
-    if (expected != len(pts) or crops + warps != count or inputs != count + 9
+    if (expected != len(pts) or crops + warps != count or inputs != count + ahead
             or not 2 <= count <= target or (count != target and not sent)):
         raise ValueError('Incomplete gyro recording')
     print(f'Gyro video {inputs} inputs, {crops} crops, {warps} warps, {count} outputs')
     return pts
 
 
-def capture(raw, seconds, on_frame, stop, hyperlapse=False):
+def capture(raw, seconds, on_frame, stop, hyperlapse=False, camera='main'):
     if stop and stop.is_set():
         return False
     target = target_frames(seconds, on_frame, hyperlapse)
@@ -131,11 +132,12 @@ def capture(raw, seconds, on_frame, stop, hyperlapse=False):
         mode = []
         if hyperlapse:
             mode.append('--hyperlapse' if hyperlapse is True else f'--{hyperlapse}-hyperlapse')
-        with sp.Popen([sys.executable, '-IB', HELPER, str(target), *map(str, fds), *mode],
+        with sp.Popen([sys.executable, '-IB', SUPER if camera == 'wide' else HELPER, str(target), *map(str, fds), *mode],
                       pass_fds=fds, stdin=sp.DEVNULL, stdout=sp.PIPE, start_new_session=True) as child:
             remote.close()
             try:
-                pts = drive(child, view, seconds, on_frame, stop, hyperlapse)
+                # Pictures the library looks ahead, plus one
+                pts = drive(child, view, seconds, on_frame, stop, hyperlapse, 20 if camera == 'wide' else 9)
             finally:
                 if child.poll() is None:
                     try:

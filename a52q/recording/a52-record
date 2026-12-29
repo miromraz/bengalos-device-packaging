@@ -33,7 +33,7 @@ if __name__ == '__main__':
                       help='Main silent 1080p time-lapse with motion-based speed')
     mode.add_argument('--night-hyperlapse', dest='hyperlapse', action='store_const', const='night',
                       help='Main silent 1080p 4x time-lapse with low-light frame merging')
-    mode.add_argument('--stabilize', action='store_true', help='Experimental main 1080p gyro mode')
+    mode.add_argument('--stabilize', action='store_true', help='Experimental 1080p gyro mode, Super Steady with --camera wide')
     parser.add_argument('--seconds', type=int, default=10)
     parser.set_defaults(fps=None)
     args = parser.parse_args()
@@ -44,8 +44,9 @@ if __name__ == '__main__':
         args.height = height
     elif args.height is None:
         args.height = 1080
-    if (args.stabilize or args.hyperlapse) and (args.recover or args.camera != 'main' or args.height != 1080):
-        parser.error('This mode requires a new main 1080p capture')
+    if (args.stabilize or args.hyperlapse) and (args.recover or args.height != 1080 or args.camera not in
+                                                (('main', 'wide') if args.stabilize else ('main',))):
+        parser.error('This mode requires a new main 1080p capture, or ultra-wide with --stabilize')
     if args.recover:
         recover(args.recover, args.output)
         raise SystemExit(0)

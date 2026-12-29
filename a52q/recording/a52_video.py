@@ -262,10 +262,10 @@ class Video(Gtk.Application):
             sizes.append('4K')
         self.lapse_modes = {}
         self.gyro_index = None
-        if self.lens == 'main' and gyro_record.available():
+        if gyro_record.available(self.lens):
             self.gyro_index = len(sizes)
-            sizes.append('Gyro')
-            if gyro_record.hyperlapse_available():
+            sizes.append('Gyro' if self.lens == 'main' else 'Steady')
+            if self.lens == 'main' and gyro_record.hyperlapse_available():
                 for name, mode, supported in [('4×', True, True),
                                               ('Auto TL', 'auto', gyro_record.auto_available()),
                                               ('Night TL', 'night', gyro_record.night_available())]:
@@ -345,7 +345,9 @@ class Video(Gtk.Application):
         if self.take.get_active():
             self.status.set_text('Single Take · Record with sound for 10 seconds')
             return
-        mode = 'Experimental 1080p gyro during recording · ' if self.gyro else ''
+        mode = ''
+        if self.gyro:
+            mode = ('Experimental 1080p gyro' if self.lens == 'main' else 'Super Steady') + ' during recording · '
         if self.hyperlapse:
             mode = f'{self.lapse_label} · 1080p · '
         self.status.set_text(mode + 'Microphone off · Up to 60 seconds')

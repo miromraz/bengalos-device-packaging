@@ -16,9 +16,9 @@ import recorder
 class Fake:
     returncode = 0
 
-    def __init__(self, count):
+    def __init__(self, count, ahead=9):
         self.data = (''.join(f'encode {i+1} {i*33333333+1000000000}\n' for i in range(count))
-                     + f'{count+9} inputs 0 projections {count} crops 0 warps {count} outputs \nLIVE PASS\n').encode()
+                     + f'{count+ahead} inputs 0 projections {count} crops 0 warps {count} outputs \nLIVE PASS\n').encode()
 
     def communicate(self, timeout):
         return self.data, None
@@ -36,6 +36,14 @@ class Controller(unittest.TestCase):
         self.cam.send(bytes(gyro.SIZE))
         self.assertEqual(len(gyro.drive(Fake(14), self.view, 60, self.fail, stop)), 14)
         self.assertEqual(self.cam.recv(1), b'S')
+
+    def test_super_steady(self):
+        stop = threading.Event()
+        stop.set()
+        self.assertEqual(len(gyro.drive(Fake(14, 20), self.view, 60, None, stop, ahead=20)), 14)
+        with self.assertRaises(ValueError):
+            gyro.drive(Fake(14, 9), self.view, 60, None, stop, ahead=20)
+        self.assertFalse(gyro.available('front') or gyro.available('macro'))
 
     def test_short(self):
         with self.assertRaises(ValueError):
@@ -56,6 +64,9 @@ class Controller(unittest.TestCase):
             for camera, height, point in [('front', 1080, None), ('main', 2160, None), ('main', 1080, 1)]:
                 with self.assertRaisesRegex(ValueError, 'main camera'):
                     recorder.record(out, height, 1, camera=camera, point=point, stabilize=True)
+            with self.assertRaisesRegex(ValueError, 'main camera'), \
+                    patch.object(gyro, 'hyperlapse_available', return_value=True):
+                recorder.record(out, 1080, 1, camera='wide', hyperlapse=True)
             with patch.object(gyro, 'available', return_value=True):
                 stop = threading.Event()
                 stop.set()

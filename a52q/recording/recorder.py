@@ -527,9 +527,10 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
     if shots and (stabilize or (height, camera) != (shots.height, shots.camera)):
         raise ValueError('Photo mode does not match the video')
     if stabilize:
-        if camera != 'main' or height != 1080 or point is not None:
-            raise ValueError('Gyro video needs the main camera at 1080p with auto white balance')
-        if not gyro_record.available():
+        if (camera != 'main' and (hyperlapse or camera != 'wide')) or height != 1080 or point is not None:
+            raise ValueError('Gyro video needs the main camera, or the ultra-wide one for Super Steady, '
+                             'at 1080p with auto white balance')
+        if not gyro_record.available(camera):
             raise ValueError('Gyro recorder is not installed')
     if stop is not None and stop.is_set():
         return False
@@ -568,7 +569,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
                     capture = checked
                     verified = True
             elif stabilize:
-                started = gyro_record.capture(raw, seconds, on_frame, stop, hyperlapse)
+                started = gyro_record.capture(raw, seconds, on_frame, stop, hyperlapse, camera)
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
                 target = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')

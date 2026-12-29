@@ -15,14 +15,15 @@ gyro = bool(lapse) or sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro']
 focus = sys.argv[1:] == ['--installed-focus']
 hide = sys.argv[1:] == ['--installed-hide']
 wb = sys.argv[1:] == ['--installed-wb']
-lens = None
+steady = sys.argv[1:] == ['--installed-steady']
+lens = 'wide' if steady else None
 if sys.argv[1:2] in (['--installed-lens'], ['--simulate-lens']):
     if len(sys.argv) != 3 or sys.argv[2] not in ('front', 'wide', 'macro'):
         raise SystemExit('Choose front, wide or macro')
     lens = sys.argv[2]
 installed = (sys.argv[1:] in (['--installed-night-hyperlapse'], ['--installed-auto-hyperlapse'],
                               ['--installed-gyro'], ['--installed-hyperlapse'], ['--installed-1080'])
-             or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus)
+             or sys.argv[1:2] == ['--installed-lens'] or wb or hide or focus or steady)
 base = Path.home() / '.local/lib/a52-video' if installed else Path(__file__).resolve().parents[1] / 'recording'
 sys.path.insert(0, str(base))
 from a52_video import Video, GLib, Gtk
@@ -116,7 +117,7 @@ def drive():
                 app.resolution.set_selected(5 if night else 4 if automatic else 3 if lapse else 2)
                 assert app.hyperlapse == lapse
                 assert app.gyro and not app.balance.get_sensitive() and not app.balance.get_selected()
-            if lens and len(app.presets) > 1:
+            if lens and not steady and len(app.presets) > 1:
                 app.balance.set_selected(len(app.presets) - 1)
             app.button.emit('clicked')
             steps.append('open')
@@ -139,6 +140,11 @@ def drive():
             assert not app.balance_row.get_visible() and not app.balance.get_sensitive()
             assert app.resolution.get_sensitive() == (lens != 'macro') and app.resolution.get_selected() == 0
             assert app.picture.get_paintable().get_width() == 288
+            if steady:
+                app.resolution.set_selected(app.gyro_index)
+                assert app.gyro and not app.hyperlapse and app.mode == 'preview'
+                assert app.resolution.get_selected_item().get_string() == 'Steady'
+                assert 'Super Steady' in app.status.get_text()
             app.button.emit('clicked')
             steps.append('record')
         elif steps[-1] == 'white balance' and app.mode == 'preview' and app.button.get_sensitive():
@@ -154,7 +160,7 @@ def drive():
                         assert 'Auto Hyperlapse' in app.status.get_text()
                     assert 'Silent' in app.status.get_text()
                     assert app.window.measure(Gtk.Orientation.HORIZONTAL, -1).minimum <= 360
-                assert app.picture.get_paintable().get_height() == (256 if gyro else 512)
+                assert app.picture.get_paintable().get_height() == (256 if gyro or steady else 512)
                 assert not app.resolution.get_sensitive()
                 assert not app.camera.get_sensitive()
                 if wb or lens or gyro or not device:
@@ -215,7 +221,7 @@ with tempfile.TemporaryDirectory() as tmp:
         gst_run.run = lambda *a, **kw: run(*a, **kw, after_eos=observe_controls)
     if gyro and not device:
         import gyro_record
-        gyro_record.available = lambda: True
+        gyro_record.available = lambda camera='main': camera == 'main'
         gyro_record.hyperlapse_available = lambda: bool(lapse)
         gyro_record.auto_available = lambda: automatic or night
         gyro_record.night_available = lambda: night
@@ -235,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(matches) == 3 and all(matches[1:])
     if device:
         if lens:
-            assert cameras == ['main', lens, lens], cameras
+            assert cameras == ['main', lens] + [lens] * (not steady), cameras
             print('Source sequence', cameras)
         result = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
                                          'stream=codec_name,width,height,channels,nb_frames:stream_side_data=rotation',
