@@ -126,12 +126,14 @@ def inspect(path):
         'stream=codec_name,width,height,nb_read_frames,channels', '-of', 'json', path]))['streams']
 
 
+# Main saves the full-width still with an orientation tag, the other cameras a rotated video frame.
+still = (4624, 2604) if device and lens == 'main' else (height, width)
 for saved in session.saved:
     assert saved.stat().st_mode & 0o777 == 0o600
     image, = inspect(saved)
-    assert (image['codec_name'], image['width'], image['height'], int(image['nb_read_frames'])) == (
-        'mjpeg', height, width, 1)
-print('PASS upright JPEG', height, width)
+    size = image['width'], image['height']
+    assert (image['codec_name'], *size, int(image['nb_read_frames'])) == ('mjpeg', *still, 1), size
+print('PASS JPEG', *still)
 if device:
     stream, video, audio = recorder.probe(str(clip))
     assert (stream['width'], stream['height']) == (width, height)
