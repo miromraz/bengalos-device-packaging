@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -107,6 +108,23 @@ class HighSpeed(unittest.TestCase):
         _, video, audio = recorder.probe(str(self.clip), fps=60)
         self.assertEqual(video[2], 60)
         self.assertLessEqual(abs(video[1]-audio[1]), .05)
+
+    def test_lead_in(self):
+        # A picture lost while the encoder starts is cut off, a later one is an error.
+        self.assertTrue(all(n % 30 == 0 for n in hfr.LEAD.values()))
+        for fps, gap, good in ((240, 40, True), (240, 90, True), (240, 91, False), (60, 1, False)):
+            total = 30 + hfr.LEAD[fps]
+            lines = ''.join(f'<seq> chain pts: 0:00:{i/fps:.9f}, x offset: {i + (i >= gap)}, \\n' for i in range(total))
+            view, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with view, peer, sp.Popen([sys.executable, '-c', f'import sys; sys.stderr.write("{lines}")'],
+                                      stderr=sp.PIPE) as child:
+                if good:
+                    stamps = hfr.drive(child, view, fps, 30, 1, None, None)
+                    self.assertEqual(len(stamps), 30)
+                    self.assertAlmostEqual(stamps[0], hfr.LEAD[fps] / fps)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'lost pictures'):
+                        hfr.drive(child, view, fps, 30, 1, None, None)
 
     def test_rate_drift(self):
         for rate in ('604/10', '596/10'):

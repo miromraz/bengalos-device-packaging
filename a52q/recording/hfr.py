@@ -14,6 +14,10 @@ import gyro_record
 
 # Visible height, playback rate, target Mb/s, AVC level, capture + remux bytes/s.
 MODES = {60: (1080, 60, 28, '4.2', 8_000_000), 240: (720, 30, 12, '5.1', 4_000_000)}
+# The encoder holds the camera buffers while it starts. At 240 fps that lost
+# one to four pictures before the 42nd in 5 of 22 starts on the phone.
+# Record a lead-in, whole 30-picture GOPs, and cut it off at the keyframe.
+LEAD = {60: 0, 240: 90}
 LABELS = {60: '1080p60', 240: 'Slow 8×'}
 PARAMS = Path('/sys/module/qcom_camss/parameters')
 
@@ -53,7 +57,7 @@ def pipeline(camera, fps, target, preview, audio):
     # when AAC leads a delayed encoder. 100 µs leaves 3.27 s of headroom.
     return f'''libcamerasrc camera-name="{camera}" !
         video/x-raw,format=NV12,width={width},height={padded},framerate={fps}/1 !
-        identity eos-after={target + 1} ! identity name=seq silent=false !
+        identity eos-after={target + LEAD[fps] + 1} ! identity name=seq silent=false !
         {branch}v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_peak_bitrate={mb}000000,video_gop_size=30" !
         video/x-h264,level=(string){level} ! h264parse ! queue ! mux.
@@ -84,6 +88,8 @@ STAMP = re.compile(rb'pts: (\d+):(\d+):([\d.]+),.*?offset: (\d+),')
 
 def drive(child, view, fps, target, seconds, on_frame, stop):
     stamps = []
+    lead = LEAD[fps]
+    target += lead
     deadline = time.monotonic() + seconds + 24
     drain = None
     sent = lost = False
@@ -125,7 +131,7 @@ def drive(child, view, fps, target, seconds, on_frame, stop):
                 if not match or len(stamps) >= target:
                     raise ValueError('Invalid camera timestamps')
                 hh, mm, ss, seq = match.groups()
-                if stamps and int(seq) != last + 1:
+                if len(stamps) > lead and int(seq) != last + 1:
                     lost = True  # Drain with EOS before reporting the gap.
                 last = int(seq)
                 stamps.append(int(hh)*3600 + int(mm)*60 + float(ss))
@@ -137,13 +143,13 @@ def drive(child, view, fps, target, seconds, on_frame, stop):
     if lost:
         raise ValueError('Camera lost pictures')
     cancelled = stop and stop.is_set()
-    if rc == 2 or (cancelled and len(stamps) < fps * .3):
+    if rc == 2 or (cancelled and len(stamps) < lead + fps * .3):
         return False
     if rc:
         raise RuntimeError('High-speed capture failed. Check the camera, encoder and free space.')
     if len(stamps) != target and not cancelled:
         raise ValueError('Missing camera pictures')
-    return stamps
+    return stamps[lead:]
 
 
 def capture(raw, desc, fps, seconds, on_frame, stop):
