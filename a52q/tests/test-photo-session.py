@@ -1,0 +1,244 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Real seqpacket, fd transfer and JPEG. No camera, microphone or display."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import runpy
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from PIL import Image
+
+root = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(root / name) for name in ('photos', 'recording')]
+import photo_session as live
+
+fixtures = runpy.run_path(str(root / 'tests/test-photo.py'))
+
+
+class Buttons(unittest.TestCase):
+    def test_press_switch_close(self):
+        import a52_photo as ui
+
+        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview')
+        app.session.fallback = False
+        app.shutter.get_sensitive.return_value = True
+        app.fresh.return_value = True
+        app.controls.side_effect = lambda value: app.shutter.get_sensitive.configure_mock(return_value=value)
+        app.hidden.side_effect = lambda: ui.Photo.hidden(app)
+        app.halt.side_effect = lambda *args: ui.Photo.halt(app, *args)
+        with patch.object(ui, 'pictures', return_value=Path('folder')):
+            ui.Photo.tap(app)
+            ui.Photo.tap(app)
+        self.assertEqual(app.mode, 'processing')
+        app.shutter.set_label.assert_called_with('Saving…')
+        app.session.press.assert_called_once()
+        app.lens.get_selected.return_value = 1
+        ui.Photo.switch(app)
+        self.assertEqual(app.capture_mode, 'photo')
+        self.assertEqual(app.camera, 'main')
+        app.stop.set.assert_not_called()
+        self.assertTrue(ui.Photo.close(app))
+        app.stop.set.assert_called_once()
+        ui.Photo.saved(app, Path('folder/test.jpg'))
+        app.review.saved.assert_called_once()
+        self.assertEqual(app.mode, 'stop')
+
+
+    def test_auxiliary_tap_restarts_only_before_press(self):
+        import a52_photo as ui
+
+        for lens in ('front', 'wide', 'macro'):
+            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview')
+            app.session.fallback = True
+            ui.Photo.tap(app)
+            app.halt.assert_called_once_with('shutter', 'Hold still…')
+            app.session.press.assert_not_called()
+
+
+class Capture(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.saved = []
+        self.session = live.Session('main', 'photo', None, self.saved.append)
+        self.session.core['PHOTO_SIZE'] = (320, 240)
+        self.session.folder = self.folder
+        self.session.channel, self.camera = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        self.addCleanup(self.camera.close)
+        self.addCleanup(self.session.channel.close)
+        self.output = self.folder / 'test.jpg'
+        self.stop = threading.Event()
+        self.log = self.enterContext(tempfile.TemporaryFile(dir=tmp.name))
+        read, write = os.pipe()
+        self.pipe = self.enterContext(os.fdopen(read, 'rb'))
+        self.writer = self.enterContext(os.fdopen(write, 'wb'))
+        self.enterContext(patch.object(live, 'SIZE', 4))
+        self.frames = []
+        self.worker = self.enterContext(ThreadPoolExecutor(1))
+        self.runner = self.enterContext(ThreadPoolExecutor(1))
+
+    def start(self):
+        self.task = self.runner.submit(self.session.loop, self.pipe, self.log, self.frames.append,
+                                       self.stop, self.worker)
+        self.camera.send(b'R')
+        for _ in range(100):
+            self.writer.write(b'abcd')
+            self.writer.flush()
+            time.sleep(.005)
+            if self.session.ready:
+                break
+        self.assertTrue(self.session.press(self.output))
+        return struct.unpack('=Q', self.camera.recv(8))[0]
+
+    def reply(self, stamp, log):
+        self.log.write(log.encode())
+        self.log.flush()
+        data = f'{stamp} {stamp} {stamp}\nExposureTime = 80001\n'.encode()
+        with tempfile.TemporaryFile(dir=self.folder) as picture:
+            picture.write(bytes([128]) * (320 * 240 * 3 // 2))
+            picture.flush()
+            socket.send_fds(self.camera, [data], [picture.fileno()])
+
+    def drain(self):
+        self.stop.set()
+        self.task.result(timeout=5)
+        self.assertFalse(self.session.busy)
+        self.assertFalse(self.session.press(self.output))
+
+    def test_private_converter_channel(self):
+        env = dict(LIBCAMERA_A52Q_IPE='multi')
+        with patch.object(live, 'LIB', self.folder):
+            with live.converter(env, self.log) as fds:
+                self.assertEqual(fds, ())
+            (self.folder / 'video_snap.py').write_text(
+                "import socket, sys\n"
+                "with socket.socket(fileno=int(sys.argv[1])) as server:\n"
+                "    while data := server.recv(32): server.sendall(data[::-1])\n")
+            with live.converter(env, self.log) as fds:
+                self.assertEqual(fds, (int(env['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD']),))
+                subprocess.run([sys.executable, '-B', '-c', """
+import os, socket
+with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as client:
+    for frame in (b'first', b'second'):
+        client.sendall(frame)
+        assert client.recv(32) == frame[::-1]
+"""], env=env, pass_fds=fds, check=True, timeout=5)
+
+    def test_preview_keeps_moving_without_raw(self):
+        self.session.camera = 'front'
+        self.task = self.runner.submit(self.session.loop, self.pipe, self.log, self.frames.append,
+                                       self.stop, self.worker)
+        try:
+            for _ in range(90):
+                self.writer.write(b'abcd')
+                self.writer.flush()
+                time.sleep(.02)
+                if self.session.fallback:
+                    break
+            self.assertTrue(self.session.fallback)
+            self.camera.send(b'R')
+            self.writer.write(b'efgh')
+            self.writer.flush()
+            time.sleep(.08)
+            self.assertIn(b'efgh', self.frames)
+            self.assertFalse(self.session.ready)
+            self.assertFalse(self.session.press(self.output))
+        finally:
+            self.drain()
+
+    def test_night_bright_scene(self):
+        self.session.mode = 'night'
+        self.reply(self.start(), fixtures['THREE'])
+        self.drain()
+        self.assertEqual(self.saved, [self.output])
+        self.assertEqual(self.session.details['frames'], 3)
+        stages = [self.session.details[key] for key in ('received', 'validated', 'toned', 'encoded', 'saved')]
+        self.assertEqual(stages, sorted(stages))
+
+    def test_start_double_and_switch(self):
+        self.assertFalse(self.session.press(self.output))
+        stamp = self.start()
+        self.assertFalse(self.session.press(self.folder / 'other.jpg'))
+        # A switch stops the old session. It cannot change the pending shot.
+        self.stop.set()
+        self.assertFalse(self.session.press(self.output))
+        self.reply(stamp, fixtures['THREE'])
+        self.drain()
+        self.assertEqual(self.saved, [self.output])
+        self.assertEqual(self.session.details['frames'], 3)
+        self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
+        with Image.open(self.output) as image:
+            self.assertEqual(image.getexif()[274], 6)
+            self.assertEqual(image.size, (320, 240))
+
+    def test_close_while_publishing(self):
+        stamp = self.start()
+        blocked, release = threading.Event(), threading.Event()
+        original = self.session.core['publish']
+
+        def pause(*args):
+            blocked.set()
+            release.wait(3)
+            original(*args)
+
+        self.session.core['publish'] = pause
+        self.reply(stamp, fixtures['THREE'])
+        self.assertTrue(blocked.wait(2))
+        self.writer.write(b'efgh')
+        self.writer.flush()
+        self.stop.set()
+        self.assertFalse(self.session.press(self.output))
+        time.sleep(.08)
+        self.assertIn(b'efgh', self.frames)
+        release.set()
+        self.drain()
+        self.assertEqual(self.saved, [self.output])
+
+    def test_camera_error(self):
+        stamp = self.start()
+        self.camera.send(f'{stamp} 0 0\n'.encode())
+        with self.assertRaises(ValueError):
+            self.task.result(timeout=3)
+        self.assertEqual(self.saved, [None])
+        self.assertFalse(self.output.exists())
+
+    def test_disk_full(self):
+        stamp = self.start()
+        with patch.object(os, 'fsync', side_effect=OSError(28, 'full')):
+            self.reply(stamp, fixtures['THREE'])
+            self.drain()
+        self.assertEqual(self.saved, [None])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_fallback_refused(self):
+        self.reply(self.start(), fixtures['THREE'] + 'taking the first frame\n')
+        self.drain()
+        self.assertEqual(self.saved, [None])
+        self.assertFalse(self.output.exists())
+
+    def test_repeat(self):
+        self.reply(self.start(), fixtures['THREE'])
+        for _ in range(200):
+            if self.saved:
+                break
+            time.sleep(.01)
+        other = self.folder / 'next.jpg'
+        self.assertTrue(self.session.press(other))
+        stamp, = struct.unpack('=Q', self.camera.recv(8))
+        self.reply(stamp, fixtures['THREE'][len(fixtures['METER']):])
+        self.drain()
+        self.assertEqual(self.saved, [self.output, other])
+
+
+if __name__ == '__main__':
+    unittest.main()

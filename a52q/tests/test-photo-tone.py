@@ -92,7 +92,7 @@ class ToneTest(unittest.TestCase):
                 self.path.write_bytes(bytes([light]) * (w*h) + bytes([90, 150]) * (w*h//4))
                 tone.apply_nv12(self.path, w, h)
                 out = self.folder / f'{light}-{sign}.jpg'
-                tool['develop'](self.folder, w, h, 6, 10000, out, 400)
+                tool['develop'](self.folder, w, h, out, tool['exif'](6, 10000, 400))
                 with Image.open(out) as image:
                     self.assertEqual(image.getexif()[274], 6)
                     self.assertEqual(image.getexif().get_ifd(34665)[34855], 400)
