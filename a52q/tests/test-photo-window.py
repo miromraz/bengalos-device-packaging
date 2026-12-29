@@ -1,0 +1,113 @@
+"""Drive the installed A52 Photo window with the real camera, inside a private headless compositor.
+
+main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
+other: Front, Ultra-wide and Macro.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+if sys.argv[1:] not in (['main'], ['other']):
+    raise SystemExit('usage: test-photo-window.py main|other')
+assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
+assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
+tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
+assert tmp.is_relative_to(Path('/run/user') / str(os.getuid()))
+sys.path.insert(0, str(Path.home() / '.local/lib/a52-photo-ui'))
+import a52_photo as photo
+
+SIZE = {'photo': '4624,3468', 'night': '4624,3468', 'hdr': '4624,3468', 'pro': '4624,3468'}
+OTHER = {'front': '3264,2448', 'wide': '4000,3000', 'macro': '2576,1932'}
+main = sys.argv[1] == 'main'
+plan = [('main', m) for m in ('photo', 'photo', 'night', 'hdr', 'pro', 'photo')] if main else \
+    [('front', 'photo'), ('wide', None), ('macro', None)]
+index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
+app = photo.Photo()
+results, frames, started = [], [], time.monotonic()
+shot = None
+opened = 0
+
+
+def update(pixels, real=app.update):
+    frames.append(time.monotonic())
+    real(pixels)
+
+
+app.update = update
+
+
+def files():
+    return set(folder.glob('*.jpg'))
+
+
+def finish(new):
+    global shot
+    lens, mode = plan[len(results)]
+    seconds = time.monotonic() - shot[0]
+    late = [b - a for a, b in zip(frames, frames[1:]) if b > shot[0]]
+    good = len(new) == 1
+    size = 'nothing saved'
+    if good:
+        output, = new
+        size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
+                                        '-of', 'csv=p=0', output], text=True, timeout=12).strip()
+        good = size == (SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+    way = 'preview kept running' if app.session and not app.session.fallback else 'camera restarted'
+    print('PASS' if good else 'FAIL', lens, mode or 'native', size, f'{seconds:.1f} s, {way},',
+          f'longest preview gap {max(late, default=0):.2f} s, opened {opened}x', flush=True)
+    results.append(good)
+    shot = None
+
+
+def drive():
+    global shot, opened
+    try:
+        if time.monotonic() - started > 100:
+            raise TimeoutError(f'{app.mode}: {app.status.get_text()}')
+        if not app.window or not app.window.get_mapped():
+            return True
+        app.window.is_active = lambda: True
+        if shot:
+            if app.mode in ('idle', 'preview') and time.monotonic() - shot[0] > .3:
+                finish(files() - shot[1])
+                if len(results) == len(plan):
+                    app.window.close()
+                    return False
+            return True
+        lens, mode = plan[len(results)]
+        if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
+            app.lens.set_selected(index[lens, mode])
+        elif app.mode == 'idle' and app.shutter.get_sensitive():
+            assert opened < 20 and not app.status.get_text().startswith('Preview unavailable')
+            opened += 1
+            app.shutter.emit('clicked')
+        elif app.mode == 'preview' and app.fresh() and app.shutter.get_sensitive():
+            assert (app.camera, app.capture_mode) == (lens, mode)
+            shot = time.monotonic(), files()
+            app.shutter.emit('clicked')
+            if main and len(results) == len(plan) - 1:
+                assert app.mode == 'processing'
+                app.window.close()
+                return False
+    except Exception as exc:
+        print('FAIL', type(exc).__name__, exc, flush=True)
+        app.quit()
+        return False
+    return True
+
+
+with tempfile.TemporaryDirectory(dir=tmp) as work:
+    folder = Path(work) / 'photos'
+    folder.mkdir(mode=0o700)
+    photo.pictures = lambda: folder
+    photo.GLib.timeout_add(50, drive)
+    app.run([])
+    if shot:
+        finish(files() - shot[1])
+        print('closed right after the shutter')
+if len(results) != len(plan) or not all(results):
+    raise SystemExit('FAIL A52 Photo window')
+print('PASS A52 Photo window', sys.argv[1])
