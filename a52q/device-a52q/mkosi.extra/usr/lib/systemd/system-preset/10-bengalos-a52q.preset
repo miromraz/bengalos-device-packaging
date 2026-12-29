@@ -24,6 +24,7 @@ enable a52q-rtc-offset.service
 enable a52q-gnss.socket
 enable a52q-gnss-assist.timer
 enable a52q-sensors-sleep.service
+enable a52q-storage-irq.service
 enable a52q-usbnet-inhibit.service
 
 # Disable until audio is fixed (upstream 5ecde9b does the same per SoC for sdm670/sdm845;

@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep the storage interrupt off the core that serves the camera
+# The UFS handler unmaps every finished request with interrupts off, up to 7 ms
+# under load. All interrupts start on core 0. At 240 pictures a second the camera
+# must be served every 4.2 ms, or the driver loses count and stops the recording.
+# System sleep takes the other cores down and moves the interrupt back, so
+# set it again after a resume.
+After=suspend.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -ec 'for irq in /proc/irq/*/ufshcd; do echo 5 >"$${irq%%/*}/smp_affinity_list"; done'
+
+[Install]
+WantedBy=multi-user.target suspend.target
