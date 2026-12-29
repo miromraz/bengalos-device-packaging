@@ -199,6 +199,8 @@ def probe(path, *, silent=False, fps=None, stamps=None):
     tracks = []
     for stream in data['streams']:
         packets = [p for p in data['packets'] if p['stream_index'] == stream['index']]
+        if fps and stream is video and path.endswith('.mkv'):
+            packets = packets[hfr.LEAD[fps]:]
         pts = [float(p['pts_time']) for p in packets]
         if len(pts) < 2:
             raise ValueError('Missing media packets')
@@ -260,7 +262,7 @@ def finish_hfr(src, dest, fps, live):
     options = video_options(height)
     at = f'round(N/({playback}*TB))'
     if fps == 240:
-        options[1] += ':tick_rate=60'
+        options[1] = f'noise=drop=lt(n\\,{hfr.LEAD[fps]}),{options[1]}:tick_rate=60'
     # Count in input ticks. setts time_base is ignored by some FFmpeg builds.
     # 9000 Hz is divisible by 30 and 60. Rounding through 100 µs input
     # ticks still gives the exact output tick for every packet.
