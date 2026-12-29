@@ -350,7 +350,7 @@ The [recorder](recording/recorder.py) copies a full camera frame before H.264 co
 
 On 27 December the [installed app test](tests/test-live-ui.py) on December review27 saved a 2160 × 3840 JPEG during Main 4K video. Front, Ultra-wide and Macro each saved a 1080 × 1920 JPEG during 1080p video. Main also saved three separate 1080 × 1920 photos in one 1080p clip, including a final press immediately followed by Stop. All five clips decoded with stereo audio. The tests used real cameras, simulated presses, a private display and temporary storage. The [generated frames](tests/test-live-photo.py) also checked cropping, front rotation, filename collisions and failed saves. Physical lip sync and touch remain open.
 
-Since 29 December Main saves a full-width 4624 × 2604 photo during 1080p and 4K recording, the size Samsung uses. The [snapshot worker](recording/video_snap.py) needs the matching private camera library. Without it, and on the other cameras, the app saves a video frame as before. In the phone test the file was ready 0.64 s after the press, and the 1080p and 4K clips kept all their pictures.
+Since 29 December Main saves a full-width 4624 × 2604 photo during 1080p and 4K recording, and Front a 3264 × 1836 photo. These are the sizes Samsung uses. The [snapshot worker](recording/video_snap.py) needs the matching private camera library. Without it, and on Ultra-wide and Macro, the app saves a video frame as before. In the phone test the file was ready 0.64 s after the press, and the 1080p and 4K clips kept all their pictures.
 
 ### Single Take
 
