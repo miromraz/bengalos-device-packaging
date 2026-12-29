@@ -3,6 +3,7 @@
 """Real seqpacket, fd transfer and JPEG. No camera, microphone or display."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+from datetime import datetime
 from pathlib import Path
 import runpy
 import socket
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -164,6 +166,26 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         self.assertEqual(self.session.details['frames'], 3)
         stages = [self.session.details[key] for key in ('received', 'validated', 'toned', 'encoded', 'saved')]
         self.assertEqual(stages, sorted(stages))
+
+    def test_failed_merge_keeps_the_photo(self):
+        self.session.mode = 'hdr'
+        failed = fixtures['HDR'].split('HDR photo: merged in')[0]
+        for error in ('library error 23 after 7 raws, taking the picture without HDR', 'library error 23'):
+            with self.subTest(error):
+                self.saved.clear()
+                self.session.note = None
+                shot = SimpleNamespace(stdout='ExposureTime = 80001\n', stderr=f'{failed}ERROR HDR photo: {error}\n')
+                raw = tempfile.TemporaryFile(dir=self.folder)
+                raw.write(bytes([128]) * (320 * 240 * 3 // 2))
+                raw.flush()
+                output = self.folder / f'{len(error)}.jpg'
+                request = time.monotonic_ns(), datetime.now(), output, None
+                if 'taking' in error:
+                    self.assertEqual(self.session.publish(raw, shot, request), output)
+                    self.assertEqual(self.session.note, 'Saved without HDR')
+                else:
+                    self.assertRaises(ValueError, self.session.publish, raw, shot, request)
+                self.assertEqual(output.exists(), 'taking' in error)
 
     def test_start_double_and_switch(self):
         self.assertFalse(self.session.press(self.output))

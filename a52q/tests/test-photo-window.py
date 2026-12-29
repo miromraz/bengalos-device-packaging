@@ -97,6 +97,8 @@ def finish(new):
             (bool(sum(changed)) == bool(face) or lens == 'main' and not face)
         took.clear()
         changed.clear()
+    if new and app.session and app.session.note:
+        size += ', ' + app.session.note
     way = 'preview kept running' if app.session and not app.session.fallback else 'camera restarted'
     print('PASS' if good else 'FAIL', lens, mode or 'native', size, f'{seconds:.1f} s, {way},',
           f'longest preview gap {max(late, default=0):.2f} s, opened {opened}x', flush=True)

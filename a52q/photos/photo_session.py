@@ -64,6 +64,7 @@ def receive(channel, press):
 
 class Session:
     restart = True      # without a RAW stream, a tap may restart the camera for a plain photo
+    note = None         # what to say about a photo whose merge failed
 
     def __init__(self, camera, mode, settings, complete):
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
@@ -99,7 +100,16 @@ class Session:
         if mode != 'native':
             w, h = self.core['FRONT_SIZE' if camera == 'front' else 'PHOTO_SIZE']
         with raw:
-            exposure, count, measured = self.core['confirm'](shot, camera, mode, w, h, settings)
+            self.note = None
+            try:
+                exposure, count, measured = self.core['confirm'](shot, camera, mode, w, h, settings)
+            except ValueError:
+                # After a failed merge the camera hands over a plainer picture. That beats losing the photo.
+                if not re.search(r' photo: .*taking (?:one frame|the first|the picture without HDR)', shot.stderr):
+                    raise
+                self.note = 'Saved without HDR' if 'HDR photo: ' in shot.stderr else 'Saved from a single frame'
+                exposure, count = int(re.search(r'^[ \t]*ExposureTime = (\d+)$', shot.stdout, re.M)[1]), 1
+                measured = self.core['sensitivity'](camera, shot.stdout, shot.stderr)
             self.details.update(frames=count, exposure=exposure)
             if os.fstat(raw.fileno()).st_size != w * h * 3 // 2:
                 raise ValueError('wrong image size')
@@ -220,7 +230,7 @@ class Session:
             self.details.update(first=first, last=final, received=time.monotonic_ns())
             shot = SimpleNamespace(stdout=metadata, stderr=self.history + tail)
             # Retain startup confirmations and any daemon failure, never an old merge.
-            self.history = '\n'.join(line for line in shot.stderr.splitlines() if any(
+            self.history = '\n'.join(line for line in shot.stderr.splitlines() if ' photo: ' not in line and any(
                 key in line for key in ('Stock tuning ', 'Stock 3A daemon', '3A converged after ',
                                         'using the built-in AE', 'Lens to ', 'ERROR', 'FATAL'))) + '\n'
             self.pending = future = worker.submit(self.publish, raw, shot, self.request)

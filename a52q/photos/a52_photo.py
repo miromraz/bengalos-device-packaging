@@ -371,6 +371,8 @@ class Photo(Gtk.Application):
             self.review.saved(output)
         self.notice = ('Saved in ' + output.parent.name if output else
                        'Could not save. Check the light and free space.')
+        if output and getattr(self.session, 'note', None):
+            self.notice = self.session.note
         if output and getattr(self.session, 'plain', False):
             self.notice = f'Saved without blur, no {self.session.missing} found'
         if self.mode == 'processing':
