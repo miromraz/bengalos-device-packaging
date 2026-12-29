@@ -308,6 +308,10 @@ On 25 December UTC the [updated app](https://github.com/miromraz/bengalos-device
 | Ultra-wide | 96 | 30.24 | 148 | 10 ms |
 | Macro | 97 | 30.24 | 150 | 4 ms |
 
+For fast motion choose **Main** and then **1080p60** or **Slow 8×** in the resolution menu. 1080p60 has stereo sound. Slow 8× captures 720p at 240 fps and plays it at 30 fps without sound. The app shows these entries only if the kernel and libcamera support them. Recording stops after 60 seconds. From the command line use `a52-record --fps 60 --seconds 5 clip.mp4` or `--fps 240`.
+
+On 29 December both modes saved five-second clips on the December test phone with `7.4.0-sm7125-a52q-review32`. All 300 and 1,200 pictures decoded. The encoder can cost a few pictures while it starts at 240 fps, so the app records 90 extra ones and cuts them off. The room was dark. Picture quality and lip sync are unchecked.
+
 On a phone with a matching private sensor profile, **White balance** offers Auto and five approximate temperatures from 2300 K to 6500 K. Changing the setting restarts preview. Choose it before recording. The app keeps the same gains through the clip. The main camera accepted all five pairs on 25 December. The 6500 K preset carried through a 1080p recording. The a52q13wb3 extension corrected a two-frame error on the live September system. A separate 45-frame capture matched every requested change in image color and metadata. The extension loaded again on 27 December after reboot. Daylight color accuracy remains unverified.
 
 The [profile loader](recording/white_balance.py) checks the sensor and tuning file digest. With no matching profile the app uses Auto. The temporary camera configuration applies only to this app. The repository excludes device calibration. [Profile tests](tests/test-white-balance.py) use synthetic values.
