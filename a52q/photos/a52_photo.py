@@ -186,6 +186,7 @@ class Photo(Gtk.Application):
         self.blur.set_round_digits(0)
         self.blur.set_value(5)
         self.blur.set_draw_value(True)
+        self.blur.connect('value-changed', self.strength)
         self.blur.set_value_pos(Gtk.PositionType.RIGHT)
         self.blur.set_size_request(200, 42)
         self.blur_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
@@ -249,6 +250,10 @@ class Photo(Gtk.Application):
         self.panel.set_sensitive(enabled)
         self.ev_bar.set_sensitive(enabled)
         self.blur_bar.set_sensitive(enabled)
+
+    def strength(self, *_):
+        if self.session and self.capture_mode == 'portrait':
+            self.session.level = round(self.blur.get_value())
 
     def aim(self, _gesture, _presses, x, y):
         """Main Portrait keeps the touched part of the preview sharp."""
@@ -347,8 +352,6 @@ class Photo(Gtk.Application):
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
-            if self.capture_mode == 'portrait':
-                self.session.level = round(self.blur.get_value())
             try:
                 accepted = self.session.press(destination(self.camera, self.capture_mode), self.capture_tone)
             except OSError:
@@ -393,6 +396,7 @@ class Photo(Gtk.Application):
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
+            self.strength()
         elif SESSION and (self.capture_mode in ('photo', 'night', 'hdr', 'pro') or
                         self.camera in ('wide', 'macro')):
             self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,

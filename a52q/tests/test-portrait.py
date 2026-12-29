@@ -56,4 +56,20 @@ with tempfile.TemporaryDirectory() as tmp:
         s.apply_nv12(photo, 3264, 2448)
         assert s.plain == fail and photo.read_bytes() == b'photo'
     assert (tmp / 'bwrap.args').read_text().split()[-4:] == ['3264', '2448', '3', '0']
+    # The live preview: a filter that answers twice and then ends, then one that is not there at all.
+    size = W * H * 3
+    helper.write_text(f"""#!{sys.executable}
+import sys
+for _ in range(2):
+    level, *_ = sys.stdin.buffer.read(1 + {size})
+    sys.stdout.buffer.write(bytes([level]) * {size})
+    sys.stdout.buffer.flush()
+""")
+    live = portrait.Live()
+    assert [live(bytes(size), level) for level in (7, 0, 5, 5)] == [b'\7' * size] + [bytes(size)] * 3
+    assert live.off and live.process.poll() is not None
+    live.close()
+    helper.unlink()
+    os.environ['PATH'] = str(tmp)
+    assert portrait.Live()(b'as it was', 5) == b'as it was'
 print('PASS portrait')

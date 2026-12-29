@@ -251,12 +251,15 @@ def mark(pixels, width, height, spot):
     return bytes(out)
 
 
+def sandbox(root, program, *numbers):
+    """The private blur programs run without network or devices."""
+    return ['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', root, '/', '--dev', '/dev',
+            '--proc', '/proc', '--clearenv', '--setenv', 'LD_LIBRARY_PATH', '/system/lib64', program, *map(str, numbers)]
+
+
 def blur(root, program, fds, *numbers):
-    """The private blur program changes the photo in place, without network or devices."""
-    subprocess.run(['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', root, '/', '--dev', '/dev',
-                    '--proc', '/proc', '--clearenv', '--setenv', 'LD_LIBRARY_PATH', '/system/lib64',
-                    program, *map(str, (*fds, *numbers))],
-                   pass_fds=fds, stdin=subprocess.DEVNULL, check=True, timeout=20)
+    """Changes the photo in place."""
+    subprocess.run(sandbox(root, program, *fds, *numbers), pass_fds=fds, stdin=subprocess.DEVNULL, check=True, timeout=20)
 
 
 class Portrait(photo_session.Session):
@@ -334,6 +337,43 @@ class Portrait(photo_session.Session):
             print('portrait: plain photo:', error, file=sys.stderr, flush=True)
 
 
+class Live:
+    """Front Portrait's blur in the preview. After any error the preview goes on without it."""
+
+    def __init__(self):
+        self.process, self.off = None, False
+
+    def __call__(self, pixels, level):
+        if self.off:
+            return pixels
+        timer = None
+        try:
+            if not self.process:        # upright pictures of 360x480, head up
+                self.process = subprocess.Popen(sandbox(FRONT_ROOT, '/h/front', 360, 480, 270), stdin=subprocess.PIPE,
+                                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            timer = threading.Timer(3, self.process.kill)
+            timer.start()
+            self.process.stdin.write(bytes((level,)) + pixels)
+            self.process.stdin.flush()
+            blurred = self.process.stdout.read(len(pixels))
+            if len(blurred) != len(pixels):
+                raise OSError('the program ended')
+            return blurred
+        except OSError as error:
+            print('portrait: preview without blur:', error, file=sys.stderr, flush=True)
+            self.close()
+            return pixels
+        finally:
+            if timer:
+                timer.cancel()
+
+    def close(self):
+        self.off = True
+        if self.process:
+            self.process.kill()
+            self.process.communicate()
+
+
 class Front(photo_session.Session):
     """A Front photo with a blurred background. Without a face it stays the plain photo."""
     missing = 'face'
@@ -343,9 +383,16 @@ class Front(photo_session.Session):
         super().__init__('front', 'photo', None, complete)
         self.plain = False
         self.level = LEVEL
+        self.live = Live()
 
     def settled(self):
         return True
+
+    def run(self, pipeline, update, stop):
+        try:
+            super().run(pipeline, lambda pixels: update(self.live(pixels, self.level)), stop)
+        finally:
+            self.live.close()
 
     def press(self, output, tone=None):
         return super().press(output, self)

@@ -3,7 +3,8 @@
 main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
 other: Front, Ultra-wide and Macro.
 portrait: Portrait in the middle, at a touched point, then Photo.
-front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
+front: Front Portrait, then Front. Without a face in view the first must say so and stay plain. A52_FACE, a file with an
+       upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview. Its background must then change.
 """
 import os
 from pathlib import Path
@@ -44,6 +45,24 @@ def update(pixels, real=app.update):
 
 
 app.update = update
+face = os.environ.get('A52_FACE')
+face = Path(face).read_bytes() if face else None
+took, changed, levels, before = [], [], [], [None, None]
+
+
+def live(self, pixels, level, real=photo.portrait.Live.__call__):
+    start = time.monotonic()
+    before.append(face or pixels)
+    out = real(self, before[-1], level)
+    took.append(time.monotonic() - start)
+    # The filter is one picture late once it has started.
+    changed.append(len(took) > 5 and not self.off and out not in before)
+    levels.append(level)
+    del before[0]
+    return out
+
+
+photo.portrait.Live.__call__ = live
 
 
 def files():
@@ -64,6 +83,9 @@ def finish(new):
         good = size == (SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
     if mode == 'portrait' and lens == 'front':
         size += ' plain, ' + app.notice if app.session.plain else ' blurred'
+        size += (f', {len(took)} preview pictures, {sum(changed)} with blur, {sorted(took)[len(took) // 2] * 1e3:.0f} ms each,'
+                 f' longest {max(took) * 1e3:.0f} ms')
+        good = good and not app.session.live.off and bool(sum(changed)) == bool(face) and levels[-1] == 7
     elif mode == 'portrait':
         good = good and not app.session.plain
         size += f' depth {app.session.details.get("depth")} ms away, sharp at {app.session.spot}'
@@ -103,6 +125,8 @@ def drive():
                 scale = min(w / 360, h / 480)
                 app.aim(None, 1, w / 2 + 36 * scale, h / 2 + 120 * scale)
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
+            if lens == 'front':
+                app.blur.set_value(7)
             shot = time.monotonic(), files()
             app.shutter.emit('clicked')
             if main and len(results) == len(plan) - 1:
