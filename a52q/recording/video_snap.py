@@ -24,7 +24,7 @@ def configure():
     global _library
     if _library or not (RUNTIME / 'libcamera.so.0.7').is_file():
         return
-    if os.uname().release != '7.4.0-sm7125-a52q-review32':
+    if os.uname().release not in ('7.4.0-sm7125-a52q-review32', '7.4.0-sm7125-a52q-review33'):
         return
     try:
         _library = ctypes.CDLL(str(RUNTIME / 'libcamera.so.0.7'))
