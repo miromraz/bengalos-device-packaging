@@ -77,7 +77,7 @@ def check(venus, playback_only):
     if venus:
         pipeline = ('fdsrc fd=0 ! rawvideoparse format=nv12 width=1920 height=1088 framerate=30/1 ! '
                     'v4l2h264enc output-io-mode=mmap capture-io-mode=mmap '
-                    'extra-controls=controls,video_bitrate=12000000,video_gop_size=30 ! '
+                    'extra-controls=controls,video_bitrate=17000000,video_gop_size=30 ! '
                     'video/x-h264,level=(string)4 ! h264parse ! matroskamux ! filesink location=capture.mkv')
         cmd = ['gst-launch-1.0', '-q', *pipeline.split()]
     else:

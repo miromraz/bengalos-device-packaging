@@ -41,6 +41,11 @@ def configure():
     # before the first CameraManager starts, including when switching lenses.
     os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
     os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front,uw,macro'
+    # Stock's exposure rules, tuning and stabiliser mode for a recording. Its
+    # camera app gets a shorter shutter than other apps, 1/50 s in room light.
+    os.environ['LIBCAMERA_CAMSS_USE'] = 'video'
+    os.environ['A52Q_TUNING_VARIANT'] = 'samsung'
+    os.environ['LIBCAMERA_CAMSS_TINTLESS'] = '1'
 
 
 def preview(camera):
@@ -146,7 +151,7 @@ class VideoPhotos:
 
 
 def pipeline(height, live=False, point=None, *, camera='main', photos=False):
-    mb, level = (12, '4') if height == 1080 else (48, '5.1')
+    mb, level = (17, '4') if height == 1080 else (48, '5.1')
     branch = f'tee name=split ! {preview(camera)} split. ! queue ! ' if live else ''
     if photos:
         if not live:

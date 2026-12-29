@@ -26,6 +26,8 @@ import os
 recorder.configure()
 assert os.environ['LIBCAMERA_CAMSS_CAMERAS'] == 'front,uw,macro'
 assert os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] == '1'
+assert os.environ['LIBCAMERA_CAMSS_USE'] == 'video'
+assert os.environ['A52Q_TUNING_VARIANT'] == 'samsung'
 assert len(set(path for name, path in recorder.CAMERAS.values())) == 4
 for lens, (_, path) in recorder.CAMERAS.items():
     pipeline = recorder.pipeline(1080, live=True, camera=lens)
