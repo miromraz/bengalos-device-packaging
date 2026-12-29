@@ -163,7 +163,7 @@ class Manual(unittest.TestCase):
                     capture('main', out, mode=mode, ev=ev)
                 with Image.open(out) as img:
                     tags = img.getexif().get_ifd(34665)
-                    self.assertNotIn(34855, tags)
+                    self.assertEqual(tags[34855], round(14 * 100 / 3.797))
                     self.assertEqual(float(tags[37380]), ev)
                     self.assertAlmostEqual(float(tags[33434]), .009999)
 

@@ -3,7 +3,6 @@
 """Drive compensated exposure on a private display and check the written JPEG."""
 import os
 from pathlib import Path
-import struct
 import subprocess as sp
 import sys
 import time
@@ -23,6 +22,7 @@ if device:
     assert sp.check_output(['findmnt', '-rn', '-o', 'FSTYPE', '-T', here]).strip() == b'tmpfs'
 
 sys.path.insert(0, str(Path.home() / '.local/lib/a52-photo-ui'))
+import jpeg_tags
 from a52_photo import Photo, GLib, Gtk, pictures, CHOICES, gst_run
 import pro
 from unittest.mock import patch
@@ -45,15 +45,10 @@ def ready():
 
 def image_level(path, mode, bias):
     assert path.is_file() and path.stat().st_mode & 0o777 == 0o600
-    with path.open('rb') as image:
-        assert image.read(12) == b'\xff\xd8\xff\xe1\x00\x5cExif\0\0'
-        tiff = image.read(84)
-    assert struct.unpack_from('<HHII', tiff, 10) == (274, 3, 1, 6)
-    assert struct.unpack_from('<HHII', tiff, 40) == (33434, 5, 1, 68)
-    assert struct.unpack_from('<HHII', tiff, 52) == (37380, 10, 1, 76)
-    us, denominator = struct.unpack_from('<II', tiff, 68)
+    tags = jpeg_tags.tags(path)
+    us, denominator = tags[33434]
     assert us > 0 and denominator == 1_000_000
-    assert struct.unpack_from('<ii', tiff, 76) == (bias * 2, 2)
+    assert tags[274] == 6 and tags[37380] == (bias * 2, 2)
     dims = sp.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,width,height',
                             '-of', 'csv=p=0', path], timeout=10).strip()
     assert dims == b'mjpeg,4624,3468'

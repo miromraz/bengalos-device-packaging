@@ -201,11 +201,12 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 
 | Mode | When to use it |
 | --- | --- |
-| Main · 64 MP | Full resolution on the rear camera. This is the default. |
-| Front · 32 MP | Full resolution on the selfie camera. |
+| Main Photo · 16 MP | The default. The rear camera chooses one, three or five frames according to the light. HDR stays off. |
+| Front Photo · 8 MP | The selfie camera, one frame. |
+| Main · 64 MP | Full resolution on the rear camera, for good light. |
+| Front · 32 MP | Full resolution on the selfie camera, for good light. |
 | Ultra-wide · 12 MP | Fit more of the scene into one frame. |
 | Macro · 5 MP | Try a close-up about 4 cm away in good light. |
-| Main Photo · 16 MP | The rear camera chooses one, three or five frames according to the light. HDR stays off. |
 | Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
 | Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
 | Main Pro · 16 MP | Choose shutter speed and ISO together or set **Shutter** to **Auto**. Focus and white balance are independent. Adjust five tone settings during preview. |

@@ -3,7 +3,6 @@
 """Drive Main Pro on a private display and check the written JPEG."""
 import os
 from pathlib import Path
-import struct
 import subprocess as sp
 import sys
 import time
@@ -23,6 +22,7 @@ if device:
     assert sp.check_output(['findmnt', '-rn', '-o', 'FSTYPE', '-T', here]).strip() == b'tmpfs'
 
 sys.path.insert(0, str(Path.home() / '.local/lib/a52-photo-ui'))
+import jpeg_tags
 from a52_photo import Photo, GLib, Gtk, pictures, CHOICES, gst_run
 import pro
 from unittest.mock import patch
@@ -48,13 +48,9 @@ def ready():
 
 def check_image(path):
     assert path.is_file() and path.stat().st_mode & 0o777 == 0o600
-    with path.open('rb') as image:
-        assert image.read(12) == b'\xff\xd8\xff\xe1\x00TExif\0\0'
-        tiff = image.read(76)
-    assert struct.unpack_from('<HHII', tiff, 10) == (274, 3, 1, 6)
-    assert struct.unpack_from('<HHII', tiff, 40) == (33434, 5, 1, 68)
-    assert struct.unpack_from('<HHII', tiff, 52) == (34855, 3, 1, 400)
-    us, denominator = struct.unpack_from('<II', tiff, 68)
+    tags = jpeg_tags.tags(path)
+    us, denominator = tags[33434]
+    assert tags[274] == 6 and tags[34855] == 400
     assert abs(us - 10_000) <= 10 and denominator == 1_000_000
     w, h = 4624, 3468
     dims = sp.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,width,height',
@@ -130,7 +126,7 @@ if device:
 output.unlink()
 app.reset_pro()
 assert app.settings() == pro.Shot(50, 200)
-app.lens.set_selected(0)
+app.lens.set_selected(next(i for i, t in enumerate(CHOICES) if t[2] is None))
 assert not app.panel.get_visible()
 app.window.close()
 print('PASS Pro UI', sys.argv[1])

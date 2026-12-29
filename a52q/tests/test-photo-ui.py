@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +25,7 @@ if device:
 
 base = Path.home() / '.local/lib/a52-photo-ui'
 sys.path.insert(0, str(base))
+import jpeg_tags
 if device:
     import a52_photo as photo
 else:
@@ -40,7 +40,7 @@ real_run = photo.gst_run.run
 running = False
 seen, saved, steps = [], [], []
 # Picker index, lens and helper mode. Hardware runs take just the requested shot.
-shots = [(1, 'front', None), (0, 'main', None), (2, 'main', 'photo'), (3, 'main', 'night'), (4, 'main', 'hdr')]
+shots = [(1, 'front', 'photo'), (0, 'main', 'photo'), (3, 'main', None), (2, 'main', 'night'), (5, 'main', 'hdr')]
 if device:
     shots = shots[-1:] if hdr else shots[3:4] if night else shots[:1]
 app = photo.Photo()
@@ -78,14 +78,10 @@ def verify_jpeg(output, report):
     frame, = info['frames']
     assert stream['codec_name'] == 'mjpeg'
     dims = (stream['width'], stream['height'])
-    assert dims == ((4624, 3468) if binned else (6528, 4896))
+    assert dims == ((4624, 3468) if binned else (3264, 2448))
     # FFmpeg 8.1 consumes Orientation to make a display matrix and prefixes
     # ExposureTime with the IFD name. Read the original orientation directly.
-    with output.open('rb') as image:
-        assert image.read(12) == b'\xff\xd8\xff\xe1\x00HExif\0\0'
-        tiff = image.read(64)
-    assert struct.unpack_from('<2sHIH', tiff) == (b'II', 42, 8, 2)
-    assert struct.unpack_from('<HHII', tiff, 10) == (274, 3, 1, 6 if binned else 8)
+    assert jpeg_tags.tags(output)[274] == (6 if binned else 8)
     tags = frame['tags']
     stamp = tags.get('ExifIFD/ExposureTime') or tags['ExposureTime']
     numerator, denominator = map(int, stamp.split(':'))

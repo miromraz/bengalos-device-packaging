@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Take one A52 JPEG. Hold the phone upright and still."""
 import argparse
+from datetime import datetime
 import os
 from pathlib import Path
 import re
@@ -23,24 +24,62 @@ CAMERAS = {
 SINGLE = {'wide': 'uw', 'macro': 'macro'}
 HDR_MODE = {'photo': 0, 'night': 4, 'hdr': 2}
 PHOTO_SIZE = (4624, 3468)
+FRONT_SIZE = (3264, 2448)
+# F-number and focal length as the stock camera writes them, and the ISO value of sensor gain 1:
+# measured for Main, stock's own rounded figure for the others.
+LENS = {'main': (1.8, 5.23, 100 / 3.797), 'front': (2.2, 3.72, 37),
+        'wide': (2.2, 1.74, 55), 'macro': (2.4, 2.13, 50)}
 
 
-def exif(orientation, exposure, iso=None, ev=None):
-    """APP1 with orientation, measured shutter time and optional ISO or exposure bias."""
+def directory(offset, entries):
+    """One TIFF directory at offset: (tag, type, value), longer values behind it."""
+    head, data = struct.pack('<H', len(entries)), b''
+    after = offset + 2 + 12 * len(entries) + 4
+    for tag, kind, value in sorted(entries):
+        if kind in (3, 4):
+            count, raw = 1, struct.pack('<HH' if kind == 3 else '<I', *([value, 0] if kind == 3 else [value]))
+        elif kind == 2:
+            raw = value.encode('ascii') + b'\0'
+            count = len(raw)
+        else:
+            count, raw = 1, struct.pack('<II' if kind == 5 else '<ii', *value)
+        if len(raw) > 4:
+            raw, data = struct.pack('<I', after + len(data)), data + raw + b'\0' * (len(raw) % 2)
+        head += struct.pack('<HHI', tag, kind, count) + raw.ljust(4, b'\0')
+    return head + bytes(4) + data
+
+
+def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None):
+    """APP1 with what the stock camera records of a photo and we know."""
     if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_000:
         raise ValueError('invalid orientation or shutter time')
-    sensitivity = b'' if iso is None else struct.pack('<HHII', 34855, 3, 1, iso)
-    # IFD0 at 8, EXIF IFD at 38. ExposureBiasValue is an SRATIONAL.
-    offset = 56 + len(sensitivity) + (12 if ev is not None else 0)
-    bias = b'' if ev is None else struct.pack('<HHII', 37380, 10, 1, offset + 8)
-    signed = b'' if ev is None else struct.pack('<ii', round(ev * 2), 2)
-    body = (b'Exif\0\0II' + struct.pack('<HIH', 42, 8, 2)
-            + struct.pack('<HHII', 274, 3, 1, orientation)
-            + struct.pack('<HHII', 34665, 4, 1, 38)
-            + struct.pack('<IH', 0, 1 + bool(sensitivity) + bool(bias))
-            + struct.pack('<HHII', 33434, 5, 1, offset) + sensitivity + bias
-            + struct.pack('<III', 0, exposure, 1_000_000) + signed)
+    when = when or datetime.now()
+    date = when.strftime('%Y:%m:%d %H:%M:%S')
+    number, focal, _ = LENS[camera]
+    first = [(271, 2, 'samsung'), (272, 2, 'SM-A525F'), (274, 3, orientation), (306, 2, date)]
+    start = 8 + len(directory(0, first + [(34665, 4, 0)]))
+    shot = [(33434, 5, (exposure, 1_000_000)), (33437, 5, (round(number * 100), 100)),
+            (36867, 2, date), (36868, 2, date), (37385, 3, 0),
+            (37386, 5, (round(focal * 100), 100)), (37521, 2, when.strftime('%f')[:3]),
+            (37522, 2, when.strftime('%f')[:3])]
+    if iso is not None:
+        shot.append((34855, 3, min(iso, 65535)))
+    if ev is not None:
+        shot.append((37380, 10, (round(ev * 2), 2)))
+    body = (b'Exif\0\0II' + struct.pack('<HI', 42, 8) + directory(8, first + [(34665, 4, start)])
+            + directory(start, shot))
     return b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body
+
+
+def sensitivity(camera, text, log):
+    """ISO of a photo: the driver's own figure for a merged one, else from the sensor's gain."""
+    merged = re.findall(r' photo: \d+ frames of [0-9.]+ ms, ISO (\d+)', log)
+    if merged:
+        return int(merged[0])
+    gains = [re.findall(rf'^[ \t]*{name} = ([0-9.]+)$', text, re.M) for name in ('AnalogueGain', 'DigitalGain')]
+    if len(gains[0]) != 1 or len(gains[1]) > 1:
+        return None
+    return round(float(gains[0][0]) * float((gains[1] or [1])[0]) * LENS[camera][2])
 
 
 def confirmed_hdr(kind, log, exposure):
@@ -124,15 +163,17 @@ def acquire(folder, camera, mode, w, h, settings=None):
                LIBCAMERA_A52Q_TOOLS=str(RUNTIME / 'tools'),
                LIBCAMERA_A52Q_CACHE=str(folder), LIBCAMERA_CAMSS_CAMERAS='front',
                LIBCAMERA_PIPELINES_MATCH_LIST='camss',
-               LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung')
+               LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung',
+               LIBCAMERA_CAMSS_TINTLESS='1')
     options = []
+    single = dict(SINGLE, front='front') if mode == 'photo' else SINGLE
     if mode == 'pro':
         env.update(LIBCAMERA_LOG_NO_COLOR='1',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:DEBUG,IPACamss:INFO')
         (folder / 'mode.yaml').write_text(settings.script())
         options.append('--script=mode.yaml')
-    elif camera in SINGLE:
-        env.update(LIBCAMERA_CAMSS_CAMERAS=SINGLE[camera], LIBCAMERA_LOG_NO_COLOR='1',
+    elif camera in single:
+        env.update(LIBCAMERA_CAMSS_CAMERAS=single[camera], LIBCAMERA_LOG_NO_COLOR='1',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
     elif mode == 'native':
         env['LIBCAMERA_CAMSS_FULL_SIZE'] = 'native'
@@ -165,15 +206,15 @@ def acquire(folder, camera, mode, w, h, settings=None):
     if mode == 'pro':
         settings.confirm(exposure, shot.stdout, shot.stderr)
         frames = 1
-    elif camera in SINGLE:
+    elif camera in single:
         profiles = re.findall(r'Stock tuning /run/a52q-3a/3a-([^\s]+)', shot.stderr)
-        if (profiles != [SINGLE[camera] + '-samsung']
+        if (profiles != [single[camera] + '-samsung']
                 or shot.stderr.count('Stock 3A daemon, pipeline delay ') != 1
                 or 'using the built-in AE' in shot.stderr):
             raise ValueError('lens metering unavailable')
         # The driver reports a successful ICP still even after retrying
         # on a padded frame with the lens processing disabled.
-        model = {'wide': 's5k3l6xx', 'macro': 'gc5035_macro'}[camera]
+        model = {'wide': 's5k3l6xx', 'macro': 'gc5035_macro', 'front': 'imx616'}[camera]
         if (shot.stderr.count('ICP still: gain ') != 1
                 or shot.stderr.count(f'a52q still: {model} {w}x{h}, multi-pass IPE') != 1
                 or 'without IPE settings' in shot.stderr
@@ -191,19 +232,17 @@ def acquire(folder, camera, mode, w, h, settings=None):
             settings.confirm(shot.stdout, shot.stderr)
     if '3A converged after ' not in shot.stderr:
         print('Warning: exposure did not settle before capture', file=sys.stderr)
-    return exposure, frames
+    return exposure, frames, sensitivity(camera, shot.stdout, shot.stderr)
 
 
-def develop(folder, w, h, orientation, exposure, dest, iso=None, ev=None):
+def develop(folder, w, h, dest, header):
     if (folder / 'still.bin').stat().st_size != w * h * 3 // 2:
         raise ValueError('incomplete NV12 picture')
-    subprocess.run(['/usr/bin/ffmpeg', '-v', 'error', '-nostdin', '-n', '-threads', '1',
-                    '-filter_threads', '1', '-f', 'rawvideo', '-pixel_format', 'nv12',
-                    '-video_size', f'{w}x{h}', '-color_range', 'pc', '-i', 'still.bin',
-                    '-frames:v', '1', '-vf', 'scale=in_range=full:out_range=full',
-                    '-c:v', 'mjpeg', '-threads', '1', '-pix_fmt', 'yuvj420p',
-                    '-q:v', '2', '-update', '1', 'frame.jpg'],
-                   cwd=folder, timeout=25, check=True)
+    # libjpeg at quality 95 with 4:2:0 colour, as the stock camera
+    subprocess.run(['/usr/bin/gst-launch-1.0', '-q', 'filesrc', 'location=still.bin',
+                    f'blocksize={w * h * 3 // 2}', '!', 'rawvideoparse', 'format=nv12', f'width={w}',
+                    f'height={h}', '!', 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
+                   cwd=folder, timeout=25, check=True, stdout=subprocess.DEVNULL)
     with (folder / 'frame.jpg').open('rb') as src, dest.open('xb') as out:
         if src.read(2) != b'\xff\xd8':
             raise ValueError('invalid JPEG header')
@@ -211,7 +250,7 @@ def develop(folder, w, h, orientation, exposure, dest, iso=None, ev=None):
         if src.read(2) != b'\xff\xd9':
             raise ValueError('incomplete JPEG')
         src.seek(2)
-        out.write(b'\xff\xd8' + exif(orientation, exposure, iso, ev))
+        out.write(b'\xff\xd8' + header)
         shutil.copyfileobj(src, out)
         out.flush()
         os.fchmod(out.fileno(), 0o600)
@@ -220,8 +259,8 @@ def develop(folder, w, h, orientation, exposure, dest, iso=None, ev=None):
 
 def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso=None,
             focus=None, kelvin=None, ev=None, tone=None):
-    if mode != 'native' and camera != 'main':
-        raise ValueError('Photo, Night, HDR and Pro require the main camera')
+    if mode != 'native' and camera != 'main' and (camera, mode, ev) != ('front', 'photo', None):
+        raise ValueError('Night, HDR, Pro and exposure compensation require the main camera')
     settings = None
     if tone is not None and mode != 'pro':
         raise ValueError('Tone controls require --mode pro')
@@ -244,7 +283,7 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
         raise FileExistsError('destination already exists')
     _, _, _, w, h, orientation = CAMERAS[camera]
     if mode != 'native':
-        w, h = PHOTO_SIZE
+        w, h = FRONT_SIZE if camera == 'front' else PHOTO_SIZE
     scratch = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
     if shutil.disk_usage(scratch).free < w * h * 3:
         raise OSError('insufficient temporary space')
@@ -252,11 +291,13 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
             tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as stage:
         folder = Path(tmp)
         extra = {'settings': settings} if settings else {}
-        exposure, frames = acquire(folder, camera, mode, w, h, **extra)
+        when = datetime.now()
+        exposure, frames, measured = acquire(folder, camera, mode, w, h, **extra)
         dest = Path(stage) / 'new.jpg'
         if tone is not None:
             tone.apply_nv12(folder / 'still.bin', w, h)
-        develop(folder, w, h, 1 if landscape else orientation, exposure, dest, iso, ev)
+        develop(folder, w, h, dest, exif(1 if landscape else orientation, exposure, iso or measured,
+                                         ev, camera, when))
         os.link(dest, output)
     count = '1 frame' if frames == 1 else f'{frames} frames'
     print(f'Saved {camera} {mode} {w} × {h} JPEG ({count}, {exposure} µs) to {output}')
@@ -267,7 +308,8 @@ if __name__ == '__main__':
     parser.add_argument('--camera', choices=CAMERAS, default='main')
     parser.add_argument('--mode', choices=('native', 'pro', *HDR_MODE), default='native',
                         help='native (default) uses full resolution. Main camera at 16 MP '
-                             'supports photo (1, 3 or 5 frames), night (12 or 6) or HDR (6 in good light).')
+                             'supports photo (1, 3 or 5 frames), night (12 or 6) or HDR (6 in good light). '
+                             'Front camera at 8 MP supports photo (1 frame).')
     parser.add_argument('--ev', type=float, help='Main Photo or Pro automatic exposure, -2 to +2 in half stops')
     parser.add_argument('--shutter', type=int, help='Pro shutter denominator, e.g. 50 for 1/50 s')
     parser.add_argument('--iso', type=int, help='Pro sensitivity, 50, 100, 200, 400 or 800')

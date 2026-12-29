@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Use synthetic frames, the real FFmpeg encoder and Pillow's independent decoder."""
+"""Use synthetic frames, the real encoder and Pillow's independent decoder."""
 from contextlib import redirect_stdout
-from io import StringIO
+from datetime import datetime
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import runpy
@@ -16,6 +17,10 @@ from PIL import Image, ImageOps
 tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'photos/a52-photo'))
 capture = tool['capture']
 CAMERAS = {k: (*v[:3], 320, 240, v[-1]) for k, v in tool['CAMERAS'].items()}
+# libjpeg's tables at quality 95, the ones in a photo of the stock camera
+probe = BytesIO()
+Image.new('RGB', (16, 16)).save(probe, 'JPEG', quality=95)
+STANDARD = Image.open(probe).quantization
 METER = 'Stock 3A daemon, pipeline delay 3\n3A converged after 22 warm-up frames\n'
 ICP = 'ICP still: gain 2 lux 380\n'
 SINGLE = METER + 'Photo type 0x000 at lux 180\n' + ICP
@@ -49,7 +54,7 @@ class Photo(unittest.TestCase):
     @staticmethod
     def synth(folder, camera, mode, w, h):
         (folder / 'still.bin').write_bytes(bytes(range(h)) * w + bytes([128]) * (w * h // 2))
-        return 80001, 1
+        return 80001, 1, 835
 
     def test_round_trip(self):
         with patch.dict(capture.__globals__, acquire=self.synth):
@@ -61,7 +66,16 @@ class Photo(unittest.TestCase):
                 with Image.open(self.target) as jpg:
                     self.assertEqual(jpg.size, (320, 240))
                     exif = jpg.getexif()
-                    self.assertEqual(set(exif), {274, 34665})
+                    self.assertEqual(set(exif), {271, 272, 274, 306, 34665})
+                    self.assertEqual((exif[271], exif[272]), ('samsung', 'SM-A525F'))
+                    shot = exif.get_ifd(34665)
+                    self.assertEqual(shot[34855], 835)
+                    self.assertEqual((shot[33437], shot[37386]), tool['LENS'][camera][:2])
+                    self.assertEqual(shot[36867], exif[306])
+                    taken = datetime.strptime(exif[306], '%Y:%m:%d %H:%M:%S')
+                    self.assertLess(abs((datetime.now() - taken).total_seconds()), 30)
+                    # The tables of the stock camera's own files (quality 95)
+                    self.assertEqual(jpg.quantization, STANDARD)
                     self.assertEqual(exif[274], orientation)
                     self.assertAlmostEqual(float(exif.get_ifd(34665)[33434]), 0.080001)
                     self.assertEqual(ImageOps.exif_transpose(jpg).size,
@@ -79,12 +93,14 @@ class Photo(unittest.TestCase):
                 capture('main', self.target)
         for mode in ('photo', 'night', 'hdr'):
             for lens in ('front', 'wide', 'macro'):
+                if (lens, mode) == ('front', 'photo'):
+                    continue
                 with self.assertRaisesRegex(ValueError, 'main camera'):
                     capture(lens, self.target, mode=mode)
 
         def short(folder, camera, mode, w, h):
             (folder / 'still.bin').write_bytes(b'x')
-            return 50000, 1
+            return 50000, 1, None
         with patch.dict(capture.__globals__, acquire=short):
             with self.assertRaisesRegex(ValueError, 'incomplete'):
                 capture('main', self.target)
@@ -119,6 +135,7 @@ class Photo(unittest.TestCase):
                 capture('front', self.target)
             env = cam.call_args.kwargs['env']
             self.assertEqual(env['LIBCAMERA_CAMSS_FULL_SIZE'], 'native')
+            self.assertEqual(env['LIBCAMERA_CAMSS_TINTLESS'], '1')
             self.assertNotIn('LIBCAMERA_CAMSS_3A_SOCKET', env)
             self.assertNotIn('LIBCAMERA_CAMSS_PHOTO', env)
             self.assertIn('--strict-formats', cam.call_args.args[0])
@@ -126,11 +143,13 @@ class Photo(unittest.TestCase):
     def test_auxiliary_stills(self):
         self.runtime()
         for lens, route, name, size in [
+                ('front', 'ac4b000/i2c-bus@0/camera@1a', 'front', (3264, 2448)),
                 ('wide', 'ac4a000/i2c-bus@1/camera@2d', 'uw', (4000, 3000)),
                 ('macro', 'ac4b000/i2c-bus@0/camera@3f', 'macro', (2576, 1932))]:
-            self.assertEqual(tool['CAMERAS'][lens][3:5], size)
+            mode = 'photo' if lens == 'front' else 'native'
+            self.assertEqual(tool['FRONT_SIZE'] if lens == 'front' else tool['CAMERAS'][lens][3:5], size)
             acquire = tool['acquire']
-            model = 's5k3l6xx' if lens == 'wide' else 'gc5035_macro'
+            model = {'front': 'imx616', 'wide': 's5k3l6xx', 'macro': 'gc5035_macro'}[lens]
             path = f'a52q still: {model} {size[0]}x{size[1]}, multi-pass IPE\n'
             good = f'Stock tuning /run/a52q-3a/3a-{name}-samsung\n' + METER + path + ICP
             for log in (good, good.replace(name + '-samsung', 'depth-samsung'),
@@ -140,13 +159,15 @@ class Photo(unittest.TestCase):
                         good + 'a52q still: back to the padded frame without IPE settings',
                         good + 'a52q still: IPE node without IQ controls, passthrough',
                         good.replace(METER, ''), good + 'using the built-in AE and AWB'):
-                shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 50000', log)
+                shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 50000\n\tAnalogueGain = 8.000000\n'
+                                                   '\tDigitalGain = 1.500000\n', log)
                 with self.subTest(lens=lens, log=log), patch('subprocess.run', return_value=shot) as cam:
                     if log != good:
                         with self.assertRaises(ValueError):
-                            acquire(self.root, lens, 'native', *size)
+                            acquire(self.root, lens, mode, *size)
                         continue
-                    self.assertEqual(acquire(self.root, lens, 'native', *size), (50000, 1))
+                    self.assertEqual(acquire(self.root, lens, mode, *size),
+                                     (50000, 1, {'front': 444, 'wide': 660, 'macro': 600}[lens]))
                     cmd, = cam.call_args.args
                     env = cam.call_args.kwargs['env']
                     self.assertIn('/base/soc@0/cci@' + route, cmd)
@@ -164,7 +185,7 @@ class Photo(unittest.TestCase):
         run = subprocess.run
 
         def camera(cmd, **kwargs):
-            if cmd[0] == '/usr/bin/ffmpeg':
+            if cmd[0] == '/usr/bin/gst-launch-1.0':
                 return run(cmd, **kwargs)
             env = kwargs['env']
             self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
@@ -235,6 +256,14 @@ class Photo(unittest.TestCase):
                     SINGLE.replace('000', '053'), SINGLE + 'using the built-in AE and AWB'):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 tool['confirmed_frames']('photo', log, 80001)
+
+
+    def test_sensitivity(self):
+        iso = tool['sensitivity']
+        self.assertEqual(iso('main', '  AnalogueGain = 3.797000\n', ''), 100)
+        self.assertEqual(iso('main', '  AnalogueGain = 3.797000\n', THREE), 400)
+        self.assertIsNone(iso('main', '', ''))
+        self.assertIsNone(iso('main', ' AnalogueGain = 1.0\n AnalogueGain = 2.0\n', ''))
 
 
 if __name__ == '__main__':

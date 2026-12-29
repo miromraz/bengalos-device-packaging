@@ -3,7 +3,6 @@
 """Switch rear lenses on a private display and verify the resulting still."""
 import os
 from pathlib import Path
-import struct
 import subprocess as sp
 import sys
 import time
@@ -24,6 +23,7 @@ if device:
     assert sp.check_output(['findmnt', '-rn', '-o', 'FSTYPE', '-T', here]).strip() == b'tmpfs'
 
 sys.path.insert(0, str(Path.home() / '.local/lib/a52-photo-ui'))
+import jpeg_tags
 from a52_photo import Photo, GLib, Gtk, pictures, CHOICES, gst_run
 from a52_photo import viewfinder
 from unittest.mock import patch
@@ -52,12 +52,9 @@ def ready():
 
 def check_image(path, lens):
     assert path.is_file() and path.stat().st_mode & 0o777 == 0o600
-    with path.open('rb') as image:
-        assert image.read(12) == b'\xff\xd8\xff\xe1\x00HExif\0\0'
-        tiff = image.read(64)
-    assert struct.unpack_from('<HHII', tiff, 10) == (274, 3, 1, 6)
-    assert struct.unpack_from('<HHII', tiff, 40) == (33434, 5, 1, 56)
-    us, denominator = struct.unpack_from('<II', tiff, 56)
+    tags = jpeg_tags.tags(path)
+    us, denominator = tags[33434]
+    assert tags[274] == 6 and tags[37386][0] == {'wide': 174, 'macro': 213}[lens]
     assert 0 < us <= 10_000_000 and denominator == 1_000_000
     w, h = sizes[lens]
     dims = sp.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,width,height',

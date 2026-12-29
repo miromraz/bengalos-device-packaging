@@ -24,11 +24,13 @@ LENSES = {
     'wide': 'cci@ac4a000/i2c-bus@1/camera@2d',
     'macro': 'cci@ac4b000/i2c-bus@0/camera@3f',
 }
-# Label, preview lens, optional JPEG helper mode. Keep native as the default.
-CHOICES = (('Main · 64 MP', 'main', None),
-           ('Front · 32 MP', 'front', None),
-           ('Main Photo · 16 MP', 'main', 'photo'),
-           ('Main Night · 16 MP', 'main', 'night'))
+# Label, preview lens, optional JPEG helper mode. As on the stock camera the binned sizes come
+# first: full resolution is for good light.
+CHOICES = (('Main Photo · 16 MP', 'main', 'photo'),
+           ('Front Photo · 8 MP', 'front', 'photo'),
+           ('Main Night · 16 MP', 'main', 'night'),
+           ('Main · 64 MP', 'main', None),
+           ('Front · 32 MP', 'front', None))
 HDR_SERVICE = Path('/usr/lib/systemd/system/a52q-mf@.service.d/50-a52q-hdr.conf')
 if HDR_SERVICE.is_file():
     CHOICES += (('Main HDR · 16 MP', 'main', 'hdr'),)
@@ -223,11 +225,11 @@ class Photo(Gtk.Application):
         return self.pickers[0][0].get_selected() == len(pro.SPEEDS)
 
     def show_exposure(self):
-        mode = CHOICES[self.lens.get_selected()][2]
+        _, lens, mode = CHOICES[self.lens.get_selected()]
         auto = self.auto_shutter()
         self.iso_field.set_visible(not auto)
         self.auto_iso.set_visible(auto)
-        self.ev_bar.set_visible(mode == 'photo' or (mode == 'pro' and auto))
+        self.ev_bar.set_visible((lens, mode) == ('main', 'photo') or (mode == 'pro' and auto))
 
     def adjust(self, *_):
         self.show_exposure()
@@ -255,9 +257,9 @@ class Photo(Gtk.Application):
             picker.set_selected(default)
 
     def settings(self):
-        mode = CHOICES[self.lens.get_selected()][2]
+        _, lens, mode = CHOICES[self.lens.get_selected()]
         ev = pro.EV[self.bias.get_selected()]
-        if mode == 'photo' and ev:
+        if (lens, mode) == ('main', 'photo') and ev:
             return pro.AutoExposure(ev)
         if mode != 'pro':
             return None
@@ -337,6 +339,9 @@ class Photo(Gtk.Application):
             else:
                 os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front,uw,macro'
                 os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
+                # The same tuning and shading correction as the photo
+                os.environ['A52Q_TUNING_VARIANT'] = 'samsung'
+                os.environ['LIBCAMERA_CAMSS_TINTLESS'] = '1'
                 if self.capture_mode == 'panorama':
                     self.sweep = panorama.Sweep()
                     gst_run.run(sweep_view(), 120, on_frame=self.sweep_frame, stop=self.stop,
