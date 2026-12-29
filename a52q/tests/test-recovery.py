@@ -69,6 +69,14 @@ with tempfile.TemporaryDirectory(prefix="A52 'test' ") as tmp:
     with patch.object(recorder.gst_run, 'run', side_effect=RuntimeError('No camera')):
         raises(RuntimeError, recorder.record, out, 1080, 1)
     assert list(folder.iterdir()) == [fixture]
+    with patch.object(recorder.gst_run, 'run', write), patch.object(
+            recorder, 'check_track_times', side_effect=ValueError('Track timing outside limits')):
+        raises(recorder.InterruptedCapture, recorder.record, out, 1080, 1, on_frame=lambda _: None)
+    [(_, original, _)] = recorder.pending(folder)
+    assert original.read_bytes() == fixture.read_bytes() and not out.exists()
+    recorder.recover(original, out)
+    check(original, -90)
+    print('PASS recovery after timing refusal')
     for failure in ('mux', 'collision', 'device', 'exit'):
         capture = {'mux': write, 'collision': collision, 'device': fail_after, 'exit': abort}[failure]
         with patch.object(recorder.gst_run, 'run', capture), patch.object(

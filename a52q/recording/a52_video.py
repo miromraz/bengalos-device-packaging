@@ -100,7 +100,7 @@ class Video(Gtk.Application):
         self.button.add_css_class('pill')
         self.button.connect('clicked', self.tap)
         self.shutter = Gtk.Button.new_from_icon_name('camera-photo-symbolic')
-        self.shutter.set_tooltip_text('Save a photo at video resolution')
+        self.shutter.set_tooltip_text('Save a photo while recording')
         self.shutter.update_property([Gtk.AccessibleProperty.LABEL], ['Take photo'])
         self.shutter.set_size_request(56, 56)
         self.shutter.add_css_class('circular')

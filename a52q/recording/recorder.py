@@ -14,6 +14,7 @@ import threading
 import gst_run
 import gyro_record
 import hfr
+import video_snap
 from white_balance import camera_controls
 
 
@@ -37,6 +38,7 @@ PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=tru
 
 
 def configure():
+    video_snap.configure()
     # The simple handler cannot negotiate the Venus NV12 stream. Enable PIX
     # before the first CameraManager starts, including when switching lenses.
     os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
@@ -84,12 +86,15 @@ class VideoPhotos:
         self.job = None
         self.saved = []
         self.failed = 0
+        self.snap = None
 
     def request(self):
         with self.lock:
             if self.closed or self.busy:
                 return False
             self.busy = True
+            if self.snap:
+                self.snap.request()
             self.requested.set()
             return True
 
@@ -101,7 +106,7 @@ class VideoPhotos:
         self.notify(path)
 
     def deliver(self, data):
-        if data is None or len(data) != self.size:
+        if (data is None or len(data) != self.size) and not (self.snap and self.snap.press):
             self._done(None)
             return
         self.job = threading.Thread(target=self._save, args=(data,))
@@ -114,6 +119,18 @@ class VideoPhotos:
     def _save(self, data):
         from frames import save_jpeg
         path = None
+        if self.snap:
+            try:
+                jpeg = self.snap.photo()
+                if jpeg:
+                    name = datetime.now().strftime('A52-%Y%m%d-%H%M%S-%f')
+                    path = save_jpeg(self.folder, name, jpeg)
+                    self.saved.append(path)
+            except (OSError, ValueError, ImportError, KeyError, subprocess.SubprocessError):
+                pass
+        if path or data is None or len(data) != self.size:
+            self._done(path)
+            return
         try:
             # Match the MP4's bottom crop and display matrix. The front
             # viewfinder is mirrored, but the saved clip and JPEG are not.
@@ -145,6 +162,8 @@ class VideoPhotos:
         self.close_requests()
         if self.job:
             self.job.join()
+        if self.snap:
+            self.snap.close()
         if self.requested.is_set():
             self.requested.clear()
             self._done(None)
@@ -318,7 +337,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
     _, v, a = probe(src)
     rotation = []
     overlap = min(v[1], a[1]) - v[0]
-    if a[0] > v[0] + 0.025 or overlap < 0.3:
+    if round(a[0] * 1e6) - round(v[0] * 1e6) > 25_000 or round(overlap * 1e6) < 300_000:
         raise ValueError('Insufficient overlapping camera and microphone data')
     if seconds is None:
         # Keep the measured interval. Adding the start back to this float can
@@ -340,9 +359,17 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
           f'Largest steps {video[3]*1000:.1f}/{audio[3]*1000:.1f} ms.')
     if (stream['width'], stream['height']) != (height * 16 // 9, height):
         raise ValueError('Unexpected output size')
-    if (abs(video[0] - audio[0]) > 0.025 or abs(video[1] - audio[1]) > 0.050
-            or any(abs(t[0]) > 0.025 or abs(t[1] - seconds) > 0.050 for t in (video, audio))):
-        raise ValueError('Track timing outside limits')
+    check_track_times(video, audio, seconds)
+
+
+def check_track_times(video, audio, seconds):
+    # ffprobe reports six decimals. A 50 ms difference such as 2.00 - 1.95
+    # rounds above the limit in binary floating point.
+    end = round(seconds * 1_000_000)
+    v, a = [[round(t * 1_000_000) for t in track[:2]] for track in (video, audio)]
+    if (abs(v[0] - a[0]) > 25_000 or abs(v[1] - a[1]) > 50_000 or
+            any(abs(start) > 25_000 or abs(stop - end) > 50_000 for start, stop in (v, a))):
+        raise ValueError(f'Track timing outside limits, video {v}, audio {a}, target {end} us')
 
 
 # A private file survives a failed pipeline, mux, publication or app exit.
@@ -501,6 +528,12 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
                 target = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
+                if shots and camera == 'main' and video_snap._library:
+                    try:
+                        shots.snap = video_snap.Channel()
+                        shots.snap.enable()
+                    except OSError:
+                        shots.snap = None
                 started = gst_run.run(target, seconds + 5, on_frame=on_frame, stop=stop, shots=shots)
             if started is False:
                 if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):

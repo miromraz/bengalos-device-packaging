@@ -23,6 +23,18 @@ import json
 import subprocess
 
 import os
+# Limits are inclusive at ffprobe precision, even on a busy start or stop.
+recorder.check_track_times((0, 1.95), (.025, 2.), 2)
+for video, audio in [((0, 2), (.025001, 2)), ((0, 2), (0, 1.949999)),
+                     ((0, 2), (0, 2.050001)), ((0, 1.949999), (0, 1.949999)),
+                     ((-.013, 2), (.013, 2)), ((0, 2.025), (0, 1.974999))]:
+    try:
+        recorder.check_track_times(video, audio, 2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(audio)
+
 recorder.configure()
 assert os.environ['LIBCAMERA_CAMSS_CAMERAS'] == 'front,uw,macro'
 assert os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] == '1'
