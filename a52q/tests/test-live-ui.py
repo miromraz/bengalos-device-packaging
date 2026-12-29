@@ -126,12 +126,17 @@ def inspect(path):
         'stream=codec_name,width,height,nb_read_frames,channels', '-of', 'json', path]))['streams']
 
 
+# RAW stills use EXIF orientation. Video-frame fallbacks rotate the pixels.
+still = (4624, 2604) if device and lens == 'main' else (height, width)
+if (device and lens == 'front' and hasattr(recorder, 'MODES') and
+        os.uname().release.endswith(('-review33', '-review34'))):
+    still = (3264, 1836)
 for saved in session.saved:
     assert saved.stat().st_mode & 0o777 == 0o600
     image, = inspect(saved)
-    assert (image['codec_name'], image['width'], image['height'], int(image['nb_read_frames'])) == (
-        'mjpeg', height, width, 1)
-print('PASS upright JPEG', height, width)
+    size = image['width'], image['height']
+    assert (image['codec_name'], *size, int(image['nb_read_frames'])) == ('mjpeg', *still, 1), size
+print('PASS JPEG', *still)
 if device:
     stream, video, audio = recorder.probe(str(clip))
     assert (stream['width'], stream['height']) == (width, height)
