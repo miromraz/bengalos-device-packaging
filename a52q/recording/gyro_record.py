@@ -133,6 +133,7 @@ def capture(raw, seconds, on_frame, stop, hyperlapse=False, camera='main'):
         if hyperlapse:
             mode.append('--hyperlapse' if hyperlapse is True else f'--{hyperlapse}-hyperlapse')
         with sp.Popen([sys.executable, '-IB', SUPER if camera == 'wide' else HELPER, str(target), *map(str, fds), *mode],
+                      env=dict(os.environ, LIBCAMERA_CAMSS_FACE_DETECT='0'),
                       pass_fds=fds, stdin=sp.DEVNULL, stdout=sp.PIPE, start_new_session=True) as child:
             remote.close()
             try:

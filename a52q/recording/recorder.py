@@ -48,6 +48,10 @@ def configure():
     os.environ['LIBCAMERA_CAMSS_USE'] = 'video'
     os.environ['A52Q_TUNING_VARIANT'] = 'samsung'
     os.environ['LIBCAMERA_CAMSS_TINTLESS'] = '1'
+    # As on stock, faces count for metering and focus. Slow motion and the
+    # stabilised recorders turn this off again, their time per picture is short.
+    if Path('/run/a52q-3a/face.sock').is_socket():
+        os.environ['LIBCAMERA_CAMSS_FACE_DETECT'] = '1'
 
 
 def preview(camera):

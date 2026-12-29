@@ -26,7 +26,8 @@ PARAMS = Path('/sys/module/qcom_camss/parameters')
 
 
 def environment(fps, front=False):
-    env = dict(os.environ, LIBCAMERA_CAMSS_FRAME_DURATION='1', LIBCAMERA_CAMSS_HFR=str(fps))
+    env = dict(os.environ, LIBCAMERA_CAMSS_FRAME_DURATION='1', LIBCAMERA_CAMSS_HFR=str(fps),
+               LIBCAMERA_CAMSS_FACE_DETECT='0')
     # cam and the capture worker run in their own processes.
     runtime = Path(__file__).resolve().parent / 'snap'
     if (runtime / 'libcamera.so.0.7').is_file():
