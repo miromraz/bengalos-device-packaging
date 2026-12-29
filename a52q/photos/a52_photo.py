@@ -17,6 +17,10 @@ from gi.repository import Gdk, GLib, Gtk
 import gst_run
 from media_review import Review
 
+SESSION = Path(__file__).with_name('session').is_dir()
+if SESSION:
+    import photo_session
+
 COMMAND = Path.home() / '.local/bin/a52-photo'
 LENSES = {
     'main': 'cci@ac4a000/i2c-bus@0/camera@2d',
@@ -78,12 +82,15 @@ def pictures():
     return Path(folder or Path.home() / 'Pictures') / 'A52 Photo'
 
 
-def save(lens, mode=None, manual=None, tone=None):
-    folder = pictures()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+def destination(lens, mode):
     prefix = f'{lens}-{mode}' if mode else lens
     name = datetime.now().strftime(f'A52-{prefix}-%Y%m%d-%H%M%S-%f.jpg')
-    output = folder / name
+    return pictures() / name
+
+
+def save(lens, mode=None, manual=None, tone=None):
+    output = destination(lens, mode)
+    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The helper bounds the camera and encoder separately and cleans its scratch.
     args = [COMMAND, '--camera', lens]
     if mode:
@@ -100,6 +107,8 @@ class Photo(Gtk.Application):
     def __init__(self):
         super().__init__(application_id='org.a52q.Photo')
         self.window = None
+        self.session = None
+        self.notice = None
         self.mode = 'idle'
         self.closing = False
         self.sweep = None
@@ -190,7 +199,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def view_photo(self, *_):
-        if self.mode == 'idle' and not self.closing:
+        if self.mode in ('idle', 'preview') and not self.closing:
             self.review.open_saved(self.window, self.status)
 
     def watch(self, window):
@@ -205,8 +214,8 @@ class Photo(Gtk.Application):
             self.hidden()
 
     def hidden(self, *_):
-        if self.mode in ('preview', 'switch', 'shutter', 'sweep'):
-            self.halt('stop', 'Closing camera…')
+        if self.mode in ('preview', 'switch', 'shutter', 'sweep', 'processing'):
+            self.halt('stop', 'Finishing photo…' if self.mode == 'processing' else 'Closing camera…')
 
     def close(self, *_):
         if self.mode == 'idle':
@@ -275,7 +284,7 @@ class Photo(Gtk.Application):
         if self.mode == 'preview':
             modes = (mode, self.capture_mode)
             biased = 'photo' in modes and pro.EV[self.bias.get_selected()]
-            if lens == self.camera and not biased and not {'pro', 'panorama'}.intersection(modes):
+            if not SESSION and lens == self.camera and not biased and not {'pro', 'panorama'}.intersection(modes):
                 # Only uncompensated automatic Main still modes share the live stream.
                 self.capture_mode = mode
             else:
@@ -302,7 +311,33 @@ class Photo(Gtk.Application):
             self.collecting.set()
         elif self.mode == 'preview' and self.fresh():
             self.capture_tone = self.tone if self.capture_mode == 'pro' else None
-            self.halt('shutter', 'Hold still…')
+            if self.session is None or self.session.fallback:
+                self.halt('shutter', 'Hold still…')
+                return
+            try:
+                accepted = self.session.press(destination(self.camera, self.capture_mode), self.capture_tone)
+            except OSError:
+                accepted = False
+            if not accepted:
+                self.notice = 'Camera busy. Try again.'
+                return
+            self.mode = 'processing'
+            self.controls(False)
+            self.review.set_sensitive(False)
+            self.shutter.set_label('Saving…')
+            self.status.set_text('Hold still… Saving photo')
+
+    def saved(self, output):
+        self.review.set_sensitive(True)
+        if output:
+            self.review.saved(output)
+        self.notice = ('Saved in ' + output.parent.name if output else
+                       'Could not save. Check the light and free space.')
+        if self.mode == 'processing':
+            self.mode = 'preview'
+            self.controls(True)
+            self.shutter.set_label('Take photo')
+            self.status.set_text(self.notice)
 
     def open_preview(self):
         self.sweep = None
@@ -317,6 +352,11 @@ class Photo(Gtk.Application):
             self.shutter.set_label('Open camera')
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
+        self.session = self.notice = None
+        if SESSION and (self.capture_mode in ('photo', 'night', 'hdr', 'pro') or
+                        self.camera in ('wide', 'macro')):
+            self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
+                                                 lambda output: GLib.idle_add(self.saved, output))
         self.stop = threading.Event()
         self.last = self.frame = None
         self.mode = 'preview'
@@ -348,8 +388,18 @@ class Photo(Gtk.Application):
                                 frame_bytes=panorama.W * panorama.H * 3)
                 else:
                     stream = viewfinder(self.camera, self.manual) if self.manual else viewfinder(self.camera)
-                    gst_run.run(stream, 120, on_frame=self.update,
-                                stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
+                    if self.session:
+                        try:
+                            self.session.run(stream, self.update, self.stop)
+                        except Exception:
+                            if self.camera == 'main' or self.session.ready or self.stop.is_set():
+                                raise
+                            # The auxiliary RAW route can also fail before PIX starts.
+                            print(f'{self.camera}: retrying preview without RAW', flush=True)
+                            self.session = None
+                    if self.session is None:
+                        gst_run.run(stream, 120, on_frame=self.update,
+                                    stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
         except Exception as exc:
             print(type(exc).__name__, str(exc).splitlines()[:1], flush=True)
             text = ('Could not save. Check free space and close other camera apps.'
@@ -372,7 +422,7 @@ class Photo(Gtk.Application):
         return self.last is not None and time.monotonic() - self.last < 1
 
     def display(self):
-        if self.mode in ('preview', 'sweep'):
+        if self.mode in ('preview', 'sweep', 'processing'):
             frame = self.frame
             if frame and self.last != frame[0]:
                 self.last, data = frame
@@ -389,6 +439,8 @@ class Photo(Gtk.Application):
                 self.lens.set_sensitive(self.mode == 'preview')
                 self.panel.set_sensitive(self.mode == 'preview')
                 self.ev_bar.set_sensitive(self.mode == 'preview')
+            if self.mode == 'processing':
+                return True
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)
                 self.status.set_text(f'{count} / {panorama.LIMIT} · {self.sweep.hint}')
@@ -396,7 +448,7 @@ class Photo(Gtk.Application):
                     self.halt('stitch', 'Finishing sweep…')
                 return True
             if self.last is not None:
-                fresh = self.fresh()
+                fresh = self.fresh() and (self.session is None or self.session.ready or self.session.fallback)
                 self.shutter.set_sensitive(fresh)
                 hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
                 if self.capture_mode == 'panorama':
@@ -407,7 +459,9 @@ class Photo(Gtk.Application):
                         hint = 'Pro tone active · Flash off'
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
-                self.status.set_text(hint if fresh else 'Waiting for preview…')
+                if self.session and self.session.fallback:
+                    hint += ' · Camera restarts for photo'
+                self.status.set_text((self.notice or hint) if fresh else 'Waiting for preview…')
         return True
 
     def finished(self, text, output=None):
