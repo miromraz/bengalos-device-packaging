@@ -191,7 +191,7 @@ class Photo(unittest.TestCase):
             self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
             self.assertEqual(env['LIBCAMERA_CAMSS_3A_SOCKET'], '/run/a52q-night/3a-samsung.sock')
             self.assertEqual(env['LIBCAMERA_CAMSS_PHOTO'], 'auto')
-            self.assertEqual(env.get('LIBCAMERA_CAMSS_SENSOR_DELAYS'), '3,3' if mode == 'hdr' else None)
+            self.assertEqual(env.get('LIBCAMERA_CAMSS_SENSOR_DELAYS'), '3,3' if mode in ('hdr', 'night') else None)
             self.assertEqual(env['LIBCAMERA_A52Q_IPE'], 'multi')
             self.assertIn('IPACamss:INFO', env['LIBCAMERA_LOG_LEVELS'])
             self.assertIn('--script=mode.yaml', cmd)
@@ -209,6 +209,7 @@ class Photo(unittest.TestCase):
                                            ('photo', 0, 5, 80001, five),
                                            ('night', 4, 12, 250330, NIGHT),
                                            ('hdr', 2, 6, 20023, HDR),
+                                           ('night', 4, 6, 20023, HDR),
                                            ('night', 4, 6, 250330, NIGHT.replace('12 frames', '6 frames'))]:
             with self.subTest(mode=mode, count=count), patch('subprocess.run', side_effect=camera), \
                     redirect_stdout(StringIO()) as out:
@@ -231,6 +232,10 @@ class Photo(unittest.TestCase):
                     HDR.replace('finished', 'aborted'), HDR * 2, HDR + 'MFNR photo:', NIGHT):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 tool['confirmed_frames']('hdr', log, 20023)
+        with self.assertRaises(ValueError):
+            tool['confirmed_frames']('night', HDR.replace('3, gain 3', '2, gain 2'), 20023)
+        with self.assertRaises(ValueError):
+            tool['confirmed_frames']('photo', HDR, 20023)
 
     def test_reject_unconfirmed(self):
         runtime = self.runtime()

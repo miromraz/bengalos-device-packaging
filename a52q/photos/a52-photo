@@ -122,7 +122,8 @@ def confirmed_frames(mode, log, exposure):
     if len(choices) != 1:
         raise ValueError('expected one photo decision')
     kind = int(choices[0], 16)
-    if mode == 'hdr':
+    # In good light Samsung's decision for Night is ordinary HDR.
+    if mode == 'hdr' or (mode == 'night' and kind == 0x63):
         return confirmed_hdr(kind, log, exposure)
     icp = log.count('ICP still: gain ')
     if mode == 'photo' and kind == 0:
@@ -181,8 +182,8 @@ def acquire(folder, camera, mode, w, h, settings=None):
         env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock',
                    LIBCAMERA_CAMSS_PHOTO='auto', LIBCAMERA_A52Q_IPE='multi',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
-        if mode == 'hdr':
-            # Avoid reusing the short exposure for the bright frame.
+        if mode in ('hdr', 'night'):
+            # Avoid reusing the short exposure for the bright frame. Night becomes HDR in good light.
             env['LIBCAMERA_CAMSS_SENSOR_DELAYS'] = '3,3'
             env['LIBCAMERA_LOG_NO_COLOR'] = '1'
         controls = [f'HdrMode: {HDR_MODE[mode]}']
