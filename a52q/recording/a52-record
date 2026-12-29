@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Record a short A52 MP4. Hyperlapse is silent."""
 import argparse
+import signal
+import sys
+import threading
 from pathlib import Path
 
-from recorder import CAMERAS, record, recover
+from recorder import CAMERAS, MAIN, hfr, record, recover
 
 
 if __name__ == '__main__':
@@ -11,8 +14,14 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--recover', type=Path, metavar='CAPTURE', help='Retry a private A52 capture without recording')
     parser.add_argument('--camera', choices=CAMERAS, default='main')
-    parser.add_argument('--height', type=int, choices=(1080, 2160), default=1080)
     mode = parser.add_mutually_exclusive_group()
+    rates = []
+    if any(arg in ('--help', '-h', '--fps') or arg.startswith('--fps=') for arg in sys.argv[1:]):
+        rates = [fps for fps in hfr.MODES if hfr.available(fps, MAIN)]
+    parser.add_argument('--height', type=int, choices=(720, 1080, 2160) if 240 in rates else (1080, 2160))
+    if rates:
+        mode.add_argument('--fps', type=int, choices=rates,
+                          help='Main camera only. 60 records 1080p stereo, 240 plays silent 720p at 30 fps')
     mode.add_argument('--hyperlapse', action='store_true', help='Main 1080p 4x gyro time-lapse without audio')
     mode.add_argument('--auto-hyperlapse', dest='hyperlapse', action='store_const', const='auto',
                       help='Main silent 1080p time-lapse with motion-based speed')
@@ -20,7 +29,17 @@ if __name__ == '__main__':
                       help='Main silent 1080p 4x time-lapse with low-light frame merging')
     mode.add_argument('--stabilize', action='store_true', help='Experimental main 1080p gyro mode')
     parser.add_argument('--seconds', type=int, default=10)
+    parser.set_defaults(fps=None)
     args = parser.parse_args()
+    if args.fps:
+        height = hfr.MODES[args.fps][0]
+        if args.recover or args.camera != 'main' or args.height not in (None, height):
+            parser.error(f'{args.fps} fps requires a new main {height}p recording')
+        args.height = height
+    elif args.height == 720:
+        parser.error('720p requires slow motion')
+    elif args.height is None:
+        args.height = 1080
     if (args.stabilize or args.hyperlapse) and (args.recover or args.camera != 'main' or args.height != 1080):
         parser.error('This mode requires a new main 1080p capture')
     if args.recover:
@@ -28,6 +47,11 @@ if __name__ == '__main__':
         raise SystemExit(0)
     if args.camera != 'main' and args.height != 1080:
         parser.error('4K requires the main camera')
+    stop = None
+    if args.fps:
+        stop = threading.Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: stop.set())
     if record(args.output, args.height, args.seconds, camera=args.camera, stabilize=args.stabilize,
-              hyperlapse=args.hyperlapse) is False:
+              hyperlapse=args.hyperlapse, fps=args.fps, stop=stop) is False:
         raise SystemExit('Too few frames to save')

@@ -42,7 +42,8 @@ def mock_source(height, point=None, *, camera='main'):
     return 'videotestsrc is-live=true ! video/x-raw,format=NV12,width=640,height=360,framerate=30/1 ! '
 
 
-def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None):
+def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None):
+    assert fps is None
     assert seconds == 60 and stabilize == gyro and hyperlapse == lapse
     if stabilize:
         assert (height, point, camera) == (1080, None, 'main')

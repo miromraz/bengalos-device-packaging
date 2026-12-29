@@ -75,7 +75,7 @@ def shutter(pipe, bind, shots):
 
 
 def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
-        frame_bytes=288 * 512 * 3, shots=None):
+        frame_bytes=288 * 512 * 3, shots=None, allow_eos=False):
     """Return False if cancelled before startup, otherwise wait for EOS."""
     if stop is not None and stop.is_set():
         return False
@@ -139,7 +139,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         if not bind('message_has_name', c.c_int, ptr, c.c_char_p)(msg, b'GstMessageError'):
             if bind('message_get_structure', ptr, ptr)(msg):
                 raise RuntimeError('unexpected structured message')
-            if not ready or (seconds is not None and not requested):
+            if not ready or (seconds is not None and not requested and not allow_eos):
                 raise RuntimeError('premature EOS')
             if after_eos:
                 after_eos(pipe, bind)

@@ -13,6 +13,7 @@ import threading
 
 import gst_run
 import gyro_record
+import hfr
 from white_balance import camera_controls
 
 
@@ -23,6 +24,10 @@ CAMERAS = {
     'wide': ('Ultra-wide', 'cci@ac4a000/i2c-bus@1/camera@2d'),
     'macro': ('Macro', 'cci@ac4b000/i2c-bus@0/camera@3f'),
 }
+
+MAIN = '/base/soc@0/' + CAMERAS['main'][1]
+AUDIO = '''pulsesrc ! audio/x-raw,rate=48000,channels=2 ! queue max-size-time=3000000000 !
+        audioconvert ! voaacenc bitrate=128000 ! aacparse ! queue ! mux.'''
 
 PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true !
     video/x-raw,framerate=12/1 ! videoconvertscale !
@@ -152,8 +157,7 @@ def pipeline(height, live=False, point=None, *, camera='main', photos=False):
     return source(height, point, camera=camera) + branch + f'''v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30" !
         video/x-h264,level=(string){level} ! h264parse ! queue ! mux.
-        pulsesrc ! audio/x-raw,rate=48000,channels=2 ! queue max-size-time=3000000000 !
-        audioconvert ! voaacenc bitrate=128000 ! aacparse ! queue ! mux.
+        {AUDIO}
         matroskamux name=mux ! filesink location=capture.mkv'''
 
 
@@ -163,13 +167,13 @@ def input_options(path):
     return ['-f', 'matroska', '-protocol_whitelist', 'file'] if path.endswith('.mkv') else []
 
 
-def probe(path, *, silent=False):
+def probe(path, *, silent=False, fps=None, stamps=None):
     fields = ('packet=stream_index,pts_time,dts_time,duration_time,flags:'
-              'stream=index,codec_name,width,height,sample_rate,channels,color_range,color_space,'
+              'stream=index,codec_name,width,height,sample_rate,channels,has_b_frames,color_range,color_space,'
               'color_transfer,color_primaries:stream_side_data=rotation')
     data = json.loads(subprocess.check_output(
         ['ffprobe', '-v', 'error', '-show_entries', fields, '-of', 'json', *input_options(path), path]))
-    if silent:
+    if silent or fps == 240:
         video, = data['streams']
         if video['codec_name'] != 'h264':
             raise ValueError('Expected silent H.264 video')
@@ -177,6 +181,12 @@ def probe(path, *, silent=False):
         video, audio = data['streams']
         if (video['codec_name'], audio['codec_name'], audio['sample_rate']) != ('h264', 'aac', '48000'):
             raise ValueError('Expected H.264 and 48 kHz AAC')
+    if fps:
+        if video['has_b_frames'] or (fps == 60 and audio['channels'] != 2):
+            raise ValueError('Unexpected high-speed format')
+        height = hfr.MODES[fps][0]
+        if path.endswith('.mkv') and (video['width'], video['height']) != (height*16//9, (height+31) & ~31):
+            raise ValueError('Unexpected camera dimensions')
     if path.endswith('.mp4'):
         keys = ('color_range', 'color_space', 'color_transfer', 'color_primaries')
         if tuple(video.get(k) for k in keys) != ('pc', 'smpte170m', 'iec61966-2-1', 'bt709'):
@@ -192,6 +202,8 @@ def probe(path, *, silent=False):
         gaps = [b - a for a, b in zip(pts, pts[1:])]
         if min(gaps) <= 0:
             raise ValueError('Non-increasing presentation times')
+        if fps and stream is video:
+            hfr.check_times(fps, pts, packets, stamps, path.endswith('.mp4'))
         if silent and (not 8 <= len(pts) <= 450 or any(
                 not abs(t - i / 30) <= .0011 for i, t in enumerate(pts))):
             raise ValueError('Unexpected Hyperlapse timeline')
@@ -235,10 +247,63 @@ def finish_hyperlapse(src, dest, mode):
     print(f'Hyperlapse {speed}, {video[2]} frames, {video[1]:.3f}s silent')
 
 
+def finish_hfr(src, dest, fps, live):
+    height, playback, *_ = hfr.MODES[fps]
+    _, video, *sound = probe(src, fps=fps)
+    count = video[2]
+    duration = count / playback
+    options = video_options(height)
+    at = f'round(N/({playback}*TB))'
+    if fps == 240:
+        options[1] += ':tick_rate=60'
+    # Count in input ticks. setts time_base is ignored by some FFmpeg builds.
+    # 9000 Hz is divisible by 30 and 60. Rounding through 100 µs input
+    # ticks still gives the exact output tick for every packet.
+    options[1] += f',setts=pts={at}:dts={at}:duration=round(1/({playback}*TB))'
+    rotate = ['-display_rotation:v:0', '-90'] if live else []
+    mux = ['-c', 'copy']
+    if sound:
+        audio, = sound
+        if audio[0] > video[0] + .025 or audio[1] < video[1] - .050 or audio[3] > .025:
+            raise ValueError('Microphone did not cover the recording')
+        span = video[1] - video[0]
+        if abs(span - duration) < .010:
+            mux += ['-ss', str(video[0]), '-t', str(duration)]
+        else:
+            # At 60.06 fps the microphone would drift by 60 ms in a minute.
+            # Fit its original interval to the exact picture timeline. Output
+            # -t here would discard the last pictures from a slower sensor.
+            rate = round(48000 * span / duration)
+            mux = ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-af',
+                   f'atrim=start={video[0]}:end={video[1]},asetpts=PTS-STARTPTS,'
+                   f'asetrate={rate},aresample=48000']
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', *rotate,
+                    *input_options(src), '-i', src, *mux, *options,
+                    '-video_track_timescale', '9000', dest], check=True)
+    stream, final, *sound = probe(dest, fps=fps)
+    if ((stream['width'], stream['height']) != (height * 16 // 9, height)
+            or final[2] != count or abs(final[1] - duration) > .000002
+            or (live and not any(d.get('rotation') == -90 for d in stream.get('side_data_list', [])))):
+        raise ValueError('Unexpected high-speed clip size or duration')
+    if sound:
+        start, end, _, gap, _ = sound[0]
+        if (abs(start) > .025 or abs(end - duration) > .050 or gap > .025
+                or abs(end - start - duration) > .050):
+            raise ValueError('Microphone and video out of sync')
+        print(f'Stereo AAC {start:.3f}–{end:.3f}s, largest step {gap*1000:.2f} ms')
+    print(f'{count} pictures at {video[4]:.2f} fps, largest step {video[3]*1000:.2f} ms, '
+          f'played at {playback} fps for {duration:.3f}s')
+
+
 def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None):
     # The microphone starts before the sensor. Keep only the common interval,
     # preserving packet times and cropping the Venus alignment padding in the SPS.
     src, dest = str(capture or directory / 'capture.mkv'), str(directory / 'clip.mp4')
+    if isinstance(seconds, str) and seconds.startswith('hfr'):
+        fps = int(seconds[3:].rstrip('p'))
+        if camera != 'main' or height != hfr.MODES[fps][0]:
+            raise ValueError('Invalid high-speed recording')
+        return finish_hfr(src, dest, fps, seconds.endswith('p'))
     if seconds in LAPSE_LABELS:
         if (height, camera) != (1080, 'main'):
             raise ValueError('Invalid Hyperlapse capture')
@@ -276,7 +341,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
 # A private file survives a failed pipeline, mux, publication or app exit.
 # Keep the trim and rotation settings with it, even when no more bytes can
 # be written. No sidecar or global database is required for a retry.
-RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(1080|2160)-(x4|auto|night|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|2160)-(hfr60p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
 
 
 class InterruptedCapture(RuntimeError):
@@ -309,8 +374,8 @@ def pending(folder):
     return sorted(clips, reverse=True)
 
 
-def publish(raw, output, height, seconds, camera):
-    capture = Path(raw.name)
+def publish(raw, output, height, seconds, camera, capture=None):
+    capture = capture or Path(raw.name)
     os.fsync(raw.fileno())
     # Only the derived MP4 is disposable. Keep the source until the final
     # name and its data have both reached the filesystem.
@@ -357,15 +422,21 @@ def recover(capture, output):
     with locked_capture(capture) as (raw, (camera, height, length)):
         if length == 'live':
             length = None
-        elif length not in LAPSE_LABELS:
+        elif length not in LAPSE_LABELS and not length.startswith('hfr'):
             length = int(length)
         publish(raw, output, int(height), length, camera)
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None):
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None):
     output = check_output(output)
     if not 1 <= seconds <= 60:
         raise ValueError('Choose 1 to 60 seconds')
+    if fps is not None:
+        if (fps not in hfr.MODES or height != hfr.MODES[fps][0] or camera != 'main'
+                or point is not None or shots or stabilize or hyperlapse):
+            raise ValueError('High frame rates require the main camera with automatic settings')
+        if not hfr.available(fps, MAIN):
+            raise ValueError('High-speed camera mode unavailable')
     if hyperlapse:
         if hyperlapse is not True and hyperlapse not in ('auto', 'night'):
             raise ValueError('Invalid Hyperlapse speed')
@@ -386,21 +457,39 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
     if stop is not None and stop.is_set():
         return False
     budget = 5_000_000 if height == 1080 else 16_000_000
+    if fps:
+        budget = hfr.MODES[fps][-1]
     if shutil.disk_usage(output.parent).free < (seconds + 5) * budget + 32_000_000:
         raise OSError('Insufficient space for capture and remux')
-    configure()
-    if not stabilize:
+    if fps:
+        desc = hfr.pipeline(MAIN, fps, seconds * fps, PREVIEW if on_frame else None, AUDIO)
+    else:
+        configure()
+    if not stabilize and not fps:
         desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots))
     length = 'live' if on_frame else seconds
     if hyperlapse:
         length = 'x4' if hyperlapse is True else hyperlapse
+    if fps:
+        length = f'hfr{fps}' + ('p' if on_frame else '')
     prefix = f'.a52-{camera}-{height}-{length}-'
-    with tempfile.NamedTemporaryFile(dir=output.parent, prefix=prefix, suffix='.mkv',
+    # A failed HFR session must not be recoverable as a verified movie.
+    verified = not fps
+    with tempfile.NamedTemporaryFile(dir=output.parent, prefix='.checking-' if fps else prefix, suffix='.mkv',
                                      delete=False) as raw:
         capture = Path(raw.name)
         fcntl.flock(raw, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            if stabilize:
+            if fps:
+                started = hfr.capture(raw, desc, fps, seconds, on_frame, stop)
+                if started:
+                    probe(str(capture), fps=fps, stamps=started)
+                    checked = capture.with_name(prefix + capture.name.removeprefix('.checking-'))
+                    os.link(capture, checked)
+                    capture.unlink()
+                    capture = checked
+                    verified = True
+            elif stabilize:
                 started = gyro_record.capture(raw, seconds, on_frame, stop, hyperlapse)
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
@@ -410,9 +499,9 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
                 if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
                     capture.unlink()
                 return False
-            publish(raw, output, height, None if length == 'live' else length, camera)
+            publish(raw, output, height, None if length == 'live' else length, camera, capture)
         except Exception as exc:
-            if not os.fstat(raw.fileno()).st_size:
+            if not verified or not os.fstat(raw.fileno()).st_size:
                 capture.unlink(missing_ok=True)
                 raise
             raise InterruptedCapture(f'Original kept at {capture}. {exc}') from exc
