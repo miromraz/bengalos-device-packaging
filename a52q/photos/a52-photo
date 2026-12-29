@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 RUNTIME = Path(__file__).resolve().parents[1] / 'lib/a52-photo-8bd7283'
 CAMERAS = {
@@ -84,22 +85,27 @@ def sensitivity(camera, text, log):
 
 def confirmed_hdr(kind, log, exposure):
     """The driver can finish a successful request after falling back to one exposure."""
-    if kind != 0x63:
-        raise ValueError('ordinary HDR needs a brighter scene, try Photo or Night')
+    if kind == 0x63:
+        evs, reference = (0, 0, 0, 0, -2, 1), 3
+    elif kind == 0xa2:
+        evs, reference = (0, 0, 0, 0, 0, 0, -3), 5
+    else:
+        raise ValueError('unknown HDR plan')
     if ('Sensor delays: exposure 3, gain 3 frames' not in log
             or 'without HDR' in log or 'No HDR' in log or 'library error' in log
             or 'MFNR photo:' in log or 'Night photo:' in log):
         raise ValueError('HDR unavailable or incomplete')
     events = re.findall(r'HDR photo: ([^\n]*)', log)
-    if len(events) != 9:
+    if len(events) != len(evs) + 3:
         raise ValueError('expected one complete HDR sequence')
-    plan = re.fullmatch(r'type 0x0?63, EV 0 of ([0-9.]+) ms, gain [0-9.]+, EV -2 of '
-                        r'[0-9.]+ ms, gain [0-9.]+, EV 1 of [0-9.]+ ms, gain [0-9.]+, EV 0 of 3 raws',
-                        events[0])
+    pattern = rf'type 0x0?{kind:x}, EV 0 of ([0-9.]+) ms, gain [0-9.]+'
+    for ev in evs[reference + 1:]:
+        pattern += rf', EV {ev} of [0-9.]+ ms, gain [0-9.]+'
+    plan = re.fullmatch(pattern + f', EV 0 of {reference} raws', events[0])
     if not plan or abs(float(plan[1]) * 1000 - exposure) > 1:
         raise ValueError('wrong HDR plan or reference exposure')
     previous = -1
-    for n, ev in enumerate((0, 0, 0, 0, -2, 1)):
+    for n, ev in enumerate(evs):
         raw = re.match(r'raw (\d+), frame (\d+), EV (-?\d+): \d+ ms, level ', events[n+1])
         if not raw or int(raw[1]) != n or int(raw[3]) != ev or int(raw[2]) - previous < (3 if ev else 1):
             raise ValueError('missing or out-of-order HDR frame')
@@ -107,7 +113,7 @@ def confirmed_hdr(kind, log, exposure):
     if not (re.fullmatch(r'merged in \d+ ms', events[-2])
             and re.fullmatch(r'finished \d+ ms after its first frame', events[-1])):
         raise ValueError('HDR merge was not confirmed')
-    return 6
+    return len(evs)
 
 
 def confirmed_frames(mode, log, exposure):
@@ -122,18 +128,18 @@ def confirmed_frames(mode, log, exposure):
     if len(choices) != 1:
         raise ValueError('expected one photo decision')
     kind = int(choices[0], 16)
-    # In good light Samsung's decision for Night is ordinary HDR.
+    # In brighter scenes Night can select a single, MFNR or ordinary HDR.
     if mode == 'hdr' or (mode == 'night' and kind == 0x63):
         return confirmed_hdr(kind, log, exposure)
     icp = log.count('ICP still: gain ')
-    if mode == 'photo' and kind == 0:
+    if mode in ('photo', 'night') and kind == 0:
         if icp != 1 or ' photo: ' in log:
             raise ValueError('single frame was not confirmed')
         return 1
     if mode == 'night' and kind == 0xbc:
         # The decision precedes the memory check, which can reduce 12 to 6.
         path, allowed, done = 'Night', (6, 12), 'merged in'
-    elif mode == 'photo' and kind in (0x53, 0x55):
+    elif (mode == 'photo' and kind in (0x53, 0x55)) or (mode == 'night' and kind == 0x53):
         path, allowed, done = 'MFNR', (kind & 15,), 'finished'
     else:
         raise ValueError(f'camera did not select {mode} mode, try a different light level')
@@ -141,7 +147,7 @@ def confirmed_frames(mode, log, exposure):
     bursts = re.findall(r'(\w+) photo: (\d+) frames of (\d+(?:\.\d+)?) ms, ISO ', log)
     completed = re.findall(r'(\w+) photo: (merged in|finished) \d+ ms\b', log)
     # Night still needs ICP processing after the raw merge. MFNR outputs NV12 directly.
-    if (len(bursts) != 1 or completed != [(path, done)] or icp != int(mode == 'night')
+    if (len(bursts) != 1 or completed != [(path, done)] or icp != int(path == 'Night')
             or 'HDR photo: ' in log):
         raise ValueError(f'{path} merge was not confirmed')
     name, frames, shutter = bursts[0]
@@ -249,14 +255,17 @@ def confirm(shot, camera, mode, w, h, settings):
     return exposure, frames, sensitivity(camera, shot.stdout, shot.stderr)
 
 
-def develop(folder, w, h, dest, header):
+def develop(folder, w, h, dest, header, timings=None, image_fd=None):
     if (folder / 'still.bin').stat().st_size != w * h * 3 // 2:
         raise ValueError('incomplete NV12 picture')
     # libjpeg at quality 95 with 4:2:0 colour, as the stock camera
     subprocess.run(['/usr/bin/gst-launch-1.0', '-q', 'filesrc', 'location=still.bin',
                     f'blocksize={w * h * 3 // 2}', '!', 'rawvideoparse', 'format=nv12', f'width={w}',
                     f'height={h}', '!', 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
-                   cwd=folder, timeout=25, check=True, stdout=subprocess.DEVNULL)
+                   cwd=folder, timeout=25, check=True, stdout=subprocess.DEVNULL,
+                   pass_fds=() if image_fd is None else (image_fd,))
+    if timings is not None:
+        timings['encoded'] = time.monotonic_ns()
     with (folder / 'frame.jpg').open('rb') as src, dest.open('xb') as out:
         if src.read(2) != b'\xff\xd8':
             raise ValueError('invalid JPEG header')
@@ -271,12 +280,14 @@ def develop(folder, w, h, dest, header):
         os.fsync(out.fileno())
 
 
-def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone):
+def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone, timings=None, image_fd=None):
     dest = Path(stage) / 'new.jpg'
     if tone is not None:
         tone.apply_nv12(folder / 'still.bin', w, h)
-    develop(folder, w, h, dest, exif(orientation, exposure, iso,
-                                     ev, camera, when))
+    if timings is not None:
+        timings['toned'] = time.monotonic_ns()
+    extra = {} if timings is None else dict(timings=timings, image_fd=image_fd)
+    develop(folder, w, h, dest, exif(orientation, exposure, iso, ev, camera, when), **extra)
     os.link(dest, output)
 
 
@@ -327,7 +338,7 @@ if __name__ == '__main__':
     parser.add_argument('--camera', choices=CAMERAS, default='main')
     parser.add_argument('--mode', choices=('native', 'pro', *HDR_MODE), default='native',
                         help='native (default) uses full resolution. Main camera at 16 MP '
-                             'supports photo (1, 3 or 5 frames), night (12 or 6) or HDR (6 in good light). '
+                             'supports photo (1, 3 or 5 frames), night (1, 3, 6 or 12) or HDR (6 or 7). '
                              'Front camera at 8 MP supports photo (1 frame).')
     parser.add_argument('--ev', type=float, help='Main Photo or Pro automatic exposure, -2 to +2 in half stops')
     parser.add_argument('--shutter', type=int, help='Pro shutter denominator, e.g. 50 for 1/50 s')

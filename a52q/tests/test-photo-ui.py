@@ -90,8 +90,8 @@ def verify_jpeg(output, report):
     stats = []
     if binned:
         name = 'hdr' if hdr else 'night'
-        match = re.match(rf'Saved main {name} 4624 × 3468 JPEG \((6|12) frames, (\d+) µs\) to ', report)
-        assert match and int(match[2]) == exposure and (not hdr or match[1] == "6")
+        match = re.match(rf'Saved main {name} 4624 × 3468 JPEG \((1|3|6|7|12) frames?, (\d+) µs\) to ', report)
+        assert match and int(match[2]) == exposure and (int(match[1]) in ((6, 7) if hdr else (1, 3, 6, 12)))
         # Sample the decoded JPEG luma plane in memory, before display rotation.
         gray = subprocess.check_output([
             'ffmpeg', '-v', 'error', '-nostdin', '-threads', '1', '-filter_threads', '1',

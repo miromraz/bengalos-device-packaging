@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One private PIX + RAW stream. No preview-frame or cold-shot fallback."""
+"""A live shot always needs a verified RAW. An unavailable auxiliary stream can keep previewing."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
 import os
 from pathlib import Path
@@ -23,6 +24,29 @@ RUNTIME = Path.home() / '.local/lib/a52-photo-8bd7283'
 SIZE = 360 * 480 * 3
 
 
+@contextmanager
+def converter(env, log):
+    """Reuse Video's tuning cache. A missing worker leaves the cold converter in place."""
+    script = LIB / 'video_snap.py'
+    if env.get('LIBCAMERA_A52Q_IPE') != 'multi' or not script.is_file():
+        yield ()
+        return
+    parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    with parent, child:
+        with subprocess.Popen([sys.executable, '-B', script, str(child.fileno())],
+                              pass_fds=(child.fileno(),), env=env, stdout=log, stderr=log) as process:
+            child.close()
+            env['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'] = str(parent.fileno())
+            try:
+                yield (parent.fileno(),)
+            finally:
+                parent.close()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+
+
 def receive(channel, press):
     data, fds, flags, _ = socket.recv_fds(channel, 4096, 2)
     try:
@@ -43,7 +67,7 @@ class Session:
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
         self.complete = complete
         self.lock = threading.Lock()
-        self.ready = self.busy = self.closed = False
+        self.ready = self.busy = self.closed = self.fallback = False
         self.channel = None
         self.details = {}
         self.history = ''
@@ -82,12 +106,13 @@ class Session:
                 raise OSError('insufficient temporary space')
             with tempfile.TemporaryDirectory(dir=self.folder) as tmp, \
                     tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as stage:
-                with (Path(tmp) / 'still.bin').open('xb') as dest:
-                    raw.seek(0)
-                    shutil.copyfileobj(raw, dest)
+                # The encoder inherits just this private memfd. Reopen at
+                # offset zero even when the sender left its fd at EOF.
+                (Path(tmp) / 'still.bin').symlink_to(f'/proc/self/fd/{raw.fileno()}')
+                self.details['validated'] = time.monotonic_ns()
                 self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, getattr(settings, 'iso', None) or measured,
-                                     getattr(settings, 'ev', None), when, tone)
+                                     getattr(settings, 'ev', None), when, tone, self.details, raw.fileno())
                 self.details['saved'] = time.monotonic_ns()
         return output
 
@@ -107,9 +132,10 @@ class Session:
                                LIBCAMERA_CAMSS_PHOTO_SESSION=self.mode, LIBCAMERA_CAMSS_IPE_PREVIEW='0',
                                LIBCAMERA_CAMSS_SNAPSHOT_FD=str(child.fileno()), LIBCAMERA_LOG_NO_COLOR='1',
                                LIBCAMERA_CAMSS_FRAME_DURATION='1', GST_REGISTRY_FORK='no')
-                    with subprocess.Popen([sys.executable, '-B', __file__, pipeline],
-                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
-                                          pass_fds=(child.fileno(),), cwd=tmp, env=env) as process:
+                    with converter(env, log) as fds, subprocess.Popen(
+                            [sys.executable, '-B', __file__, pipeline],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                            pass_fds=(child.fileno(), *fds), cwd=tmp, env=env) as process:
                         child.close()
                         try:
                             self.loop(process.stdout, log, update, stop, worker)
@@ -131,6 +157,7 @@ class Session:
     def loop(self, pipe, log, update, stop, worker):
         pixels = bytearray()
         hello = False
+        first_rgb = None
         position = 0
         future = None
         last = time.monotonic()
@@ -143,7 +170,7 @@ class Session:
                 if stop.is_set() and not self.busy:
                     self.closed = True
                     return
-            if time.monotonic() - last > (5 if self.ready else 20):
+            if time.monotonic() - last > (5 if first_rgb is not None else 20):
                 raise TimeoutError('preview stalled')
             if self.busy and time.monotonic_ns() - self.request[0] > 60_000_000_000:
                 raise TimeoutError('photo stalled')
@@ -156,9 +183,19 @@ class Session:
                 if len(pixels) == SIZE:
                     update(bytes(pixels))
                     pixels.clear()
-                    if hello:
-                        last = time.monotonic()
+                    last = time.monotonic()
+                    if first_rgb is None:
+                        first_rgb = last
+                    if hello and not self.fallback:
                         self.ready = True
+                    elif not self.fallback and last - first_rgb >= 1:
+                        if self.camera == 'main':
+                            raise RuntimeError('no main RAW stream')
+                        # Keep using PIX. Only a future tap may request a cold
+                        # shot. Never retry a shot after accepting its press.
+                        self.fallback = True
+                        print(f'{self.camera}: no RAW ready after 1 s of preview, restart on shutter',
+                              file=sys.stderr, flush=True)
             if self.channel not in readable:
                 continue
             if not hello:
@@ -178,7 +215,7 @@ class Session:
             except ValueError:
                 self.finish(None)
                 raise
-            self.details.update(first=first, last=final)
+            self.details.update(first=first, last=final, received=time.monotonic_ns())
             shot = SimpleNamespace(stdout=metadata, stderr=self.history + tail)
             # Retain startup confirmations and any daemon failure, never an old merge.
             self.history = '\n'.join(line for line in shot.stderr.splitlines() if any(

@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -28,6 +29,7 @@ class Buttons(unittest.TestCase):
         import a52_photo as ui
 
         app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview')
+        app.session.fallback = False
         app.shutter.get_sensitive.return_value = True
         app.fresh.return_value = True
         app.controls.side_effect = lambda value: app.shutter.get_sensitive.configure_mock(return_value=value)
@@ -49,6 +51,17 @@ class Buttons(unittest.TestCase):
         ui.Photo.saved(app, Path('folder/test.jpg'))
         app.review.saved.assert_called_once()
         self.assertEqual(app.mode, 'stop')
+
+
+    def test_auxiliary_tap_restarts_only_before_press(self):
+        import a52_photo as ui
+
+        for lens in ('front', 'wide', 'macro'):
+            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview')
+            app.session.fallback = True
+            ui.Photo.tap(app)
+            app.halt.assert_called_once_with('shutter', 'Hold still…')
+            app.session.press.assert_not_called()
 
 
 class Capture(unittest.TestCase):
@@ -101,6 +114,56 @@ class Capture(unittest.TestCase):
         self.task.result(timeout=5)
         self.assertFalse(self.session.busy)
         self.assertFalse(self.session.press(self.output))
+
+    def test_private_converter_channel(self):
+        env = dict(LIBCAMERA_A52Q_IPE='multi')
+        with patch.object(live, 'LIB', self.folder):
+            with live.converter(env, self.log) as fds:
+                self.assertEqual(fds, ())
+            (self.folder / 'video_snap.py').write_text(
+                "import socket, sys\n"
+                "with socket.socket(fileno=int(sys.argv[1])) as server:\n"
+                "    while data := server.recv(32): server.sendall(data[::-1])\n")
+            with live.converter(env, self.log) as fds:
+                self.assertEqual(fds, (int(env['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD']),))
+                subprocess.run([sys.executable, '-B', '-c', """
+import os, socket
+with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as client:
+    for frame in (b'first', b'second'):
+        client.sendall(frame)
+        assert client.recv(32) == frame[::-1]
+"""], env=env, pass_fds=fds, check=True, timeout=5)
+
+    def test_preview_keeps_moving_without_raw(self):
+        self.session.camera = 'front'
+        self.task = self.runner.submit(self.session.loop, self.pipe, self.log, self.frames.append,
+                                       self.stop, self.worker)
+        try:
+            for _ in range(90):
+                self.writer.write(b'abcd')
+                self.writer.flush()
+                time.sleep(.02)
+                if self.session.fallback:
+                    break
+            self.assertTrue(self.session.fallback)
+            self.camera.send(b'R')
+            self.writer.write(b'efgh')
+            self.writer.flush()
+            time.sleep(.08)
+            self.assertIn(b'efgh', self.frames)
+            self.assertFalse(self.session.ready)
+            self.assertFalse(self.session.press(self.output))
+        finally:
+            self.drain()
+
+    def test_night_bright_scene(self):
+        self.session.mode = 'night'
+        self.reply(self.start(), fixtures['THREE'])
+        self.drain()
+        self.assertEqual(self.saved, [self.output])
+        self.assertEqual(self.session.details['frames'], 3)
+        stages = [self.session.details[key] for key in ('received', 'validated', 'toned', 'encoded', 'saved')]
+        self.assertEqual(stages, sorted(stages))
 
     def test_start_double_and_switch(self):
         self.assertFalse(self.session.press(self.output))

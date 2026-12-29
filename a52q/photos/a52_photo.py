@@ -311,7 +311,7 @@ class Photo(Gtk.Application):
             self.collecting.set()
         elif self.mode == 'preview' and self.fresh():
             self.capture_tone = self.tone if self.capture_mode == 'pro' else None
-            if self.session is None:
+            if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
             try:
@@ -389,8 +389,15 @@ class Photo(Gtk.Application):
                 else:
                     stream = viewfinder(self.camera, self.manual) if self.manual else viewfinder(self.camera)
                     if self.session:
-                        self.session.run(stream, self.update, self.stop)
-                    else:
+                        try:
+                            self.session.run(stream, self.update, self.stop)
+                        except Exception:
+                            if self.camera == 'main' or self.session.ready or self.stop.is_set():
+                                raise
+                            # The auxiliary RAW route can also fail before PIX starts.
+                            print(f'{self.camera}: retrying preview without RAW', flush=True)
+                            self.session = None
+                    if self.session is None:
                         gst_run.run(stream, 120, on_frame=self.update,
                                     stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
         except Exception as exc:
@@ -441,7 +448,7 @@ class Photo(Gtk.Application):
                     self.halt('stitch', 'Finishing sweep…')
                 return True
             if self.last is not None:
-                fresh = self.fresh() and (self.session is None or self.session.ready)
+                fresh = self.fresh() and (self.session is None or self.session.ready or self.session.fallback)
                 self.shutter.set_sensitive(fresh)
                 hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
                 if self.capture_mode == 'panorama':
@@ -452,6 +459,8 @@ class Photo(Gtk.Application):
                         hint = 'Pro tone active · Flash off'
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
+                if self.session and self.session.fallback:
+                    hint += ' · Camera restarts for photo'
                 self.status.set_text((self.notice or hint) if fresh else 'Waiting for preview…')
         return True
 

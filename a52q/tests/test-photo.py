@@ -42,6 +42,14 @@ HDR photo: type 0x063, EV 0 of 20.0238 ms, gain 10, EV -2 of 20.0238 ms, gain 2.
        'HDR photo: merged in 800 ms\nHDR photo: finished 6000 ms after its first frame\n')
 
 
+LOW_HDR = (METER + """Sensor delays: exposure 3, gain 3 frames
+Photo type 0x0a2 at lux 610
+HDR photo: type 0x0a2, EV 0 of 20.0238 ms, gain 10, EV -3 of 10.01 ms, gain 2.5, EV 0 of 5 raws
+""" + ''.join(f'HDR photo: raw {i}, frame {i*3}, EV {ev}: {i*50} ms, level 10, 1 of the first\n'
+             for i, ev in enumerate((0, 0, 0, 0, 0, 0, -3))) +
+           'HDR photo: merged in 800 ms\nHDR photo: finished 6000 ms after its first frame\n')
+
+
 class Photo(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -207,7 +215,10 @@ class Photo(unittest.TestCase):
         for mode, hdr, count, us, log in [('photo', 0, 1, 80001, SINGLE),
                                            ('photo', 0, 3, 80001, THREE),
                                            ('photo', 0, 5, 80001, five),
+                                           ('night', 4, 1, 80001, SINGLE),
+                                           ('night', 4, 3, 80001, THREE),
                                            ('night', 4, 12, 250330, NIGHT),
+                                           ('hdr', 2, 7, 20023, LOW_HDR),
                                            ('hdr', 2, 6, 20023, HDR),
                                            ('night', 4, 6, 20023, HDR),
                                            ('night', 4, 6, 250330, NIGHT.replace('12 frames', '6 frames'))]:
@@ -225,7 +236,11 @@ class Photo(unittest.TestCase):
                 self.assertEqual(list(self.root.iterdir()), [runtime])
 
     def test_reject_hdr(self):
-        for log in (HDR.replace('0x063', '0x0a2'), HDR.replace('EV 1:', 'EV -2:'),
+        for log in (LOW_HDR.replace('merged in', 'library error 24, taking the picture without HDR'),
+                    LOW_HDR.replace('5 raws', '3 raws'), LOW_HDR.replace('frame 18', 'frame 17'),
+                    LOW_HDR.replace('raw 4', 'raw 3'), LOW_HDR.replace('EV -3:', 'EV -2:'),
+                    LOW_HDR.replace('finished', 'aborted'), LOW_HDR * 2,
+                    HDR.replace('0x063', '0x0a2'), HDR.replace('EV 1:', 'EV -2:'),
                     HDR.replace('frame 15', 'frame 12'), HDR.replace('frame 15', 'frame 14'), HDR.replace('raw 2', 'raw 1'),
                     HDR.replace('3, gain 3', '2, gain 2'), HDR.replace('20.0238', '20.1'),
                     HDR.replace('merged in', 'library error 24, taking the picture without HDR'),
@@ -249,7 +264,7 @@ class Photo(unittest.TestCase):
                     NIGHT.replace(ICP, ''), NIGHT.replace(METER, ''), NIGHT * 2,
                     NIGHT + 'taking the first', NIGHT + 'No photos merged', NIGHT + ' ERROR',
                     NIGHT + 'keeping the preview exposure', NIGHT + 'Night photo: merged in 5 ms',
-                    NIGHT.replace('Night', 'MFNR'), SINGLE):
+                    NIGHT.replace('Night', 'MFNR'), SINGLE + ICP, THREE + ICP):
             shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 250330', log)
             with self.subTest(log=log), patch('subprocess.run', return_value=shot) as cam:
                 with self.assertRaises(ValueError):
