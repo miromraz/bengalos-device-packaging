@@ -2,6 +2,7 @@
 
 main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
 other: Front, Ultra-wide and Macro.
+portrait: Portrait in the middle, at a touched point, then Photo.
 """
 import os
 from pathlib import Path
@@ -10,8 +11,8 @@ import sys
 import tempfile
 import time
 
-if sys.argv[1:] not in (['main'], ['other']):
-    raise SystemExit('usage: test-photo-window.py main|other')
+if sys.argv[1:] not in (['main'], ['other'], ['portrait']):
+    raise SystemExit('usage: test-photo-window.py main|other|portrait')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -19,11 +20,14 @@ assert tmp.is_relative_to(Path('/run/user') / str(os.getuid()))
 sys.path.insert(0, str(Path.home() / '.local/lib/a52-photo-ui'))
 import a52_photo as photo
 
-SIZE = {'photo': '4624,3468', 'night': '4624,3468', 'hdr': '4624,3468', 'pro': '4624,3468'}
+SIZE = {'photo': '4624,3468', 'night': '4624,3468', 'hdr': '4624,3468', 'pro': '4624,3468',
+        'portrait': '4624,3468'}
 OTHER = {'front': '3264,2448', 'wide': '4000,3000', 'macro': '2576,1932'}
 main = sys.argv[1] == 'main'
 plan = [('main', m) for m in ('photo', 'photo', 'night', 'hdr', 'pro', 'photo')] if main else \
     [('front', 'photo'), ('wide', None), ('macro', None)]
+if sys.argv[1] == 'portrait':
+    plan = [('main', 'portrait'), ('main', 'portrait'), ('main', 'photo')]
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 app = photo.Photo()
 results, frames, started = [], [], time.monotonic()
@@ -55,6 +59,9 @@ def finish(new):
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                         '-of', 'csv=p=0', output], text=True, timeout=12).strip()
         good = size == (SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+    if mode == 'portrait':
+        good = good and not app.session.plain
+        size += f' depth {app.session.details.get("depth")} ms away, sharp at {app.session.spot}'
     way = 'preview kept running' if app.session and not app.session.fallback else 'camera restarted'
     print('PASS' if good else 'FAIL', lens, mode or 'native', size, f'{seconds:.1f} s, {way},',
           f'longest preview gap {max(late, default=0):.2f} s, opened {opened}x', flush=True)
@@ -86,6 +93,11 @@ def drive():
             app.shutter.emit('clicked')
         elif app.mode == 'preview' and app.fresh() and app.shutter.get_sensitive():
             assert (app.camera, app.capture_mode) == (lens, mode)
+            if mode == 'portrait' and results:
+                w, h = app.preview.get_width(), app.preview.get_height()
+                scale = min(w / 360, h / 480)
+                app.aim(None, 1, w / 2 + 36 * scale, h / 2 + 120 * scale)
+                assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
             shot = time.monotonic(), files()
             app.shutter.emit('clicked')
             if main and len(results) == len(plan) - 1:

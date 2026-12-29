@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Portrait without a camera: the mark in the preview, the plain photo on any error, and what the blur helper is given."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'photos'))
+import portrait
+
+W, H = 360, 480
+for spot in ((.5, .5), (0, 0), (.999, .999)):
+    picture = portrait.mark(bytes(W * H * 3), W, H, spot)
+    assert len(picture) == W * H * 3 and set(picture) == {0, 255}
+    rows = [y for y in range(H) if any(picture[y * W * 3:(y + 1) * W * 3])]
+    assert len(rows) == 45 and rows[-1] - rows[0] == 44
+    side = picture[rows[20] * W * 3:(rows[20] + 1) * W * 3]
+    assert side.count(255) == 12 and side.rindex(255) - side.index(255) == 45 * 3 - 1
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    helper = tmp / 'bwrap'
+    helper.write_text('#!/bin/sh\necho "$@" >"$0.args"; test -e "$0.fail" && exit 1; exit 0\n')
+    helper.chmod(0o700)
+    os.environ['PATH'] = f'{tmp}:' + os.environ['PATH']
+    photo = tmp / 'still.bin'
+    photo.write_bytes(b'photo')
+    s = portrait.Portrait(None)
+    s.details['first'] = 5_000_000_000
+    s.apply_nv12(photo, 4624, 3468)
+    assert s.plain and not s.settled()                  # no depth camera yet
+    s.problem = OSError('busy')
+    assert s.settled()                                  # none at all: the shutter still works
+    s.depth = SimpleNamespace(nearest=lambda first: (first + gap, 1, 1, b'raw'), stride=3232)
+    for gap, fail, plain in ((.2, False, True), (.01, True, True), (.01, False, False)):
+        (tmp / 'bwrap.fail').touch() if fail else (tmp / 'bwrap.fail').unlink(missing_ok=True)
+        s.level, s.spot = 7, (1, .25)
+        s.apply_nv12(photo, 4624, 3468)
+        assert s.plain == plain and photo.read_bytes() == b'photo'
+    assert (tmp / 'bwrap.args').read_text().split()[-4:] == ['3232', '7', '4623', '867']
+print('PASS portrait')

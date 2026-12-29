@@ -20,6 +20,7 @@ from media_review import Review
 SESSION = Path(__file__).with_name('session').is_dir()
 if SESSION:
     import photo_session
+    import portrait
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
 LENSES = {
@@ -38,6 +39,8 @@ CHOICES = (('Main Photo · 16 MP', 'main', 'photo'),
 HDR_SERVICE = Path('/usr/lib/systemd/system/a52q-mf@.service.d/50-a52q-hdr.conf')
 if HDR_SERVICE.is_file():
     CHOICES += (('Main HDR · 16 MP', 'main', 'hdr'),)
+if SESSION and (portrait.ROOT / 'h/portrait').is_file():
+    CHOICES += (('Main Portrait · 16 MP', 'main', 'portrait'),)
 if Path(__file__).with_name('libpanorama.so').is_file():
     import panorama
     CHOICES += (('Main Panorama', 'main', 'panorama'),)
@@ -114,6 +117,7 @@ class Photo(Gtk.Application):
         self.sweep = None
         self.frame = None
         self.last = None
+        self.spot = None
 
     def do_activate(self):
         if self.window:
@@ -136,6 +140,9 @@ class Photo(Gtk.Application):
         box.set_margin_end(10)
         self.preview = Gtk.Picture(vexpand=True, can_shrink=True)
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
+        touch = Gtk.GestureClick()
+        touch.connect('pressed', self.aim)
+        self.preview.add_controller(touch)
         self.status = Gtk.Label(label='Hold upright · Flash off', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -172,6 +179,16 @@ class Photo(Gtk.Application):
         self.bias.set_selected(pro.EV.index(0))
         self.bias.connect('notify::selected', self.adjust)
         self.ev_bar.append(self.bias)
+        self.blur = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 7, 1)
+        self.blur.update_property([Gtk.AccessibleProperty.LABEL], ['Background blur'])
+        self.blur.set_round_digits(0)
+        self.blur.set_value(5)
+        self.blur.set_draw_value(True)
+        self.blur.set_value_pos(Gtk.PositionType.RIGHT)
+        self.blur.set_size_request(200, 42)
+        self.blur_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
+        self.blur_bar.append(Gtk.Label(label='Blur'))
+        self.blur_bar.append(self.blur)
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
         self.panel.attach(reset, 2, 0, 1, 2)
@@ -192,7 +209,7 @@ class Photo(Gtk.Application):
         tone_row.append(self.level)
         self.panel.attach(tone_row, 0, 2, 3, 1)
         self.select_level()
-        for widget in (self.preview, self.panel, self.ev_bar, self.status, self.shutter, self.review):
+        for widget in (self.preview, self.panel, self.ev_bar, self.blur_bar, self.status, self.shutter, self.review):
             box.append(widget)
         self.window.set_child(box)
         self.window.present()
@@ -229,6 +246,19 @@ class Photo(Gtk.Application):
         self.lens.set_sensitive(enabled)
         self.panel.set_sensitive(enabled)
         self.ev_bar.set_sensitive(enabled)
+        self.blur_bar.set_sensitive(enabled)
+
+    def aim(self, _gesture, _presses, x, y):
+        """Portrait keeps the touched part of the preview sharp."""
+        if self.mode != 'preview' or self.capture_mode != 'portrait' or self.closing:
+            return
+        w, h = self.preview.get_width(), self.preview.get_height()
+        scale = min(w / WIDTH, h / HEIGHT)
+        x, y = (x - w / 2) / scale / WIDTH + .5, (y - h / 2) / scale / HEIGHT + .5
+        if 0 <= x < 1 and 0 <= y < 1:
+            self.spot = x, y
+            # The preview is the sensor picture turned clockwise.
+            self.session.spot = y, 1 - x
 
     def auto_shutter(self):
         return self.pickers[0][0].get_selected() == len(pro.SPEEDS)
@@ -280,6 +310,7 @@ class Photo(Gtk.Application):
     def switch(self, *_):
         _, lens, mode = CHOICES[self.lens.get_selected()]
         self.panel.set_visible(mode == 'pro')
+        self.blur_bar.set_visible(mode == 'portrait')
         self.show_exposure()
         if self.mode == 'preview':
             modes = (mode, self.capture_mode)
@@ -314,6 +345,8 @@ class Photo(Gtk.Application):
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
+            if self.capture_mode == 'portrait':
+                self.session.level = round(self.blur.get_value())
             try:
                 accepted = self.session.press(destination(self.camera, self.capture_mode), self.capture_tone)
             except OSError:
@@ -333,6 +366,8 @@ class Photo(Gtk.Application):
             self.review.saved(output)
         self.notice = ('Saved in ' + output.parent.name if output else
                        'Could not save. Check the light and free space.')
+        if output and getattr(self.session, 'plain', False):
+            self.notice = 'Saved without blur, no depth found'
         if self.mode == 'processing':
             self.mode = 'preview'
             self.controls(True)
@@ -352,8 +387,10 @@ class Photo(Gtk.Application):
             self.shutter.set_label('Open camera')
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
-        self.session = self.notice = None
-        if SESSION and (self.capture_mode in ('photo', 'night', 'hdr', 'pro') or
+        self.session = self.notice = self.spot = None
+        if self.capture_mode == 'portrait':
+            self.session = portrait.Portrait(lambda output: GLib.idle_add(self.saved, output))
+        elif SESSION and (self.capture_mode in ('photo', 'night', 'hdr', 'pro') or
                         self.camera in ('wide', 'macro')):
             self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
                                                  lambda output: GLib.idle_add(self.saved, output))
@@ -434,11 +471,14 @@ class Photo(Gtk.Application):
                         self.reset_tone()
                         self.halt('tone-error', 'Closing preview…')
                         return True
+                if self.spot:
+                    data = portrait.mark(data, width, height, self.spot)
                 self.preview.set_paintable(Gdk.MemoryTexture.new(
                     width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
                 self.lens.set_sensitive(self.mode == 'preview')
                 self.panel.set_sensitive(self.mode == 'preview')
                 self.ev_bar.set_sensitive(self.mode == 'preview')
+                self.blur_bar.set_sensitive(self.mode == 'preview')
             if self.mode == 'processing':
                 return True
             if self.mode == 'sweep':
@@ -449,6 +489,8 @@ class Photo(Gtk.Application):
                 return True
             if self.last is not None:
                 fresh = self.fresh() and (self.session is None or self.session.ready or self.session.fallback)
+                if self.capture_mode == 'portrait':
+                    fresh = fresh and self.session.settled()
                 self.shutter.set_sensitive(fresh)
                 hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
                 if self.capture_mode == 'panorama':
@@ -457,6 +499,8 @@ class Photo(Gtk.Application):
                     hint = 'Focus distance is approximate · Flash off'
                     if self.tone != pro.Tone():
                         hint = 'Pro tone active · Flash off'
+                if self.capture_mode == 'portrait':
+                    hint = 'Stay 1 to 1.5 m away · Touch what should be sharp'
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
                 if self.session and self.session.fallback:
