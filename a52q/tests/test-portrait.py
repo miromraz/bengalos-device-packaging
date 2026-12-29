@@ -19,6 +19,14 @@ for spot in ((.5, .5), (0, 0), (.999, .999)):
     side = picture[rows[20] * W * 3:(rows[20] + 1) * W * 3]
     assert side.count(255) == 12 and side.rindex(255) - side.index(255) == 45 * 3 - 1
 
+s = portrait.Portrait(None)
+portrait.photo_session.Session.publish = lambda *_: None
+for text, faces, middle in (('', 0, (.5, .5)), ('FaceDetectFaceRectangles = [  ]\n', 0, (.5, .5)),
+                            ('Lux = 9\nFaceDetectFaceRectangles = [ (10, 20)/100x100, (2000, 867)/624x867 ]\n', 2, (.5, .375)),
+                            ('FaceDetectFaceRectangles = [ (-400, -90)/500x100 ]\n', 1, (0, 0))):
+    s.publish(None, SimpleNamespace(stdout=text), None)
+    assert s.details['faces'] == faces and max(abs(a - b) for a, b in zip(s.face, middle)) < .001, (text, s.face)
+
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     helper = tmp / 'bwrap'
@@ -36,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     s.depth = SimpleNamespace(nearest=lambda first: (first + gap, 1, 1, b'raw'), stride=3232)
     for gap, fail, plain in ((.2, False, True), (.01, True, True), (.01, False, False)):
         (tmp / 'bwrap.fail').touch() if fail else (tmp / 'bwrap.fail').unlink(missing_ok=True)
-        s.level, s.spot = 7, (1, .25)
+        s.level, s.spot, s.face = 7, (1, .25), (.5, .5)
         s.apply_nv12(photo, 4624, 3468)
         assert s.plain == plain and photo.read_bytes() == b'photo'
     assert (tmp / 'bwrap.args').read_text().split()[-4:] == ['3232', '7', '4623', '867']

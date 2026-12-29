@@ -200,6 +200,9 @@ def environment(folder, camera, mode, settings, runtime=None):
         (folder / 'mode.yaml').write_text('frames:\n  - 0:\n' + ''.join(
             '      ' + value + '\n' for value in controls))
         options.append('--script=mode.yaml')
+    if camera in ('main', 'front') and mode in HDR_MODE and Path('/run/a52q-3a/face.sock').is_socket():
+        # As on stock, faces count for metering and focus.
+        env['LIBCAMERA_CAMSS_FACE_DETECT'] = '1'
     return env, options
 
 

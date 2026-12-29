@@ -257,7 +257,8 @@ class Portrait(photo_session.Session):
         super().__init__('main', 'photo', None, complete)
         self.depth = self.problem = None
         self.plain = False
-        self.level, self.spot = LEVEL, (.5, .5)     # sharp point as a share of the sensor's width and height
+        self.level = LEVEL
+        self.spot = self.face = None    # sharp point as a share of the sensor's width and height: touched, else found
         self.over = threading.Event()
 
     def settled(self):
@@ -291,6 +292,16 @@ class Portrait(photo_session.Session):
             self.depth.press(stamp)
         return accepted
 
+    def publish(self, raw, shot, request):
+        # The largest face, as in the stock app. Rectangles are in pixels of the photo.
+        line, = re.findall(r'^FaceDetectFaceRectangles = (.*)$', shot.stdout, re.M) or ['']
+        faces = [[int(v) for v in f] for f in re.findall(r'\((-?\d+), (-?\d+)\)/(\d+)x(\d+)', line)]
+        w, h = self.core['PHOTO_SIZE']
+        x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3], default=(0, 0, w, h))
+        self.face = tuple(min(1, max(0, v)) for v in ((x + fw / 2) / w, (y + fh / 2) / h))
+        self.details['faces'] = len(faces)
+        return super().publish(raw, shot, request)
+
     def apply_nv12(self, path, w, h):
         """Called with the finished photo before it becomes a JPEG."""
         self.plain = True
@@ -304,7 +315,7 @@ class Portrait(photo_session.Session):
             with open(path, 'r+b') as photo, os.fdopen(os.memfd_create('depth'), 'w+b') as raw:
                 raw.write(data)
                 raw.flush()
-                x, y = (min(size - 1, round(v * size)) for v, size in zip(self.spot, (w, h)))
+                x, y = (min(size - 1, round(v * size)) for v, size in zip(self.spot or self.face, (w, h)))
                 fds = photo.fileno(), raw.fileno()
                 subprocess.run(['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', ROOT, '/', '--dev', '/dev',
                                 '--proc', '/proc', '--clearenv', '--setenv', 'LD_LIBRARY_PATH', '/system/lib64',
