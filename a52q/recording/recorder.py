@@ -14,6 +14,7 @@ import threading
 import gst_run
 import gyro_record
 import hfr
+import video_snap
 from white_balance import camera_controls
 
 
@@ -37,6 +38,7 @@ PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=tru
 
 
 def configure():
+    video_snap.configure()
     # The simple handler cannot negotiate the Venus NV12 stream. Enable PIX
     # before the first CameraManager starts, including when switching lenses.
     os.environ['LIBCAMERA_CAMSS_FRAME_DURATION'] = '1'
@@ -84,12 +86,15 @@ class VideoPhotos:
         self.job = None
         self.saved = []
         self.failed = 0
+        self.snap = None
 
     def request(self):
         with self.lock:
             if self.closed or self.busy:
                 return False
             self.busy = True
+            if self.snap:
+                self.snap.request()
             self.requested.set()
             return True
 
@@ -101,7 +106,7 @@ class VideoPhotos:
         self.notify(path)
 
     def deliver(self, data):
-        if data is None or len(data) != self.size:
+        if (data is None or len(data) != self.size) and not (self.snap and self.snap.press):
             self._done(None)
             return
         self.job = threading.Thread(target=self._save, args=(data,))
@@ -114,6 +119,18 @@ class VideoPhotos:
     def _save(self, data):
         from frames import save_jpeg
         path = None
+        if self.snap:
+            try:
+                jpeg = self.snap.photo()
+                if jpeg:
+                    name = datetime.now().strftime('A52-%Y%m%d-%H%M%S-%f')
+                    path = save_jpeg(self.folder, name, jpeg)
+                    self.saved.append(path)
+            except (OSError, ValueError, ImportError, KeyError, subprocess.SubprocessError):
+                pass
+        if path or data is None or len(data) != self.size:
+            self._done(path)
+            return
         try:
             # Match the MP4's bottom crop and display matrix. The front
             # viewfinder is mirrored, but the saved clip and JPEG are not.
@@ -145,6 +162,8 @@ class VideoPhotos:
         self.close_requests()
         if self.job:
             self.job.join()
+        if self.snap:
+            self.snap.close()
         if self.requested.is_set():
             self.requested.clear()
             self._done(None)
@@ -499,6 +518,12 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
                 target = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
+                if shots and camera == 'main' and video_snap._library:
+                    try:
+                        shots.snap = video_snap.Channel()
+                        shots.snap.enable()
+                    except OSError:
+                        shots.snap = None
                 started = gst_run.run(target, seconds + 5, on_frame=on_frame, stop=stop, shots=shots)
             if started is False:
                 if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
