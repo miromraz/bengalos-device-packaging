@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Portrait photos of the A52: the depth camera beside a running Main session, and the blur behind the subject."""
+"""Portrait photos of the A52. Main: the depth camera beside a running session. Front: a network that finds the person."""
 import ctypes as C
 import fcntl
 import glob
@@ -17,6 +17,7 @@ import time
 import photo_session
 
 ROOT = Path.home() / '.local/lib/a52-portrait/root'
+FRONT_ROOT = Path.home() / '.local/lib/a52-portrait-front/root'
 LEVEL = 5                                   # the default of the stock app, 0 to 7
 
 SIZE = 2576, 1932
@@ -250,8 +251,17 @@ def mark(pixels, width, height, spot):
     return bytes(out)
 
 
+def blur(root, program, fds, *numbers):
+    """The private blur program changes the photo in place, without network or devices."""
+    subprocess.run(['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', root, '/', '--dev', '/dev',
+                    '--proc', '/proc', '--clearenv', '--setenv', 'LD_LIBRARY_PATH', '/system/lib64',
+                    program, *map(str, (*fds, *numbers))],
+                   pass_fds=fds, stdin=subprocess.DEVNULL, check=True, timeout=20)
+
+
 class Portrait(photo_session.Session):
     """A Main photo with a blurred background. Without a usable depth picture it stays the plain photo, as on stock."""
+    missing = 'depth'
 
     def __init__(self, complete):
         super().__init__('main', 'photo', None, complete)
@@ -317,11 +327,34 @@ class Portrait(photo_session.Session):
                 raw.flush()
                 x, y = (min(size - 1, round(v * size)) for v, size in zip(self.spot or self.face, (w, h)))
                 fds = photo.fileno(), raw.fileno()
-                subprocess.run(['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', ROOT, '/', '--dev', '/dev',
-                                '--proc', '/proc', '--clearenv', '--setenv', 'LD_LIBRARY_PATH', '/system/lib64',
-                                '/h/portrait', *map(str, (*fds, self.depth.stride, self.level, x, y))],
-                               pass_fds=fds, stdin=subprocess.DEVNULL, check=True, timeout=20)
+                blur(ROOT, '/h/portrait', fds, self.depth.stride, self.level, x, y)
             self.plain = False
             self.details.update(depth=round((middle - first) * 1e3, 1))
+        except (OSError, subprocess.SubprocessError) as error:
+            print('portrait: plain photo:', error, file=sys.stderr, flush=True)
+
+
+class Front(photo_session.Session):
+    """A Front photo with a blurred background. Without a face it stays the plain photo."""
+    missing = 'face'
+    restart = False
+
+    def __init__(self, complete):
+        super().__init__('front', 'photo', None, complete)
+        self.plain = False
+        self.level = LEVEL
+
+    def settled(self):
+        return True
+
+    def press(self, output, tone=None):
+        return super().press(output, self)
+
+    def apply_nv12(self, path, w, h):
+        self.plain = True
+        try:
+            with open(path, 'r+b') as photo:
+                blur(FRONT_ROOT, '/h/front', (photo.fileno(),), w, h, self.level, 0)     # 0: the phone is held upright
+            self.plain = False
         except (OSError, subprocess.SubprocessError) as error:
             print('portrait: plain photo:', error, file=sys.stderr, flush=True)

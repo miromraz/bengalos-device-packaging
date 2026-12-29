@@ -41,6 +41,8 @@ if HDR_SERVICE.is_file():
     CHOICES += (('Main HDR · 16 MP', 'main', 'hdr'),)
 if SESSION and (portrait.ROOT / 'h/portrait').is_file():
     CHOICES += (('Main Portrait · 16 MP', 'main', 'portrait'),)
+if SESSION and (portrait.FRONT_ROOT / 'h/front').is_file():
+    CHOICES += (('Front Portrait · 8 MP', 'front', 'portrait'),)
 if Path(__file__).with_name('libpanorama.so').is_file():
     import panorama
     CHOICES += (('Main Panorama', 'main', 'panorama'),)
@@ -249,8 +251,8 @@ class Photo(Gtk.Application):
         self.blur_bar.set_sensitive(enabled)
 
     def aim(self, _gesture, _presses, x, y):
-        """Portrait keeps the touched part of the preview sharp."""
-        if self.mode != 'preview' or self.capture_mode != 'portrait' or self.closing:
+        """Main Portrait keeps the touched part of the preview sharp."""
+        if self.mode != 'preview' or (self.camera, self.capture_mode) != ('main', 'portrait') or self.closing:
             return
         w, h = self.preview.get_width(), self.preview.get_height()
         scale = min(w / WIDTH, h / HEIGHT)
@@ -367,7 +369,7 @@ class Photo(Gtk.Application):
         self.notice = ('Saved in ' + output.parent.name if output else
                        'Could not save. Check the light and free space.')
         if output and getattr(self.session, 'plain', False):
-            self.notice = 'Saved without blur, no depth found'
+            self.notice = f'Saved without blur, no {self.session.missing} found'
         if self.mode == 'processing':
             self.mode = 'preview'
             self.controls(True)
@@ -389,7 +391,8 @@ class Photo(Gtk.Application):
             return
         self.session = self.notice = self.spot = None
         if self.capture_mode == 'portrait':
-            self.session = portrait.Portrait(lambda output: GLib.idle_add(self.saved, output))
+            kind = portrait.Front if self.camera == 'front' else portrait.Portrait
+            self.session = kind(lambda output: GLib.idle_add(self.saved, output))
         elif SESSION and (self.capture_mode in ('photo', 'night', 'hdr', 'pro') or
                         self.camera in ('wide', 'macro')):
             self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
@@ -500,7 +503,8 @@ class Photo(Gtk.Application):
                     if self.tone != pro.Tone():
                         hint = 'Pro tone active · Flash off'
                 if self.capture_mode == 'portrait':
-                    hint = 'Stay 1 to 1.5 m away · Touch what should be sharp'
+                    hint = ('Stay 1 to 1.5 m away · Touch what should be sharp' if self.camera == 'main' else
+                            'Hold upright · Look at the camera')
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
                 if self.session and self.session.fallback:

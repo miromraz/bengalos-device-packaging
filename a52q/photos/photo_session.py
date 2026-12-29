@@ -63,6 +63,8 @@ def receive(channel, press):
 
 
 class Session:
+    restart = True      # without a RAW stream, a tap may restart the camera for a plain photo
+
     def __init__(self, camera, mode, settings, complete):
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
         self.complete = complete
@@ -189,8 +191,8 @@ class Session:
                     if hello and not self.fallback:
                         self.ready = True
                     elif not self.fallback and last - first_rgb >= 1:
-                        if self.camera == 'main':
-                            raise RuntimeError('no main RAW stream')
+                        if self.camera == 'main' or not self.restart:
+                            raise RuntimeError(f'no {self.camera} RAW stream')
                         # Keep using PIX. Only a future tap may request a cold
                         # shot. Never retry a shot after accepting its press.
                         self.fallback = True

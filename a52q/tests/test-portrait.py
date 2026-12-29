@@ -48,4 +48,12 @@ with tempfile.TemporaryDirectory() as tmp:
         s.apply_nv12(photo, 4624, 3468)
         assert s.plain == plain and photo.read_bytes() == b'photo'
     assert (tmp / 'bwrap.args').read_text().split()[-4:] == ['3232', '7', '4623', '867']
+    s = portrait.Front(None)
+    assert s.settled()
+    for fail in (True, False):
+        (tmp / 'bwrap.fail').touch() if fail else (tmp / 'bwrap.fail').unlink()
+        s.level = 3
+        s.apply_nv12(photo, 3264, 2448)
+        assert s.plain == fail and photo.read_bytes() == b'photo'
+    assert (tmp / 'bwrap.args').read_text().split()[-4:] == ['3264', '2448', '3', '0']
 print('PASS portrait')

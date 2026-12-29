@@ -3,6 +3,7 @@
 main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
 other: Front, Ultra-wide and Macro.
 portrait: Portrait in the middle, at a touched point, then Photo.
+front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 """
 import os
 from pathlib import Path
@@ -11,8 +12,8 @@ import sys
 import tempfile
 import time
 
-if sys.argv[1:] not in (['main'], ['other'], ['portrait']):
-    raise SystemExit('usage: test-photo-window.py main|other|portrait')
+if sys.argv[1:] not in (['main'], ['other'], ['portrait'], ['front']):
+    raise SystemExit('usage: test-photo-window.py main|other|portrait|front')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -28,6 +29,8 @@ plan = [('main', m) for m in ('photo', 'photo', 'night', 'hdr', 'pro', 'photo')]
     [('front', 'photo'), ('wide', None), ('macro', None)]
 if sys.argv[1] == 'portrait':
     plan = [('main', 'portrait'), ('main', 'portrait'), ('main', 'photo')]
+if sys.argv[1] == 'front':
+    plan = [('front', 'portrait'), ('front', 'photo')]
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 app = photo.Photo()
 results, frames, started = [], [], time.monotonic()
@@ -59,7 +62,9 @@ def finish(new):
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                         '-of', 'csv=p=0', output], text=True, timeout=12).strip()
         good = size == (SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
-    if mode == 'portrait':
+    if mode == 'portrait' and lens == 'front':
+        size += ' plain, ' + app.notice if app.session.plain else ' blurred'
+    elif mode == 'portrait':
         good = good and not app.session.plain
         size += f' depth {app.session.details.get("depth")} ms away, sharp at {app.session.spot}'
     way = 'preview kept running' if app.session and not app.session.fallback else 'camera restarted'
