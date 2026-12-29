@@ -6,6 +6,8 @@ from pathlib import Path
 import runpy
 import socket
 import struct
+import subprocess
+import sys
 import tempfile
 import time
 
@@ -32,10 +34,52 @@ def configure():
                       LIBCAMERA_IPA_PROXY_PATH=str(RUNTIME))
 
 
+# IPC is confined to this recording. Keep the converter's immutable tuning
+# cache in a separate process, away from the viewfinder's Python callbacks.
+TRIGGERS = struct.Struct('=4d')
+REPLY_TIMEOUT = 12
+
+
+def ipe_worker(fd):
+    with socket.socket(fileno=fd) as peer:
+        start = time.monotonic_ns()
+        tools = Path(os.environ['LIBCAMERA_A52Q_TOOLS'])
+        sys.path.insert(0, str(tools/'cameras/ipe'))
+        import ipe_params
+        tuning = os.environ.get('LIBCAMERA_A52Q_TUNING',
+                                '/var/lib/a52q-camera/com.samsung.tuned.lsi_s5kgw1p.bin')
+
+        def controls(values):
+            modules = ipe_params.generate(tuning, *values, npass=4, tf=True)
+            return ipe_params.records(ipe_params.controls(modules))
+
+        # Populate exactly the caches used for a single RAW still. Never reuse
+        # the resulting controls. Gain, lux, CCT and DRC are per exposure.
+        controls((1., 125., 4300., 1.))
+        print(f'SNAP IPE-preload {(time.monotonic_ns()-start)//1000} us', flush=True)
+        while data := peer.recv(TRIGGERS.size + 1):
+            if len(data) != TRIGGERS.size:
+                return
+            try:
+                peer.sendall(controls(TRIGGERS.unpack(data)))
+            except BrokenPipeError:
+                return
+
+
+def copy_range(src, dest, offset, length):
+    while length:
+        count = os.sendfile(dest, src, offset, length)
+        if not count:
+            raise OSError('short still plane')
+        offset += count
+        length -= count
+
+
 class Channel:
     def __init__(self):
         self.client, self.server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.client.setblocking(False)
+        self.worker = self.ipe = None
         self.ready = False
         self.press = None
         self.result = None
@@ -45,7 +89,28 @@ class Channel:
                           LIBCAMERA_A52Q_TOOLS=str(PHOTO / 'tools'),
                           LIBCAMERA_A52Q_IPE='multi', A52Q_TUNING_VARIANT='samsung')
 
+        if not (PHOTO/'tools/cameras/ipe/ipe_params.py').is_file():
+            return
+        try:
+            self.ipe, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with child:
+                self.worker = subprocess.Popen([sys.executable, '-B', __file__, str(child.fileno())],
+                                               pass_fds=(child.fileno(),))
+            os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'] = str(self.ipe.fileno())
+        except OSError:
+            # The library still has its ordinary per-shot converter.
+            pass
+
     def close(self):
+        os.environ.pop('LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD', None)
+        if self.ipe:
+            self.ipe.close()
+        if self.worker:
+            try:
+                self.worker.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.worker.kill()
+                self.worker.wait()
         os.environ.pop('LIBCAMERA_CAMSS_SNAPSHOT_FD', None)
         self.client.close()
         self.server.close()
@@ -66,7 +131,7 @@ class Channel:
     def photo(self):
         if self.press is None:
             return None
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + REPLY_TIMEOUT
         while time.monotonic() < deadline:
             self.client.settimeout(max(.001, deadline - time.monotonic()))
             data, control, flags, _ = self.client.recvmsg(
@@ -86,9 +151,8 @@ class Channel:
                         not 25_000_000 <= done - sof <= 41_000_000 or
                         not 1 <= exposure <= 35_000 or not 1 <= iso <= 65535):
                     break
-                raw = os.pread(fds[0], SIZE, 0)
-                if len(raw) != SIZE:
-                    break
+                received = time.monotonic_ns()
+                print(f'SNAP press-to-reply {(received-press)//1000} us')
                 photo = runpy.run_path(str(PHOTO / 'command'))
                 header = photo['exif'](6, exposure, iso)
                 # Full-width 16:9 cut from the calibrated 4:3 still. Keep
@@ -98,16 +162,22 @@ class Channel:
                     folder = Path(tmp)
                     luma = 4624 * 3468
                     pad = 4624 * 432
-                    view = memoryview(raw)
                     with (folder / 'still.bin').open('xb') as out:
-                        out.write(view[pad:luma-pad])
-                        out.write(view[luma+pad//2:-pad//2])
+                        copy_range(fds[0], out.fileno(), pad, luma-2*pad)
+                        copy_range(fds[0], out.fileno(), luma+pad//2, luma//2-pad)
+                    cropped = time.monotonic_ns()
                     dest = folder / 'still.jpg'
                     photo['develop'](folder, 4624, 2604, dest, header)
                     jpeg = dest.read_bytes()
+                    print(f'SNAP crop+EXIF {(cropped-received)//1000} us, '
+                          f'JPEG {(time.monotonic_ns()-cropped)//1000} us')
                 self.result = (press, sof, done, seq, exposure, iso)
                 return jpeg
             finally:
                 for fd in fds:
                     os.close(fd)
         return None
+
+
+if __name__ == '__main__':
+    ipe_worker(int(sys.argv[1]))

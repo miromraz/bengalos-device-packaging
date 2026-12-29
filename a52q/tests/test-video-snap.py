@@ -7,6 +7,7 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import threading
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'recording'))
@@ -41,23 +42,31 @@ def test():
         snap.PHOTO = folder
         os.environ['XDG_RUNTIME_DIR'] = tmp
         (folder / 'command').symlink_to(root / 'photos/a52-photo')
-        for height, case in [(1080, 'ok'), (2160, 'ok'), (1080, 'short'),
+        for height, case in [(1080, 'ok'), (2160, 'ok'), (2160, 'slow'), (1080, 'short'), (1080, 'timeout'),
                              (1080, 'failed'), (2160, 'late'), (1080, 'missing')]:
             shots = recorder.VideoPhotos(height, 'main', folder, lambda _: None)
             shots.snap = snap.Channel()
             if case != 'missing':
                 shots.snap.server.send(b'R')
             assert shots.request() and not shots.request()
-            if case != 'missing':
+            if case == 'slow':
+                timer = threading.Timer(5.1, respond, args=(shots.snap, case))
+                timer.start()
+            elif case == 'timeout':
+                snap.REPLY_TIMEOUT = .05
+            elif case != 'missing':
                 respond(shots.snap, case)
             shots.requested.clear()
             shots.deliver(bytes([128]) * shots.size)
             shots.finish()
+            snap.REPLY_TIMEOUT = 12
+            if case == 'slow':
+                timer.join()
             path, = shots.saved
             assert path.stat().st_mode & 0o777 == 0o600
             data = sp.check_output(['ffmpeg', '-xerror', '-v', 'error', '-i', path,
                                     '-threads', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
-            if case == 'ok':
+            if case in ('ok', 'slow'):
                 assert len(data) == 4624 * 2604 and data[0] > 180 and 10 < data[2603] < 60
                 info = tags(path)
                 assert (info[274], info[33434], info[34855]) == (6, (16000, 1_000_000), 200)

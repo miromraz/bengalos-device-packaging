@@ -337,7 +337,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
     _, v, a = probe(src)
     rotation = []
     overlap = min(v[1], a[1]) - v[0]
-    if a[0] > v[0] + 0.025 or overlap < 0.3:
+    if round(a[0] * 1e6) - round(v[0] * 1e6) > 25_000 or round(overlap * 1e6) < 300_000:
         raise ValueError('Insufficient overlapping camera and microphone data')
     if seconds is None:
         # Keep the measured interval. Adding the start back to this float can
@@ -359,9 +359,17 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
           f'Largest steps {video[3]*1000:.1f}/{audio[3]*1000:.1f} ms.')
     if (stream['width'], stream['height']) != (height * 16 // 9, height):
         raise ValueError('Unexpected output size')
-    if (abs(video[0] - audio[0]) > 0.025 or abs(video[1] - audio[1]) > 0.050
-            or any(abs(t[0]) > 0.025 or abs(t[1] - seconds) > 0.050 for t in (video, audio))):
-        raise ValueError('Track timing outside limits')
+    check_track_times(video, audio, seconds)
+
+
+def check_track_times(video, audio, seconds):
+    # ffprobe reports six decimals. A 50 ms difference such as 2.00 - 1.95
+    # rounds above the limit in binary floating point.
+    end = round(seconds * 1_000_000)
+    v, a = [[round(t * 1_000_000) for t in track[:2]] for track in (video, audio)]
+    if (abs(v[0] - a[0]) > 25_000 or abs(v[1] - a[1]) > 50_000 or
+            any(abs(start) > 25_000 or abs(stop - end) > 50_000 for start, stop in (v, a))):
+        raise ValueError(f'Track timing outside limits, video {v}, audio {a}, target {end} us')
 
 
 # A private file survives a failed pipeline, mux, publication or app exit.
