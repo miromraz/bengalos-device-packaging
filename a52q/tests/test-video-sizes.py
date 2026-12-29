@@ -99,17 +99,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert frames and len(frames[0]) == 144*256*3
     check(out, 1080, 'h264', 60, 120)
     out.unlink()
+    frames.clear()
+    with patch.object(r.hfr, 'available', return_value=True), patch.object(r.hfr, 'pipeline', simulated):
+        r.record(out, 720, 2, camera='front', fps=120, on_frame=frames.append)
+    assert frames and len(frames[0]) == 144*256*3
+    check(out, 720, 'h264', 30, 240)
+    assert r.RECOVERY.fullmatch('.a52-front-720-hfr120p-test.mkv')
+    out.unlink()
     # This host has libx265 in FFmpeg but no GStreamer HEVC encoder.
     # Exercise both real high-speed remux paths, including the 90-frame cut.
-    for fps, key, bitrate in [(60, 1080, 16_000_000), (240, 720, 7_200_000)]:
-        desc = hardware(r.MAIN, fps, fps, None, r.AUDIO, True)
+    for fps, key, bitrate in [(60, 1080, 16_000_000), (120, 720, 7_200_000), (240, 720, 7_200_000)]:
+        camera = 'front' if fps == 120 else 'main'
+        desc = hardware('/base/soc@0/' + r.CAMERAS[camera][1], fps, fps, None, r.AUDIO, True)
         assert 'v4l2h265enc' in desc and f'video_bitrate={bitrate},' in desc
         path = folder / 'capture.mkv'
         if fps == 60:
             encoded(path, key, True, fps)
         else:
             sp.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
-                    'color=gray:size=1280x736:rate=240', '-frames:v', '330', '-c:v', 'libx265',
+                    f'color=gray:size=1280x736:rate={fps}', '-frames:v', str(fps + 90), '-c:v', 'libx265',
                     '-preset', 'ultrafast', '-x265-params',
                     'log-level=error:bframes=0:pools=2:frame-threads=2:keyint=30:open-gop=0',
                     path], check=True)
@@ -120,15 +128,15 @@ with tempfile.TemporaryDirectory() as tmp:
                       f'demux.video_0 ! queue ! mux.video_0 {sound} '
                       f'matroskamux name=mux timecodescale=100000 ! filesink location="{muxed}"',
                       5, allow_eos=True)
-        r.finish_hfr(str(muxed), str(out), fps, True)
-        check(out, key, 'hevc', 60 if fps == 60 else 30, 72 if fps == 60 else 240)
+        r.finish_hfr(str(muxed), str(out), fps, True, camera)
+        check(out, key, 'hevc', 60 if fps == 60 else 30, 72 if fps == 60 else fps)
         path.unlink()
         muxed.unlink()
         out.unlink()
     assert r.hfr.environment(60, True)['LIBCAMERA_CAMSS_CAMERAS'] == 'front'
     assert 'LIBCAMERA_CAMSS_CAMERAS' not in r.hfr.environment(60)
     with patch.object(r.hfr, 'available', return_value=True):
-        for camera, fps, key in [('front', 240, 720), ('wide', 60, 1080), ('macro', 60, 1080)]:
+        for camera, fps, key in [('main', 120, 720), ('wide', 120, 720), ('front', 240, 720), ('wide', 60, 1080), ('macro', 60, 1080)]:
             try:
                 r.record(out, key, 1, camera=camera, fps=fps)
             except ValueError:

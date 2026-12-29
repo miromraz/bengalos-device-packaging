@@ -50,12 +50,15 @@ class HighSpeed(unittest.TestCase):
                 return probe(cmd, **kwargs)
             fps = int(kwargs['env']['LIBCAMERA_CAMSS_HFR'])
             width, padded = (1920, 1088) if fps == 60 else (1280, 736)
-            self.assertEqual(cmd, ['cam', '-c', recorder.MAIN, '-s',
+            front = kwargs['env'].get('LIBCAMERA_CAMSS_CAMERAS') == 'front'
+            camera = '/base/soc@0/' + recorder.CAMERAS['front'][1] if front else recorder.MAIN
+            self.assertEqual(cmd, ['cam', '-c', camera, '-s',
                                    f'role=video,width={width},height={padded},pixelformat=NV12',
                                    '--strict-formats', '--info'])
             return self.formats[fps]
 
         self.formats = {60: '  - 1440x810\n  - 1920x1088\n', 240: '  - 1280x720\n  - 1280x736\n'}
+        self.formats[120] = self.formats[240]
         self.enterContext(patch.object(sp, 'check_output', camera_info))
         self.enterContext(patch.object(hfr, 'pipeline', synthetic))
 
@@ -69,6 +72,19 @@ class HighSpeed(unittest.TestCase):
             recorder.record(self.clip, 1080, 1, fps=60)
         with patch.object(hfr, 'PARAMS', self.root / 'missing'):
             self.assertFalse(hfr.available(60, recorder.MAIN))
+
+    def test_front(self):
+        front = '/base/soc@0/' + recorder.CAMERAS['front'][1]
+        self.assertTrue(hfr.available(120, front))
+        self.assertFalse(hfr.available(120, recorder.MAIN))
+        with patch.object(sys, 'argv', ['a52-record', '--fps', '120', '--camera', 'front', str(self.clip)]), \
+                patch('signal.signal'), patch.object(recorder, 'record') as record:
+            runpy.run_path(str(SRC / 'a52-record'), run_name='__main__')
+            self.assertEqual(record.call_args.args, (self.clip, 720, 10))
+            self.assertEqual(record.call_args.kwargs['camera'], 'front')
+            self.assertEqual(record.call_args.kwargs['fps'], 120)
+        self.formats[120] += '  - 1920x1088\n'
+        self.assertFalse(hfr.available(120, front))
 
     def test_cli(self):
         self.enterContext(patch('signal.signal'))
@@ -261,6 +277,10 @@ class HighSpeed(unittest.TestCase):
             app.last_clip.unlink()
         app.resolution.set_selected(0)
         self.assertTrue(app.camera.get_sensitive() and app.take.get_sensitive())
+        app.camera.set_selected(tuple(recorder.CAMERAS).index('front'))
+        self.assertEqual(app.fast_modes, {1: 60, 2: 120})
+        app.resolution.set_selected(2)
+        self.assertIn('4× slower', app.fast_label)
         app.window.close()
 
 

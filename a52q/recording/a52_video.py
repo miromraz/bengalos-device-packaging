@@ -49,7 +49,7 @@ class Video(Gtk.Application):
         self.camera = Gtk.DropDown.new_from_strings([c[0] for c in recorder.CAMERAS.values()])
         self.camera.set_tooltip_text('Camera')
         self.camera.connect('notify::selected', self.change_camera)
-        self.rates = [fps for fps in hfr.LABELS if hfr.available(fps, recorder.MAIN)]
+        self.rates = [fps for fps in hfr.RATES['main'] if hfr.available(fps, recorder.MAIN)]
         sizes = self.modes()
         self.resolution = Gtk.DropDown.new_from_strings(sizes)
         self.resolution.connect('notify::selected', self.change_resolution)
@@ -273,11 +273,12 @@ class Video(Gtk.Application):
                         self.lapse_modes[len(sizes)] = mode
                         sizes.append(name)
         self.fast_modes = {}
-        for fps in self.rates:
-            if self.lens == 'main' or (self.lens == 'front' and fps == 60 and
-                                      hfr.available(fps, '/base/soc@0/' + recorder.CAMERAS['front'][1])):
-                self.fast_modes[len(sizes)] = fps
-                sizes.append(hfr.LABELS[fps])
+        rates = self.rates if self.lens == 'main' else [
+            fps for fps in hfr.RATES.get(self.lens, ())
+            if hfr.available(fps, '/base/soc@0/' + recorder.CAMERAS[self.lens][1])]
+        for fps in rates:
+            self.fast_modes[len(sizes)] = fps
+            sizes.append(hfr.LABELS[fps])
         for key in recorder.sizes(self.lens):
             if key not in self.normal_modes.values():
                 self.normal_modes[len(sizes)] = key
@@ -300,7 +301,7 @@ class Video(Gtk.Application):
 
     @property
     def fast_label(self):
-        return '1080p60 · Stereo' if self.fps == 60 else '720p · 240 fps · 8× slower · Silent'
+        return '1080p60 · Stereo' if self.fps == 60 else f'720p · {self.fps} fps · {self.fps//30}× slower · Silent'
 
     @property
     def gyro(self):
@@ -414,7 +415,7 @@ class Video(Gtk.Application):
         elif self.mode == 'preview':
             self.halt()
             self.mode = 'switching'
-            self.status.set_text('Starting silent slow motion…' if self.fps == 240 else
+            self.status.set_text('Starting silent slow motion…' if self.fps in hfr.SLOW else
                                  'Starting silent Hyperlapse…' if self.hyperlapse
                                  else 'Starting video with microphone…')
         elif self.mode == 'recording':
@@ -512,7 +513,7 @@ class Video(Gtk.Application):
                 gst_run.run(recorder.source(height, point, camera=camera) + recorder.view(camera, height), 120,
                             on_frame=frame, stop=self.stop)
         except recorder.InterruptedCapture:
-            error = ('Silent original kept. Try Recover clip.' if hyperlapse or fps == 240
+            error = ('Silent original kept. Try Recover clip.' if hyperlapse or fps in hfr.SLOW
                      else 'Original kept with microphone audio. Try Recover clip.')
         except Exception as exc:
             error = str(exc).partition("\n")[0] or 'Camera unavailable'

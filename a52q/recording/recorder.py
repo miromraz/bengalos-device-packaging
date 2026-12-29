@@ -228,9 +228,9 @@ def probe(path, *, silent=False, fps=None, stamps=None):
               'color_transfer,color_primaries:stream_side_data=rotation')
     data = json.loads(subprocess.check_output(
         ['ffprobe', '-v', 'error', '-show_entries', fields, '-of', 'json', *input_options(path), path]))
-    if silent or fps == 240:
+    if silent or fps in hfr.SLOW:
         video, = data['streams']
-        if video['codec_name'] != 'h264' and not (fps == 240 and video['codec_name'] == 'hevc'):
+        if video['codec_name'] != 'h264' and not (fps in hfr.SLOW and video['codec_name'] == 'hevc'):
             raise ValueError('Unexpected silent video codec')
     else:
         video, audio = data['streams']
@@ -314,7 +314,7 @@ def finish_hfr(src, dest, fps, live, camera='main'):
     duration = count / playback
     options = video_options(height, source_stream['codec_name'])
     at = f'round(N/({playback}*TB))'
-    if fps == 240:
+    if fps in hfr.SLOW:
         # AVC counts fields, HEVC counts progressive pictures.
         ticks = 30 if source_stream['codec_name'] == 'hevc' else 60
         options[1] = f'noise=drop=lt(n\\,{hfr.LEAD[fps]}),{options[1]}:tick_rate={ticks}'
@@ -364,7 +364,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
     src, dest = str(capture or directory / 'capture.mkv'), str(directory / 'clip.mp4')
     if isinstance(seconds, str) and seconds.startswith('hfr'):
         fps = int(seconds[3:].rstrip('p'))
-        if (camera != 'main' and (camera, fps) != ('front', 60)) or height != hfr.MODES[fps][0]:
+        if fps not in hfr.RATES.get(camera, ()) or height != hfr.MODES[fps][0]:
             raise ValueError('Invalid high-speed recording')
         return finish_hfr(src, dest, fps, seconds.endswith('p'), camera)
     if seconds in LAPSE_LABELS:
@@ -414,7 +414,7 @@ def check_track_times(video, audio, seconds):
 # A private file survives a failed pipeline, mux, publication or app exit.
 # Keep the trim and rotation settings with it, even when no more bytes can
 # be written. No sidecar or global database is required for a retry.
-RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|1440|2160|full)-(hfr60p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|1440|2160|full)-(hfr60p?|hfr120p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
 
 
 class InterruptedCapture(RuntimeError):
@@ -508,7 +508,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
         raise ValueError('HEVC unavailable for this mode')
     if fps is not None:
         if (fps not in hfr.MODES or height != hfr.MODES[fps][0]
-                or (camera != 'main' and (camera, fps) != ('front', 60))
+                or fps not in hfr.RATES.get(camera, ())
                 or point is not None or shots or stabilize or hyperlapse):
             raise ValueError('Unsupported high-speed camera or settings')
         sensor = '/base/soc@0/' + CAMERAS[camera][1]

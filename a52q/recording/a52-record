@@ -10,21 +10,24 @@ from recorder import CAMERAS, MAIN, hfr, record, recover, sizes
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+    lens = argparse.ArgumentParser(add_help=False)
+    lens.add_argument('--camera', choices=CAMERAS, default='main')
+    parser = argparse.ArgumentParser(description=__doc__, parents=[lens])
     parser.add_argument('output', type=Path)
     parser.add_argument('--recover', type=Path, metavar='CAPTURE', help='Retry a private A52 capture without recording')
-    parser.add_argument('--camera', choices=CAMERAS, default='main')
     mode = parser.add_mutually_exclusive_group()
     rates = []
     if any(arg in ('--help', '-h', '--fps') or arg.startswith('--fps=') for arg in sys.argv[1:]):
-        rates = [fps for fps in hfr.MODES if hfr.available(fps, MAIN)]
+        camera = lens.parse_known_args()[0].camera
+        sensor = MAIN if camera == 'main' else '/base/soc@0/' + CAMERAS[camera][1]
+        rates = [fps for fps in hfr.RATES.get(camera, ()) if hfr.available(fps, sensor)]
     size = parser.add_mutually_exclusive_group()
     size.add_argument('--height', type=int, choices=(720, 1080, 1440, 2160), help='1440 selects square video')
     size.add_argument('--full', dest='height', action='store_const', const='full', help='2400x1080')
     parser.add_argument('--hevc', action='store_true', help='Record high-efficiency video')
     if rates:
         mode.add_argument('--fps', type=int, choices=rates,
-                          help='60 records main or front 1080p stereo, 240 plays silent 720p at 30 fps')
+                          help='60 records main or front 1080p stereo, front 120 or main 240 plays silent 720p at 30 fps')
     mode.add_argument('--hyperlapse', action='store_true', help='Main 1080p 4x gyro time-lapse without audio')
     mode.add_argument('--auto-hyperlapse', dest='hyperlapse', action='store_const', const='auto',
                       help='Main silent 1080p time-lapse with motion-based speed')
@@ -36,7 +39,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.fps:
         height = hfr.MODES[args.fps][0]
-        if args.recover or (args.camera != 'main' and (args.camera, args.fps) != ('front', 60)) or args.height not in (None, height):
+        if args.recover or args.fps not in hfr.RATES.get(args.camera, ()) or args.height not in (None, height):
             parser.error(f'{args.fps} fps unavailable with these settings')
         args.height = height
     elif args.height is None:

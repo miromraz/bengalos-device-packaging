@@ -13,12 +13,15 @@ import gst_run
 import gyro_record
 
 # Visible height, playback rate, target Mb/s, AVC level, capture + remux bytes/s.
-MODES = {60: (1080, 60, 28, '4.2', 8_000_000), 240: (720, 30, 12, '5.1', 4_000_000)}
+MODES = {60: (1080, 60, 28, '4.2', 8_000_000),
+         120: (720, 30, 12, '4.2', 4_000_000), 240: (720, 30, 12, '5.1', 4_000_000)}
+RATES = {'main': (60, 240), 'front': (60, 120)}
+SLOW = (120, 240)
 # The encoder holds the camera buffers while it starts. At 240 fps that lost
 # one to four pictures before the 42nd in 5 of 22 starts on the phone.
 # Record a lead-in, whole 30-picture GOPs, and cut it off at the keyframe.
-LEAD = {60: 0, 240: 90}
-LABELS = {60: '1080p60', 240: 'Slow 8×'}
+LEAD = {60: 0, 120: 90, 240: 90}
+LABELS = {60: '1080p60', 120: 'Slow 4×', 240: 'Slow 8×'}
 PARAMS = Path('/sys/module/qcom_camss/parameters')
 
 
@@ -48,6 +51,10 @@ def available(fps, camera):
         info = sp.check_output(['cam', '-c', camera, '-s', stream, '--strict-formats', '--info'],
                                stderr=sp.DEVNULL, env=environment(fps, camera.endswith('/camera@1a')), timeout=5, text=True)
         sizes = set(re.findall(r'^\s*- (\d+x\d+)$', info, re.M))
+        # Normal PIX also lists both 720 sizes. A 120 fps probe must
+        # only accept the dedicated two-size Front route.
+        if fps == 120:
+            return camera.endswith('/camera@1a') and sizes == {'1280x720', '1280x736'}
         return {f'{width}x{padded}', '1440x810' if fps == 60 else '1280x720'} <= sizes
     except (OSError, sp.SubprocessError):
         return False
@@ -57,7 +64,7 @@ def pipeline(camera, fps, target, preview, audio, hevc=False):
     height, _, mb, level, _ = MODES[fps]
     bitrate = mb * 1_000_000
     if hevc:
-        bitrate, level = (16_000_000, '4.1') if fps == 60 else (7_200_000, '5')
+        bitrate, level = (16_000_000, '4.1') if fps == 60 else (7_200_000, '4.1' if fps == 120 else '5')
     codec = 'h265' if hevc else 'h264'
     width, padded = height * 16 // 9, (height + 31) & ~31
     # One VideoRecording stream. Only the dropping branch may lose frames.
