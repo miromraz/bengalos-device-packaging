@@ -197,7 +197,7 @@ The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gn
 
 ## JPEG photos
 
-On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. For a single shot, choose a mode, tap **Open camera**, then **Take photo**. Keep still while the viewfinder closes and the camera meters the shot. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. For a single shot, choose a mode, tap **Open camera**, then **Take photo**. On Main the viewfinder keeps running. Keep still until it moves again. On the other cameras it closes while the camera meters the shot. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
 
 | Mode | When to use it |
 | --- | --- |
@@ -207,7 +207,7 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 | Front · 32 MP | Full resolution on the selfie camera, for good light. |
 | Ultra-wide · 12 MP | Fit more of the scene into one frame. |
 | Macro · 5 MP | Try a close-up about 4 cm away in good light. |
-| Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. If the scene is too bright for Night, use Main Photo. |
+| Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. In good light the camera combines six frames as HDR. |
 | Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
 | Main Pro · 16 MP | Choose shutter speed and ISO together or set **Shutter** to **Auto**. Focus and white balance are independent. Adjust five tone settings during preview. |
 | Main Panorama | Tap **Open camera**, then **Start sweep**. Turn slowly left or right, then tap **Finish**. The app needs at least two matching views. It stops automatically after 12 views or 30 seconds. |
@@ -340,7 +340,9 @@ During ordinary 1080p or 4K recording, tap the camera button next to **Stop and 
 
 The [recorder](recording/recorder.py) copies a full camera frame before H.264 compression. It removes the encoder padding, rotates the picture for portrait viewing and leaves the front photo unmirrored. A worker encodes one JPEG at a time. A photo error leaves the recording running. If you press Stop immediately after the shutter, the app uses the last available frame for the pending photo. The [stop test](tests/test-camera-stop.py) covers that timing. The [save screen test](tests/test-photo-result.py) checks partial failures.
 
-On 27 December the [installed app test](tests/test-live-ui.py) on December review27 saved a 2160 × 3840 JPEG during Main 4K video. Front, Ultra-wide and Macro each saved a 1080 × 1920 JPEG during 1080p video. Main also saved three separate 1080 × 1920 photos in one 1080p clip, including a final press immediately followed by Stop. All five clips decoded with stereo audio. The tests used real cameras, simulated presses, a private display and temporary storage. The [generated frames](tests/test-live-photo.py) also checked cropping, front rotation, filename collisions and failed saves. Samsung’s larger still during recording, physical lip sync and touch remain open.
+On 27 December the [installed app test](tests/test-live-ui.py) on December review27 saved a 2160 × 3840 JPEG during Main 4K video. Front, Ultra-wide and Macro each saved a 1080 × 1920 JPEG during 1080p video. Main also saved three separate 1080 × 1920 photos in one 1080p clip, including a final press immediately followed by Stop. All five clips decoded with stereo audio. The tests used real cameras, simulated presses, a private display and temporary storage. The [generated frames](tests/test-live-photo.py) also checked cropping, front rotation, filename collisions and failed saves. Physical lip sync and touch remain open.
+
+Since 29 December Main saves a full-width 4624 × 2604 photo during 1080p and 4K recording, the size Samsung uses. The [snapshot worker](recording/video_snap.py) needs the matching private camera library. Without it, and on the other cameras, the app saves a video frame as before. In the phone test the file was ready 0.64 s after the press, and the 1080p and 4K clips kept all their pictures.
 
 ### Single Take
 
