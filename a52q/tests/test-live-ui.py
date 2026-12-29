@@ -129,7 +129,7 @@ def inspect(path):
 # RAW stills use EXIF orientation. Video-frame fallbacks rotate the pixels.
 still = (4624, 2604) if device and lens == 'main' else (height, width)
 if (device and lens == 'front' and hasattr(recorder, 'MODES') and
-        os.uname().release.endswith(('-review33', '-review34'))):
+        os.uname().release.endswith('-review33')):
     still = (3264, 1836)
 for saved in session.saved:
     assert saved.stat().st_mode & 0o777 == 0o600

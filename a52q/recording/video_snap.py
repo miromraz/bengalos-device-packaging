@@ -4,6 +4,7 @@ import ctypes
 import mmap
 import os
 from pathlib import Path
+import re
 import runpy
 import socket
 import struct
@@ -25,8 +26,9 @@ def configure():
     global _library
     if _library or not (RUNTIME / 'libcamera.so.0.7').is_file():
         return
-    if os.uname().release not in ('7.4.0-sm7125-a52q-review32', '7.4.0-sm7125-a52q-review33',
-                                   '7.4.0-sm7125-a52q-review34'):
+    # Images from review32 on have the drivers.
+    image = re.fullmatch(r'7\.4\.0-sm7125-a52q-review(\d+)', os.uname().release)
+    if not image or int(image[1]) < 32:
         return
     try:
         _library = ctypes.CDLL(str(RUNTIME / 'libcamera.so.0.7'))
