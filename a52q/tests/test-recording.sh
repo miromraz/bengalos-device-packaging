@@ -51,6 +51,9 @@ for lens, (_, path) in recorder.CAMERAS.items():
     if lens == 'main':
         continue
     for height, point in ((2160, None), (1080, [3200, 1, 2])):
+        if lens == 'wide' and height == 2160:
+            assert 'width=3840,height=2176' in recorder.pipeline(height, camera=lens)
+            continue
         try:
             recorder.pipeline(height, point=point, camera=lens)
         except ValueError:
@@ -76,7 +79,7 @@ for fn, args in [(recorder.finish, (1080, 4)), (recorder.record, (Path('clip.mp4
 # The automatic endpoint must reach the remux even if its floating-point
 # reconstruction would exceed the last packet time by a fraction of a tick.
 from unittest.mock import patch
-media = ({}, (1.009, 5.015), (0.0, 5.020))
+media = ({'width': 1920, 'height': 1088, 'codec_name': 'h264'}, (1.009, 5.015), (0.0, 5.020))
 with patch.object(recorder, 'probe', return_value=media), \
         patch.object(recorder.subprocess, 'run', side_effect=InterruptedError):
     try:

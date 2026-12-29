@@ -59,13 +59,41 @@ def preview(camera):
     return PREVIEW
 
 
+# Visible width/height, Venus width/height, AVC and HEVC Mb/s and levels.
+# "full" shares its height with FHD. Keep that key in recovery names too.
+MODES = {
+    1080: (1920, 1080, 1920, 1088, (17, '4'), (10, '4')),
+    2160: (3840, 2160, 3840, 2176, (48, '5.1'), (28, '5.1')),
+    720: (1280, 720, 1280, 736, (12, '3.2'), (7, '3.1')),
+    1440: (1440, 1440, 1536, 1440, (17, '5'), (10, '4')),
+    'full': (2400, 1080, 2432, 1088, (20, '5'), (12, '5')),
+}
+
+
+def sizes(camera):
+    if camera == 'macro':
+        return (1080,)
+    return tuple(key for key in MODES if key != 2160 or camera in ('main', 'wide'))
+
+
+def view(camera, height):
+    branch = preview(camera)
+    if height in (1440, 'full', 720):
+        w, h, stride, rows, *_ = MODES[height]
+        cut = (stride-w)//2
+        branch = branch.replace('videoconvertscale !',
+                                f'videocrop left={cut} right={cut} bottom={rows-h} ! '
+                                'videoconvertscale add-borders=true !')
+    return branch
+
+
 def source(height, point=None, *, camera='main'):
     if camera not in CAMERAS:
         raise ValueError('Unknown camera')
-    if camera != 'main' and (height != 1080 or point is not None):
-        raise ValueError('4K and manual white balance require the main camera')
+    if height not in sizes(camera) or (camera != 'main' and point is not None):
+        raise ValueError('Unsupported size or manual white balance for this camera')
     path = '/base/soc@0/' + CAMERAS[camera][1]
-    width, padded = {1080: (1920, 1088), 2160: (3840, 2176)}[height]
+    width, padded = MODES[height][2:4]
     return f'''libcamerasrc name={camera} {camera_controls(point)}camera-name="{path}" !
         video/x-raw,format=NV12,width={width},height={padded},framerate=30/1 !
         '''
@@ -76,7 +104,7 @@ class VideoPhotos:
     def __init__(self, height, camera, folder, notify):
         self.height = height
         self.camera = camera
-        self.width, self.padded = {1080: (1920, 1088), 2160: (3840, 2176)}[height]
+        self.visible, self.rows, self.width, self.padded = MODES[height][:4]
         self.size = self.width * self.padded * 3 // 2
         self.folder = folder
         self.notify = notify
@@ -140,7 +168,7 @@ class VideoPhotos:
                 '-pixel_format', 'nv12', '-video_size', f'{self.width}x{self.padded}',
                 '-color_range', 'pc', '-colorspace', 'smpte170m',
                 '-i', 'pipe:0', '-filter_threads', '2',
-                '-vf', f'crop={self.width}:{self.height}:0:0,transpose={turn}',
+                '-vf', f'crop={self.visible}:{self.rows}:{(self.width-self.visible)//2}:0,transpose={turn}',
                 '-frames:v', '1', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p',
                 '-threads', '2', '-q:v', '2', '-f', 'image2pipe', 'pipe:1',
             ], input=data, capture_output=True, timeout=8, check=True)
@@ -169,18 +197,21 @@ class VideoPhotos:
             self._done(None)
 
 
-def pipeline(height, live=False, point=None, *, camera='main', photos=False):
-    mb, level = (17, '4') if height == 1080 else (48, '5.1')
-    branch = f'tee name=split ! {preview(camera)} split. ! queue ! ' if live else ''
+def pipeline(height, live=False, point=None, *, camera='main', photos=False, hevc=False):
+    if height not in MODES or (hevc and camera == 'macro'):
+        raise ValueError('Unsupported recording mode')
+    mb, level = MODES[height][5 if hevc else 4]
+    codec = 'h265' if hevc else 'h264'
+    branch = f'tee name=split ! {view(camera, height)} split. ! queue ! ' if live else ''
     if photos:
         if not live:
             raise ValueError('Photo capture needs a live recording')
-        branch = (f'tee name=split ! {preview(camera)} split. ! '
+        branch = (f'tee name=split ! {view(camera, height)} split. ! '
                   'appsink name=photo async=false sync=false enable-last-sample=false '
                   'max-buffers=1 drop=true wait-on-eos=false split. ! queue ! ')
-    return source(height, point, camera=camera) + branch + f'''v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
+    return source(height, point, camera=camera) + branch + f'''v4l2{codec}enc output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30" !
-        video/x-h264,level=(string){level} ! h264parse ! queue ! mux.
+        video/x-{codec},level=(string){level} ! {codec}parse ! queue ! mux.
         {AUDIO}
         matroskamux name=mux ! filesink location=capture.mkv'''
 
@@ -199,12 +230,12 @@ def probe(path, *, silent=False, fps=None, stamps=None):
         ['ffprobe', '-v', 'error', '-show_entries', fields, '-of', 'json', *input_options(path), path]))
     if silent or fps == 240:
         video, = data['streams']
-        if video['codec_name'] != 'h264':
-            raise ValueError('Expected silent H.264 video')
+        if video['codec_name'] != 'h264' and not (fps == 240 and video['codec_name'] == 'hevc'):
+            raise ValueError('Unexpected silent video codec')
     else:
         video, audio = data['streams']
-        if (video['codec_name'], audio['codec_name'], audio['sample_rate']) != ('h264', 'aac', '48000'):
-            raise ValueError('Expected H.264 and 48 kHz AAC')
+        if video['codec_name'] not in ('h264', 'hevc') or (audio['codec_name'], audio['sample_rate']) != ('aac', '48000'):
+            raise ValueError('Expected AVC or HEVC and 48 kHz AAC')
     if fps:
         if video['has_b_frames'] or (fps == 60 and audio['channels'] != 2):
             raise ValueError('Unexpected high-speed format')
@@ -245,16 +276,19 @@ def probe(path, *, silent=False, fps=None, stamps=None):
 LAPSE_LABELS = {'x4': 'Hyperlapse', 'auto': 'Auto Hyperlapse', 'night': 'Night Hyperlapse'}
 
 
-def video_options(height):
+def video_options(height, codec="h264"):
     # Both direct PIX and the gyro path carry full-range Rec. 601 NV12.
-    # Preserve the samples. Describe them in the H.264 VUI and MP4, with
+    # Preserve the samples. Describe them in the codec VUI and MP4, with
     # the same sRGB approximation as Snapshot. Leaving the primaries
     # unspecified makes the A52 hardware decoder fall back to limited 709.
-    metadata = (f'h264_metadata=crop_bottom={(-height) % 32}:video_full_range_flag=1'
+    w, h, stride, rows, *_ = MODES[height]
+    side = (stride-w)//2
+    crop = f'crop_left={side}:crop_right={side}:' if side else ''
+    metadata = (f'{codec}_metadata={crop}crop_bottom={rows-h}:video_full_range_flag=1'
                 ':matrix_coefficients=6:transfer_characteristics=13:colour_primaries=1')
     return ['-bsf:v', metadata, '-color_range:v', 'pc', '-colorspace:v', 'smpte170m',
             '-color_trc:v', 'iec61966-2-1', '-color_primaries:v', 'bt709',
-            '-movflags', '+faststart']
+            '-movflags', '+faststart'] + (['-tag:v', 'hvc1'] if codec == 'hevc' else [])
 
 
 def finish_hyperlapse(src, dest, mode):
@@ -273,20 +307,23 @@ def finish_hyperlapse(src, dest, mode):
     print(f'Hyperlapse {speed}, {video[2]} frames, {video[1]:.3f}s silent')
 
 
-def finish_hfr(src, dest, fps, live):
+def finish_hfr(src, dest, fps, live, camera='main'):
     height, playback, *_ = hfr.MODES[fps]
-    _, video, *sound = probe(src, fps=fps)
+    source_stream, video, *sound = probe(src, fps=fps)
     count = video[2]
     duration = count / playback
-    options = video_options(height)
+    options = video_options(height, source_stream['codec_name'])
     at = f'round(N/({playback}*TB))'
     if fps == 240:
-        options[1] = f'noise=drop=lt(n\\,{hfr.LEAD[fps]}),{options[1]}:tick_rate=60'
+        # AVC counts fields, HEVC counts progressive pictures.
+        ticks = 30 if source_stream['codec_name'] == 'hevc' else 60
+        options[1] = f'noise=drop=lt(n\\,{hfr.LEAD[fps]}),{options[1]}:tick_rate={ticks}'
     # Count in input ticks. setts time_base is ignored by some FFmpeg builds.
     # 9000 Hz is divisible by 30 and 60. Rounding through 100 µs input
     # ticks still gives the exact output tick for every packet.
     options[1] += f',setts=pts={at}:dts={at}:duration=round(1/({playback}*TB))'
-    rotate = ['-display_rotation:v:0', '-90'] if live else []
+    rotation = 90 if camera == 'front' else -90
+    rotate = ['-display_rotation:v:0', str(rotation)] if live else []
     mux = ['-c', 'copy']
     if sound:
         audio, = sound
@@ -309,7 +346,7 @@ def finish_hfr(src, dest, fps, live):
     stream, final, *sound = probe(dest, fps=fps)
     if ((stream['width'], stream['height']) != (height * 16 // 9, height)
             or final[2] != count or abs(final[1] - duration) > .000002
-            or (live and not any(d.get('rotation') == -90 for d in stream.get('side_data_list', [])))):
+            or (live and not any(d.get('rotation') == rotation for d in stream.get('side_data_list', [])))):
         raise ValueError('Unexpected high-speed clip size or duration')
     if sound:
         start, end, _, gap, _ = sound[0]
@@ -327,14 +364,16 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
     src, dest = str(capture or directory / 'capture.mkv'), str(directory / 'clip.mp4')
     if isinstance(seconds, str) and seconds.startswith('hfr'):
         fps = int(seconds[3:].rstrip('p'))
-        if camera != 'main' or height != hfr.MODES[fps][0]:
+        if (camera != 'main' and (camera, fps) != ('front', 60)) or height != hfr.MODES[fps][0]:
             raise ValueError('Invalid high-speed recording')
-        return finish_hfr(src, dest, fps, seconds.endswith('p'))
+        return finish_hfr(src, dest, fps, seconds.endswith('p'), camera)
     if seconds in LAPSE_LABELS:
         if (height, camera) != (1080, 'main'):
             raise ValueError('Invalid Hyperlapse capture')
         return finish_hyperlapse(src, dest, seconds)
-    _, v, a = probe(src)
+    original, v, a = probe(src)
+    if height not in sizes(camera) or (original['width'], original['height']) != MODES[height][2:4]:
+        raise ValueError('Unexpected camera dimensions')
     rotation = []
     overlap = min(v[1], a[1]) - v[0]
     if round(a[0] * 1e6) - round(v[0] * 1e6) > 25_000 or round(overlap * 1e6) < 300_000:
@@ -351,13 +390,13 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None)
     # Rebasing the input first would seek past the initial video keyframe.
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', *rotation, *input_options(src), '-i', src,
                     '-ss', str(v[0]), '-t', str(seconds), '-c', 'copy',
-                    *video_options(height), dest], check=True)
+                    *video_options(height, original['codec_name']), dest], check=True)
     stream, video, audio = probe(dest)
     print(f'Camera startup {v[0]:.3f}s. {video[2]} frames at {video[4]:.2f} fps, '
           f'{audio[2]} AAC packets. Video {video[0]:.3f}–{video[1]:.3f}s, '
           f'audio {audio[0]:.3f}–{audio[1]:.3f}s. '
           f'Largest steps {video[3]*1000:.1f}/{audio[3]*1000:.1f} ms.')
-    if (stream['width'], stream['height']) != (height * 16 // 9, height):
+    if (stream['width'], stream['height']) != MODES[height][:2] or stream['codec_name'] != original['codec_name']:
         raise ValueError('Unexpected output size')
     check_track_times(video, audio, seconds)
 
@@ -375,7 +414,7 @@ def check_track_times(video, audio, seconds):
 # A private file survives a failed pipeline, mux, publication or app exit.
 # Keep the trim and rotation settings with it, even when no more bytes can
 # be written. No sidecar or global database is required for a retry.
-RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|2160)-(hfr60p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|1440|2160|full)-(hfr60p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-[a-z0-9_]+\.mkv')
 
 
 class InterruptedCapture(RuntimeError):
@@ -458,18 +497,22 @@ def recover(capture, output):
             length = None
         elif length not in LAPSE_LABELS and not length.startswith('hfr'):
             length = int(length)
-        publish(raw, output, int(height), length, camera)
+        publish(raw, output, height if height == 'full' else int(height), length, camera)
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None):
+def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False):
     output = check_output(output)
     if not 1 <= seconds <= 60:
         raise ValueError('Choose 1 to 60 seconds')
+    if hevc and (stabilize or hyperlapse or camera == 'macro'):
+        raise ValueError('HEVC unavailable for this mode')
     if fps is not None:
-        if (fps not in hfr.MODES or height != hfr.MODES[fps][0] or camera != 'main'
+        if (fps not in hfr.MODES or height != hfr.MODES[fps][0]
+                or (camera != 'main' and (camera, fps) != ('front', 60))
                 or point is not None or shots or stabilize or hyperlapse):
-            raise ValueError('High frame rates require the main camera with automatic settings')
-        if not hfr.available(fps, MAIN):
+            raise ValueError('Unsupported high-speed camera or settings')
+        sensor = '/base/soc@0/' + CAMERAS[camera][1]
+        if not hfr.available(fps, sensor):
             raise ValueError('High-speed camera mode unavailable')
     if hyperlapse:
         if hyperlapse is not True and hyperlapse not in ('auto', 'night'):
@@ -490,17 +533,18 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
             raise ValueError('Gyro recorder is not installed')
     if stop is not None and stop.is_set():
         return False
-    budget = 5_000_000 if height == 1080 else 16_000_000
+    budget = 16_000_000 if height == 2160 else 6_000_000 if height == 'full' else 5_000_000
     if fps:
         budget = hfr.MODES[fps][-1]
     if shutil.disk_usage(output.parent).free < (seconds + 5) * budget + 32_000_000:
         raise OSError('Insufficient space for capture and remux')
     if fps:
-        desc = hfr.pipeline(MAIN, fps, seconds * fps, PREVIEW if on_frame else None, AUDIO)
+        desc = hfr.pipeline(sensor, fps, seconds * fps, preview(camera) if on_frame else None, AUDIO,
+                            hevc)
     else:
         configure()
     if not stabilize and not fps:
-        desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots))
+        desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots), hevc=hevc)
     length = 'live' if on_frame else seconds
     if hyperlapse:
         length = 'x4' if hyperlapse is True else hyperlapse
@@ -515,7 +559,7 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
         fcntl.flock(raw, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             if fps:
-                started = hfr.capture(raw, desc, fps, seconds, on_frame, stop)
+                started = hfr.capture(raw, desc, fps, seconds, on_frame, stop, camera == 'front')
                 if started:
                     probe(str(capture), fps=fps, stamps=started)
                     checked = capture.with_name(prefix + capture.name.removeprefix('.checking-'))
@@ -528,9 +572,11 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
             else:
                 # Keep user paths out of the pipeline, including spaces or quotes.
                 target = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
-                if shots and camera == 'main' and video_snap._library:
+                # Samsung's 3472-square rear photo exceeds our 3468-row raw.
+                if shots and video_snap._library and (camera == 'front' or
+                                                       (camera == 'main' and height != 1440)):
                     try:
-                        shots.snap = video_snap.Channel()
+                        shots.snap = video_snap.Channel(camera, height)
                         shots.snap.enable()
                     except OSError:
                         shots.snap = None

@@ -22,9 +22,17 @@ LABELS = {60: '1080p60', 240: 'Slow 8×'}
 PARAMS = Path('/sys/module/qcom_camss/parameters')
 
 
-def environment(fps):
+def environment(fps, front=False):
     env = dict(os.environ, LIBCAMERA_CAMSS_FRAME_DURATION='1', LIBCAMERA_CAMSS_HFR=str(fps))
-    env.pop('LIBCAMERA_CAMSS_CAMERAS', None)
+    # cam and the capture worker run in their own processes.
+    runtime = Path(__file__).resolve().parent / 'snap'
+    if (runtime / 'libcamera.so.0.7').is_file():
+        env.update(LD_LIBRARY_PATH=str(runtime), GST_PLUGIN_PATH_1_0=str(runtime),
+                   LIBCAMERA_IPA_MODULE_PATH=str(runtime / 'ipa'), LIBCAMERA_IPA_PROXY_PATH=str(runtime))
+    if front:
+        env['LIBCAMERA_CAMSS_CAMERAS'] = 'front'
+    else:
+        env.pop('LIBCAMERA_CAMSS_CAMERAS', None)
     return env
 
 
@@ -38,15 +46,19 @@ def available(fps, camera):
         width, padded = (1920, 1088) if fps == 60 else (1280, 736)
         stream = f'role=video,width={width},height={padded},pixelformat=NV12'
         info = sp.check_output(['cam', '-c', camera, '-s', stream, '--strict-formats', '--info'],
-                               stderr=sp.DEVNULL, env=environment(fps), timeout=5, text=True)
+                               stderr=sp.DEVNULL, env=environment(fps, camera.endswith('/camera@1a')), timeout=5, text=True)
         sizes = set(re.findall(r'^\s*- (\d+x\d+)$', info, re.M))
         return {f'{width}x{padded}', '1440x810' if fps == 60 else '1280x720'} <= sizes
     except (OSError, sp.SubprocessError):
         return False
 
 
-def pipeline(camera, fps, target, preview, audio):
+def pipeline(camera, fps, target, preview, audio, hevc=False):
     height, _, mb, level, _ = MODES[fps]
+    bitrate = mb * 1_000_000
+    if hevc:
+        bitrate, level = (16_000_000, '4.1') if fps == 60 else (7_200_000, '5')
+    codec = 'h265' if hevc else 'h264'
     width, padded = height * 16 // 9, (height + 31) & ~31
     # One VideoRecording stream. Only the dropping branch may lose frames.
     branch = ''
@@ -58,9 +70,9 @@ def pipeline(camera, fps, target, preview, audio):
     return f'''libcamerasrc camera-name="{camera}" !
         video/x-raw,format=NV12,width={width},height={padded},framerate={fps}/1 !
         identity eos-after={target + LEAD[fps] + 1} ! identity name=seq silent=false !
-        {branch}v4l2h264enc output-io-mode=dmabuf-import capture-io-mode=mmap
-        extra-controls="controls,video_bitrate={mb}000000,video_peak_bitrate={mb}000000,video_gop_size=30" !
-        video/x-h264,level=(string){level} ! h264parse ! queue ! mux.
+        {branch}v4l2{codec}enc output-io-mode=dmabuf-import capture-io-mode=mmap
+        extra-controls="controls,video_bitrate={bitrate},video_peak_bitrate={bitrate},video_gop_size=30" !
+        video/x-{codec},level=(string){level} ! {codec}parse ! queue ! mux.
         {audio if fps == 60 else ''}
         matroskamux name=mux timecodescale=100000 ! filesink location=capture.mkv'''
 
@@ -152,14 +164,14 @@ def drive(child, view, fps, target, seconds, on_frame, stop):
     return stamps[lead:]
 
 
-def capture(raw, desc, fps, seconds, on_frame, stop):
+def capture(raw, desc, fps, seconds, on_frame, stop, front=False):
     if stop and stop.is_set():
         return False
     limit = (seconds + 5) * MODES[fps][-1] // 2
     desc = desc.replace('location=capture.mkv', f'location=/proc/self/fd/{raw.fileno()}')
     view, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     with view, peer:
-        env = dict(environment(fps), GST_DEBUG='identity:7', GST_DEBUG_NO_COLOR='1')
+        env = dict(environment(fps, front), GST_DEBUG='identity:7', GST_DEBUG_NO_COLOR='1')
         env.pop('GST_DEBUG_FILE', None)
         with sp.Popen([sys.executable, '-B', __file__, desc, str(peer.fileno()), str(seconds),
                        str(limit), str(int(bool(on_frame)))], env=env, stdin=sp.DEVNULL,

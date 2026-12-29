@@ -1,6 +1,7 @@
 """Private in-process CAMSS live shots. The camera never waits for the encoder."""
 import array
 import ctypes
+import mmap
 import os
 from pathlib import Path
 import runpy
@@ -24,7 +25,7 @@ def configure():
     global _library
     if _library or not (RUNTIME / 'libcamera.so.0.7').is_file():
         return
-    if os.uname().release != '7.4.0-sm7125-a52q-review32':
+    if os.uname().release not in ('7.4.0-sm7125-a52q-review32', '7.4.0-sm7125-a52q-review33'):
         return
     try:
         _library = ctypes.CDLL(str(RUNTIME / 'libcamera.so.0.7'))
@@ -76,7 +77,9 @@ def copy_range(src, dest, offset, length):
 
 
 class Channel:
-    def __init__(self):
+    def __init__(self, camera='main', mode=1080):
+        self.camera = camera
+        self.mode = mode
         self.client, self.server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.client.setblocking(False)
         self.worker = self.ipe = None
@@ -89,7 +92,7 @@ class Channel:
                           LIBCAMERA_A52Q_TOOLS=str(PHOTO / 'tools'),
                           LIBCAMERA_A52Q_IPE='multi', A52Q_TUNING_VARIANT='samsung')
 
-        if not (PHOTO/'tools/cameras/ipe/ipe_params.py').is_file():
+        if self.camera != 'main' or not (PHOTO/'tools/cameras/ipe/ipe_params.py').is_file():
             return
         try:
             self.ipe, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -146,7 +149,15 @@ class Channel:
                 press, sof, done, seq, exposure, iso = REPLY.unpack(data)
                 if press != self.press:
                     continue
-                if (len(fds) != 1 or os.fstat(fds[0]).st_size != SIZE or
+                if self.camera == 'front':
+                    width, rows, orientation = 3264, 2448, 8
+                    visible = {1440: 2448, 'full': 1468}.get(self.mode, 1836)
+                else:
+                    width, rows, orientation = 4624, 3468, 6
+                    visible = 2084 if self.mode == 'full' else 2604
+                columns = visible if self.mode == 1440 else width
+                luma = width * rows
+                if (len(fds) != 1 or os.fstat(fds[0]).st_size != luma*3//2 or
                         not 0 <= sof - press <= 150_000_000 or
                         not 25_000_000 <= done - sof <= 41_000_000 or
                         not 1 <= exposure <= 35_000 or not 1 <= iso <= 65535):
@@ -154,20 +165,25 @@ class Channel:
                 received = time.monotonic_ns()
                 print(f'SNAP press-to-reply {(received-press)//1000} us')
                 photo = runpy.run_path(str(PHOTO / 'command'))
-                header = photo['exif'](6, exposure, iso)
-                # Full-width 16:9 cut from the calibrated 4:3 still. Keep
-                # NV12 chroma centred and let the usual EXIF rotate it.
+                header = photo['exif'](orientation, exposure, iso, camera=self.camera)
+                # Centre cuts on even coordinates keep NV12 chroma aligned.
                 base = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
                 with tempfile.TemporaryDirectory(dir=base, prefix='a52-shot-') as tmp:
                     folder = Path(tmp)
-                    luma = 4624 * 3468
-                    pad = 4624 * 432
+                    pad = width * ((rows-visible)//2)
                     with (folder / 'still.bin').open('xb') as out:
-                        copy_range(fds[0], out.fileno(), pad, luma-2*pad)
-                        copy_range(fds[0], out.fileno(), luma+pad//2, luma//2-pad)
+                        if columns == width:
+                            copy_range(fds[0], out.fileno(), pad, luma-2*pad)
+                            copy_range(fds[0], out.fileno(), luma+pad//2, luma//2-pad)
+                        else:
+                            # Front square retains all rows of both planes.
+                            left = (width-columns)//2
+                            with mmap.mmap(fds[0], luma*3//2, access=mmap.ACCESS_READ) as src:
+                                for pos in range(left, len(src), width):
+                                    out.write(src[pos:pos+columns])
                     cropped = time.monotonic_ns()
                     dest = folder / 'still.jpg'
-                    photo['develop'](folder, 4624, 2604, dest, header)
+                    photo['develop'](folder, columns, visible, dest, header)
                     jpeg = dest.read_bytes()
                     print(f'SNAP crop+EXIF {(cropped-received)//1000} us, '
                           f'JPEG {(time.monotonic_ns()-cropped)//1000} us')

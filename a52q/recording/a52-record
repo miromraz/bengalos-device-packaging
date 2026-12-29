@@ -6,7 +6,7 @@ import sys
 import threading
 from pathlib import Path
 
-from recorder import CAMERAS, MAIN, hfr, record, recover
+from recorder import CAMERAS, MAIN, hfr, record, recover, sizes
 
 
 if __name__ == '__main__':
@@ -18,10 +18,13 @@ if __name__ == '__main__':
     rates = []
     if any(arg in ('--help', '-h', '--fps') or arg.startswith('--fps=') for arg in sys.argv[1:]):
         rates = [fps for fps in hfr.MODES if hfr.available(fps, MAIN)]
-    parser.add_argument('--height', type=int, choices=(720, 1080, 2160) if 240 in rates else (1080, 2160))
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument('--height', type=int, choices=(720, 1080, 1440, 2160), help='1440 selects square video')
+    size.add_argument('--full', dest='height', action='store_const', const='full', help='2400x1080')
+    parser.add_argument('--hevc', action='store_true', help='Record high-efficiency video')
     if rates:
         mode.add_argument('--fps', type=int, choices=rates,
-                          help='Main camera only. 60 records 1080p stereo, 240 plays silent 720p at 30 fps')
+                          help='60 records main or front 1080p stereo, 240 plays silent 720p at 30 fps')
     mode.add_argument('--hyperlapse', action='store_true', help='Main 1080p 4x gyro time-lapse without audio')
     mode.add_argument('--auto-hyperlapse', dest='hyperlapse', action='store_const', const='auto',
                       help='Main silent 1080p time-lapse with motion-based speed')
@@ -33,11 +36,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.fps:
         height = hfr.MODES[args.fps][0]
-        if args.recover or args.camera != 'main' or args.height not in (None, height):
-            parser.error(f'{args.fps} fps requires a new main {height}p recording')
+        if args.recover or (args.camera != 'main' and (args.camera, args.fps) != ('front', 60)) or args.height not in (None, height):
+            parser.error(f'{args.fps} fps unavailable with these settings')
         args.height = height
-    elif args.height == 720:
-        parser.error('720p requires slow motion')
     elif args.height is None:
         args.height = 1080
     if (args.stabilize or args.hyperlapse) and (args.recover or args.camera != 'main' or args.height != 1080):
@@ -45,13 +46,15 @@ if __name__ == '__main__':
     if args.recover:
         recover(args.recover, args.output)
         raise SystemExit(0)
-    if args.camera != 'main' and args.height != 1080:
-        parser.error('4K requires the main camera')
+    if args.height not in sizes(args.camera):
+        parser.error('Unavailable camera size')
+    if args.hevc and (args.camera == 'macro' or args.stabilize or args.hyperlapse):
+        parser.error('HEVC unavailable with these settings')
     stop = None
     if args.fps:
         stop = threading.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: stop.set())
     if record(args.output, args.height, args.seconds, camera=args.camera, stabilize=args.stabilize,
-              hyperlapse=args.hyperlapse, fps=args.fps, stop=stop) is False:
+              hyperlapse=args.hyperlapse, fps=args.fps, stop=stop, hevc=args.hevc) is False:
         raise SystemExit('Too few frames to save')

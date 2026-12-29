@@ -27,7 +27,12 @@ def respond(channel, case):
         channel.server.send(reply)
         return
     with tempfile.TemporaryFile() as raw:
-        if case != 'short':
+        if channel.camera == 'front' and case == 'ok':
+            raw.write(b'\x00' * (306 * 3264) + b'\x26' * (918 * 3264) +
+                      b'\xcb' * (918 * 3264) + b'\x00' * (306 * 3264) +
+                      b'\x80' * (3264 * 1224))
+            raw.flush()
+        elif case != 'short':
             raw.write(b'\x00' * (432 * 4624) + b'\x26' * (1302 * 4624) +
                       b'\xcb' * (1302 * 4624) + b'\x00' * (432 * 4624) +
                       b'\x80' * (snap.SIZE // 3))
@@ -73,6 +78,41 @@ def test():
             else:
                 assert len(data) == height * shots.width and shots.snap.result is None
             print('PASS', height, case)
+        for case in ('ok', 'wrong-sensor'):
+            shots = recorder.VideoPhotos(1080, 'front', folder, lambda _: None)
+            shots.snap = snap.Channel('front')
+            shots.snap.server.send(b'R')
+            assert shots.request()
+            respond(shots.snap, case)
+            shots.requested.clear()
+            shots.deliver(bytes([128]) * shots.size)
+            shots.finish()
+            path, = shots.saved
+            data = sp.check_output(['ffmpeg', '-xerror', '-v', 'error', '-i', path,
+                                    '-threads', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+            if case == 'ok':
+                assert len(data) == 3264 * 1836 and 10 < data[0] < 60 and data[1835] > 180
+                info = tags(path)
+                assert (info[274], info[33434], info[34855]) == (8, (16000, 1_000_000), 200)
+            else:
+                assert len(data) == 1920 * 1080 and shots.snap.result is None
+            print('PASS front', case)
+        for camera, mode, size in [('front', 'full', '3264,1468'), ('front', 1440, '2448,2448'),
+                                   ('main', 'full', '4624,2084')]:
+            shots = recorder.VideoPhotos(mode, camera, folder, lambda _: None)
+            shots.snap = snap.Channel(camera, mode)
+            shots.snap.server.send(b'R')
+            assert shots.request()
+            respond(shots.snap, 'ok')
+            shots.requested.clear()
+            shots.deliver(None)
+            shots.finish()
+            path, = shots.saved
+            dims = sp.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
+                                    '-of', 'csv=p=0', path], text=True)
+            assert dims.strip() == size
+            assert tags(path)[274] == (8 if camera == 'front' else 6)
+            print('PASS', camera, mode, size)
 
 
 if __name__ == '__main__':

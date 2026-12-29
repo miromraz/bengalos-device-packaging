@@ -49,22 +49,8 @@ class Video(Gtk.Application):
         self.camera = Gtk.DropDown.new_from_strings([c[0] for c in recorder.CAMERAS.values()])
         self.camera.set_tooltip_text('Camera')
         self.camera.connect('notify::selected', self.change_camera)
-        sizes = ['1080p', '4K']
-        self.lapse_modes = {}
-        if gyro_record.available():
-            sizes.append('Gyro')
-            if gyro_record.hyperlapse_available():
-                for name, mode, supported in [('4×', True, True),
-                                              ('Auto TL', 'auto', gyro_record.auto_available()),
-                                              ('Night TL', 'night', gyro_record.night_available())]:
-                    if supported:
-                        self.lapse_modes[len(sizes)] = mode
-                        sizes.append(name)
-        self.fast_modes = {}
-        for fps, label in hfr.LABELS.items():
-            if hfr.available(fps, recorder.MAIN):
-                self.fast_modes[len(sizes)] = fps
-                sizes.append(label)
+        self.rates = [fps for fps in hfr.LABELS if hfr.available(fps, recorder.MAIN)]
+        sizes = self.modes()
         self.resolution = Gtk.DropDown.new_from_strings(sizes)
         self.resolution.connect('notify::selected', self.change_resolution)
         self.resolution.set_tooltip_text('Video mode and resolution')
@@ -91,6 +77,9 @@ class Video(Gtk.Application):
         self.take.set_tooltip_text('Record 1080p with sound, choose photos and make a silent replay')
         self.take.connect('toggled', self.change_take)
         body.append(self.take)
+        self.hevc = Gtk.CheckButton(label='HEVC · smaller files', halign=Gtk.Align.CENTER)
+        self.hevc.set_tooltip_text('High efficiency video. Leave off for H.264 compatibility.')
+        body.append(self.hevc)
         self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.status = Gtk.Label(label='Rear camera · Microphone off', wrap=True,
@@ -264,11 +253,44 @@ class Video(Gtk.Application):
     def lens(self):
         return tuple(recorder.CAMERAS)[self.camera.get_selected()]
 
+    def modes(self):
+        labels = {1080: '1080p', 2160: '4K', 720: '720p', 1440: 'Square', 'full': 'Full'}
+        sizes = ['1080p']
+        self.normal_modes = {0: 1080}
+        if 2160 in recorder.sizes(self.lens):
+            self.normal_modes[1] = 2160
+            sizes.append('4K')
+        self.lapse_modes = {}
+        self.gyro_index = None
+        if self.lens == 'main' and gyro_record.available():
+            self.gyro_index = len(sizes)
+            sizes.append('Gyro')
+            if gyro_record.hyperlapse_available():
+                for name, mode, supported in [('4×', True, True),
+                                              ('Auto TL', 'auto', gyro_record.auto_available()),
+                                              ('Night TL', 'night', gyro_record.night_available())]:
+                    if supported:
+                        self.lapse_modes[len(sizes)] = mode
+                        sizes.append(name)
+        self.fast_modes = {}
+        for fps in self.rates:
+            if self.lens == 'main' or (self.lens == 'front' and fps == 60 and
+                                      hfr.available(fps, '/base/soc@0/' + recorder.CAMERAS['front'][1])):
+                self.fast_modes[len(sizes)] = fps
+                sizes.append(hfr.LABELS[fps])
+        for key in recorder.sizes(self.lens):
+            if key not in self.normal_modes.values():
+                self.normal_modes[len(sizes)] = key
+                sizes.append(labels[key])
+        return sizes
+
     def choices(self, enabled):
         main = self.lens == 'main'
         self.camera.set_sensitive(enabled and not self.fps)
         self.take.set_sensitive(enabled and not self.fps)
-        self.resolution.set_sensitive(enabled and main and not self.take.get_active())
+        self.resolution.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active())
+        self.hevc.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active()
+                                and not self.gyro)
         self.balance_row.set_visible(main and len(self.presets) > 1)
         self.balance.set_sensitive(enabled and main and not self.gyro and not self.fps)
 
@@ -282,7 +304,7 @@ class Video(Gtk.Application):
 
     @property
     def gyro(self):
-        return not self.fps and (self.resolution.get_selected() == 2 or bool(self.hyperlapse))
+        return not self.fps and (self.resolution.get_selected() == self.gyro_index or bool(self.hyperlapse))
 
     @property
     def hyperlapse(self):
@@ -303,6 +325,8 @@ class Video(Gtk.Application):
                                  else 'Camera off · Microphone off')
 
     def change_resolution(self, *_):
+        if self.mode == 'preview' and self.preview_size != self.preview_key():
+            self.reconfigure()
         if self.gyro or self.fps:
             self.balance.set_selected(0)
         self.choices(self.mode in ('idle', 'preview'))
@@ -315,7 +339,7 @@ class Video(Gtk.Application):
     def preview_status(self):
         if self.fps:
             self.status.set_text(self.fast_label + ' · Up to 60 seconds\n'
-                                 'High speeds need the main camera on Auto. Photos and gyro are off.')
+                                 'High speeds use Auto. Photos and gyro are off.')
             return
         if self.take.get_active():
             self.status.set_text('Single Take · Record with sound for 10 seconds')
@@ -326,8 +350,8 @@ class Video(Gtk.Application):
         self.status.set_text(mode + 'Microphone off · Up to 60 seconds')
 
     def change_camera(self, *_):
-        if self.lens != 'main':
-            self.resolution.set_selected(0)
+        self.resolution.set_model(Gtk.StringList.new(self.modes()))
+        self.resolution.set_selected(0)
         if self.mode == 'preview':
             self.halt()
             self.mode = 'refreshing'
@@ -342,7 +366,7 @@ class Video(Gtk.Application):
         if self.mode == 'preview':
             self.halt()
             self.mode = 'refreshing'
-            self.status.set_text('Updating white balance…')
+            self.status.set_text('Updating preview…')
 
     def watch_surface(self, window):
         window.get_surface().connect('notify::state', self.surface_changed)
@@ -396,6 +420,11 @@ class Video(Gtk.Application):
         elif self.mode == 'recording':
             self.halt()
 
+    def preview_key(self):
+        # Keep the existing FHD preview for all 16:9 recordings.
+        key = self.normal_modes.get(self.resolution.get_selected())
+        return key if key in (1440, 'full') else 1080
+
     def start(self, recording):
         self.recovery.set_visible(False)
         self.library.set_visible(False)
@@ -415,7 +444,8 @@ class Video(Gtk.Application):
         if recording:
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
-        height = 2160 if self.resolution.get_selected() == 1 else 1080
+        self.preview_size = self.preview_key()
+        height = self.normal_modes.get(self.resolution.get_selected(), 1080) if recording else self.preview_size
         point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
         self.photo_note = ''
         self.shots = None
@@ -425,7 +455,9 @@ class Video(Gtk.Application):
             self.shots = recorder.VideoPhotos(height, self.lens, pictures(),
                                               lambda path: GLib.idle_add(self.photo_saved, path))
         threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
-                                                  self.gyro, self.hyperlapse, self.take.get_active(), self.fps)).start()
+                                                  self.gyro, self.hyperlapse, self.take.get_active(), self.fps,
+                                                  self.hevc.get_active() and self.lens != 'macro' and not self.gyro
+                                                  and not self.take.get_active())).start()
 
     def display(self):
         if self.frame and self.mode in ('preview', 'recording'):
@@ -461,7 +493,7 @@ class Video(Gtk.Application):
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
-    def worker(self, recording, height, point, camera, gyro, hyperlapse=False, take=False, fps=None):
+    def worker(self, recording, height, point, camera, gyro, hyperlapse=False, take=False, fps=None, hevc=False):
         output = error = None
         try:
             def frame(data):
@@ -471,13 +503,13 @@ class Video(Gtk.Application):
                 output = self.destination()
                 saved = recorder.record(output, height, 10 if take else 60, on_frame=frame, stop=self.stop,
                                         point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse,
-                                        shots=self.shots, fps=fps)
+                                        shots=self.shots, fps=fps, hevc=hevc)
                 if saved is False:
                     output = None
                     error = 'Stopped before enough frames arrived to save a clip'
             else:
                 recorder.configure()
-                gst_run.run(recorder.source(1080, point, camera=camera) + recorder.preview(camera), 120,
+                gst_run.run(recorder.source(height, point, camera=camera) + recorder.view(camera, height), 120,
                             on_frame=frame, stop=self.stop)
         except recorder.InterruptedCapture:
             error = ('Silent original kept. Try Recover clip.' if hyperlapse or fps == 240

@@ -42,7 +42,7 @@ def mock_source(height, point=None, *, camera='main'):
     return 'videotestsrc is-live=true ! video/x-raw,format=NV12,width=640,height=360,framerate=30/1 ! '
 
 
-def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None):
+def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False):
     assert fps is None
     assert seconds == 60 and stabilize == gyro and hyperlapse == lapse
     if stabilize:
@@ -137,7 +137,7 @@ def drive():
         elif lens and steps[-1] == lens and app.mode == 'preview' and app.button.get_sensitive():
             assert app.lens == lens and app.camera.get_sensitive()
             assert not app.balance_row.get_visible() and not app.balance.get_sensitive()
-            assert not app.resolution.get_sensitive() and app.resolution.get_selected() == 0
+            assert app.resolution.get_sensitive() == (lens != 'macro') and app.resolution.get_selected() == 0
             assert app.picture.get_paintable().get_width() == 288
             app.button.emit('clicked')
             steps.append('record')
@@ -176,7 +176,7 @@ def drive():
             assert dest.stat().st_mode & 0o777 == 0o600
             assert app.picture.get_paintable() is None
             assert app.button.get_sensitive() and app.camera.get_sensitive()
-            assert app.resolution.get_sensitive() == (not lens)
+            assert app.resolution.get_sensitive() == (lens != 'macro')
             if lens:
                 app.camera.set_selected(0)
                 assert app.resolution.get_sensitive() and app.balance.get_sensitive()
