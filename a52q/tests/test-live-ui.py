@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise the GTK recording shutter in a private Phoc session."""
+"""Exercise the GTK recording shutter in a private Phoc session.
+
+--zoom: record 1080p on Main at 2×, take a photo, go on to 4×. Preview, photo, the first and the last picture of the clip
+must show the middle of the 1× preview, compared as 32 x 18 grey fields in memory.
+"""
 import json
 import os
 from pathlib import Path
@@ -7,7 +11,7 @@ import subprocess as sp
 import sys
 import time
 
-if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro'], ['--quick-stop']):
+if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro'], ['--quick-stop'], ['--zoom']):
     raise SystemExit('Specify simulate or --installed inside a private display')
 device = sys.argv[1] != 'simulate'
 here = Path.cwd()
@@ -24,7 +28,7 @@ if device:
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'recording'))
 
-from a52_video import Video, Gtk, GLib, pictures
+from a52_video import Video, Gdk, Gtk, GLib, pictures
 import recorder
 import gst_run
 
@@ -70,6 +74,90 @@ wait_for(app.window.is_active, 5)
 lens = sys.argv[1][2:] if sys.argv[1] in ('--front', '--wide', '--macro') else 'main'
 app.camera.set_selected(tuple(recorder.CAMERAS).index(lens))
 assert app.lens == lens
+
+
+def grey(texture):
+    """32 x 18 fields of the sensor's picture"""
+    load = Gdk.TextureDownloader.new(texture)
+    load.set_format(Gdk.MemoryFormat.G8)
+    data, stride = load.download_bytes()
+    data = data.get_data()
+    return [sum(data[(60 * y + 15 * j + 7) * stride + 60 * x + 15 * i + 7] for i in range(4) for j in range(4))
+            for y in range(18) for x in range(32)]
+
+
+def alike(whole, part, zoom):
+    """Correlation with the middle of the whole picture"""
+    want = []
+    for y in range(18):
+        for x in range(32):
+            u, v = (x - 15.5) / zoom + 15.5, (y - 8.5) / zoom + 8.5
+            i, j = min(int(u), 30), min(int(v), 16)
+            f, g = u - i, v - j
+            want.append((whole[32*j+i] * (1-f) + whole[32*j+i+1] * f) * (1-g)
+                        + (whole[32*j+32+i] * (1-f) + whole[32*j+33+i] * f) * g)
+    a, b = sum(want) / 576, sum(part) / 576
+    spread = (sum((p-a)**2 for p in want) * sum((q-b)**2 for q in part))**.5
+    return sum((p-a) * (q-b) for p, q in zip(want, part)) / spread if spread else 0
+
+
+def zoomed():
+    painted = []
+    real = app.begin
+    app.begin = lambda: (painted.append(time.monotonic()), real())
+    app.button.emit('clicked')
+    wait_for(lambda: app.mode == 'preview' and app.button.get_sensitive() and len(painted) > 45, 12)
+    whole, rates = grey(app.finder.texture), []
+
+    def rest(seconds, rate=True):
+        start = time.monotonic()
+        wait_for(lambda: time.monotonic() - start > seconds, seconds + 1)
+        if rate:
+            rates.append(sum(t > start for t in painted) / seconds)
+
+    rest(1)
+    app.zoom_bar.keys[2].emit('clicked')
+    rest(1)
+    seen = [('preview', 2, grey(app.finder.texture))]
+    app.button.emit('clicked')
+    wait_for(lambda: app.mode == 'recording' and app.shutter.get_visible(), 12)
+    assert app.zoom_bar.zoom == 2 and app.zoom_bar.fixed
+    rest(1)
+    marks = [time.monotonic() - app.first]
+    app.shutter.emit('clicked')
+    wait_for(lambda: app.shutter.get_sensitive(), 11)
+    marks += [time.monotonic() - app.first]
+    photo, = pictures().glob('*.jpg')
+    app.zoom_bar.keys[3].emit('clicked')
+    rest(1)
+    seen += [('while recording', 4, grey(app.finder.texture))]
+    app.button.emit('clicked')
+    wait_for(lambda: app.mode == 'idle', 20)
+    clip, = app.video_folder().glob('*.mp4')
+    movie = sp.check_output(['ffmpeg', '-v', 'error', '-noautorotate', '-i', clip, '-an', '-vf', 'scale=32:18:flags=area',
+                             '-pix_fmt', 'gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
+    still = sp.check_output(['ffmpeg', '-v', 'error', '-noautorotate', '-i', photo, '-vf', 'scale=32:18:flags=area',
+                             '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+    seen += [('photo', 2, still), ('first picture of the clip', 2, movie[:576]), ('last', 4, movie[-576:])]
+    good = min(rates) >= 14
+    for name, zoom, fields in seen:
+        near, far = alike(whole, fields, zoom), alike(whole, fields, 1)
+        good = good and near > far
+        print('PASS' if near > far else 'FAIL', f'{name} at {zoom}x: like the middle {near:.2f}, like the whole {far:.2f}')
+    times = [float(t) for t in sp.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries',
+                                                'packet=pts_time', '-of', 'csv=p=0', clip], text=True).replace(',', '').split()]
+    times.sort()
+    step, at = max((b - a, a) for a, b in zip(times, times[1:]))
+    good = good and step < .05
+    print('Preview pictures per s:', ' '.join(f'{r:.0f}' for r in rates), '· clip', len(times), 'pictures, longest step',
+          f'{step * 1e3:.0f} ms at {at:.2f} s, photo from {marks[0]:.2f} to {marks[1]:.2f} s, then 4x')
+    app.window.close()
+    print('PASS video zoom' if good else 'FAIL video zoom')
+    raise SystemExit(not good)
+
+
+if sys.argv[1] == '--zoom':
+    zoomed()
 quick_stop = sys.argv[1] == '--quick-stop'
 height = 2160 if device and lens == 'main' and not quick_stop else 1080
 width = height * 16 // 9

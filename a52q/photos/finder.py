@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The viewfinder in the window: the camera's own buffers, turned upright by the graphics chip, and the focus mark."""
+"""The viewfinder in the window: the camera's own buffers, turned upright by the graphics chip, focus mark and zoom keys."""
 import fcntl
 import mmap
 import os
@@ -8,11 +8,14 @@ import struct
 import gi
 gi.require_version('Gdk', '4.0')
 gi.require_version('Gsk', '4.0')
-from gi.repository import Gdk, GLib, GObject, Graphene, Gsk
+gi.require_version('Gtk', '4.0')
+from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk
 
 from camera_view import HEAD
 
 SYNC = 0x40086200       # DMA_BUF_IOCTL_SYNC
+NV12 = 0x3231564e       # DRM format
+ZOOMS = (.5, 1, 2, 4, 10)
 
 
 def camera_colours():
@@ -54,26 +57,108 @@ def picture(channel, data, fd, tables=None):
     return make.build()
 
 
-class Finder(GObject.Object, Gdk.Paintable):
-    """Upright picture, 3:4. Front is mirrored. 'spot' is the touched point, 0 to 1 from the top left."""
+def direct(picture):
+    """A texture of a camera_view.Picture without a copy. The widths of video are multiples of 64."""
+    width, height, *planes = picture.places
+    make = Gdk.DmabufTextureBuilder()
+    make.set_display(Gdk.Display.get_default())
+    make.set_width(width)
+    make.set_height(height)
+    make.set_fourcc(NV12)
+    make.set_modifier(0)
+    make.set_n_planes(2)
+    make.set_color_state(camera_colours())
+    for plane in (0, 1):
+        make.set_fd(plane, picture.fd)
+        make.set_offset(plane, planes[2 * plane])
+        make.set_stride(plane, planes[2 * plane + 1])
+    return make.build(None, None)
 
-    def __init__(self, mirror=False):
+
+class ZoomBar(Gtk.Box):
+    """
+    Keys from 0.5x to 10x, counted from the main camera, where Ultra-wide is 0.5. Two fingers on the picture zoom too.
+    change(zoom) is of the lens in use, swap(zoom) of the other one, when a key needs that.
+    """
+
+    def __init__(self, change, swap):
+        super().__init__(halign=Gtk.Align.CENTER, visible=False)
+        self.add_css_class('linked')
+        self.zoom, self.lens = 1, None
+        self.fixed = False      # a recording keeps its lens
+        self.change, self.swap = change, swap
+        self.keys = []
+        for factor in ZOOMS:
+            key = Gtk.ToggleButton(label=f'{factor:g}×')
+            key.set_size_request(52, 40)
+            key.connect('clicked', self.press, factor)
+            self.keys.append(key)
+            self.append(key)
+
+    def set(self, zoom):
+        self.zoom = min(max(zoom, 1), 10)
+        shown = self.zoom / (2 if self.lens == 'wide' else 1)
+        here = max((f for f in ZOOMS if f <= shown + .001), default=ZOOMS[0])
+        for key, factor in zip(self.keys, ZOOMS):
+            key.set_active(factor == here)
+            key.set_label(f'{shown if factor == here else factor:.1f}'.removesuffix('.0') + '×')
+        self.change(self.zoom)
+
+    def press(self, _key, factor):
+        if self.lens == ('main' if factor < 1 else 'wide') and not self.fixed:
+            self.swap(max(factor, 1))
+        else:
+            self.set(factor * (2 if self.lens == 'wide' else 1))
+
+    def pinch(self, picture, touch):
+        """Two fingers on this widget. They are no touch."""
+        fingers = Gtk.GestureZoom()
+        fingers.connect('begin', lambda *_: (setattr(self, 'start', self.zoom),
+                                             touch.set_state(Gtk.EventSequenceState.DENIED)))
+        fingers.connect('scale-changed', lambda _, scale: self.get_visible() and self.get_sensitive()
+                        and self.set(self.start * scale))
+        picture.add_controller(fingers)
+
+
+class Finder(GObject.Object, Gdk.Paintable):
+    """
+    Upright picture. Front is mirrored. 'spot' is the touched point, 0 to 1 from the top left.
+    size: the part of the sensor's picture that counts, in the middle and from its first row on.
+    """
+
+    def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
         self.texture = self.spot = None
-        self.mirror = mirror
+        self.mirror, self.size = mirror, size
 
-    def show(self, texture):
-        self.texture = texture
+    def show(self, texture, owner=None):
+        self.texture, self.owner = texture, owner
         self.invalidate_contents()
 
+    def touch(self, widget, x, y):
+        """
+        A touch on the widget that shows this: the point in the sensor's picture, None if it takes back the last one,
+        False beside the picture.
+        """
+        rows, columns = self.size
+        w, h = widget.get_width(), widget.get_height()
+        scale = min(w / columns, h / rows)
+        x, y = (x - w / 2) / scale / columns + .5, (y - h / 2) / scale / rows + .5
+        if not (0 <= x < 1 and 0 <= y < 1):
+            return False
+        again = self.spot and max(abs(self.spot[0] - x), abs(self.spot[1] - y) * rows / columns) < 1 / 16
+        self.spot = None if again else (x, y)
+        self.invalidate_contents()
+        return None if again else (1 - y, 1 - x) if self.mirror else (y, 1 - x)
+
     def do_get_intrinsic_width(self):
-        return 1080
+        return self.size[1]
 
     def do_get_intrinsic_height(self):
-        return 1440
+        return self.size[0]
 
     def do_get_intrinsic_aspect_ratio(self):
-        return .75
+        return self.size[1] / self.size[0]
 
     def do_snapshot(self, snapshot, width, height):
         if not self.texture:
@@ -86,7 +171,10 @@ class Finder(GObject.Object, Gdk.Paintable):
         else:
             snapshot.translate(Graphene.Point().init(width, 0))
             snapshot.rotate(90)
-        snapshot.append_texture(self.texture, Graphene.Rect().init(0, 0, height, width))
+        whole, rows = self.texture.get_width() / self.size[0], self.texture.get_height() / self.size[1]
+        snapshot.push_clip(Graphene.Rect().init(0, 0, height, width))
+        snapshot.append_texture(self.texture, Graphene.Rect().init((1 - whole) / 2 * height, 0, whole * height, rows * width))
+        snapshot.pop()
         snapshot.restore()
         if self.spot:
             side = width / 8

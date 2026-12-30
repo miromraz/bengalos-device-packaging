@@ -15,6 +15,7 @@ import time
 
 RUNTIME = Path(__file__).resolve().parent / 'snap'
 PHOTO = Path.home() / '.local/lib/a52-photo-8bd7283'
+CACHE = Path.home() / '.cache/a52-video'
 REPLY = struct.Struct('=6Q')
 SIZE = 4624 * 3468 * 3 // 2
 _library = None
@@ -36,6 +37,10 @@ def configure():
         return
     os.environ.update(LIBCAMERA_IPA_MODULE_PATH=str(RUNTIME / 'ipa'),
                       LIBCAMERA_IPA_PROXY_PATH=str(RUNTIME))
+    if (RUNTIME / 'libgstlibcamera.so').is_file():
+        # Keeps zoom and focus while streaming. Before the system's, so with a plugin list of its own.
+        CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.environ.update(GST_PLUGIN_PATH_1_0=str(RUNTIME), GST_REGISTRY=str(CACHE / 'gstreamer.bin'))
 
 
 # IPC is confined to this recording. Keep the converter's immutable tuning
@@ -134,7 +139,7 @@ class Channel:
         except OSError:
             pass
 
-    def photo(self):
+    def photo(self, zoom=1):
         if self.press is None:
             return None
         deadline = time.monotonic() + REPLY_TIMEOUT
@@ -168,7 +173,7 @@ class Channel:
                 received = time.monotonic_ns()
                 print(f'SNAP press-to-reply {(received-press)//1000} us')
                 photo = runpy.run_path(str(PHOTO / 'command'))
-                header = photo['exif'](orientation, exposure, iso, camera=self.camera)
+                header = photo['exif'](orientation, exposure, iso, camera=self.camera, zoom=zoom)
                 # Centre cuts on even coordinates keep NV12 chroma aligned.
                 base = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
                 with tempfile.TemporaryDirectory(dir=base, prefix='a52-shot-') as tmp:
@@ -186,7 +191,7 @@ class Channel:
                                     out.write(src[pos:pos+columns])
                     cropped = time.monotonic_ns()
                     dest = folder / 'still.jpg'
-                    photo['develop'](folder, columns, visible, dest, header)
+                    photo['develop'](folder, columns, visible, dest, header, zoom=zoom)
                     jpeg = dest.read_bytes()
                     print(f'SNAP crop+EXIF {(cropped-received)//1000} us, '
                           f'JPEG {(time.monotonic_ns()-cropped)//1000} us')

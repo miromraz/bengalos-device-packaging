@@ -57,7 +57,6 @@ except ValueError:
 else:
     CHOICES += (('Main Pro · 16 MP', 'main', 'pro'),)
 WIDTH, HEIGHT = 360, 480
-ZOOMS = (.5, 1, 2, 4, 10)
 
 
 def sweep_view():
@@ -130,7 +129,7 @@ class Photo(Gtk.Application):
         self.last = None
         self.spot = None
         self.finder = finder.Finder() if SESSION else None
-        self.zoom = self.next_zoom = 1
+        self.next_zoom = 1
 
     def do_activate(self):
         if self.window:
@@ -156,20 +155,9 @@ class Photo(Gtk.Application):
         touch = Gtk.GestureClick()
         touch.connect('released', self.aim)
         self.preview.add_controller(touch)
-        pinch = Gtk.GestureZoom()
-        pinch.connect('begin', lambda *_: (setattr(self, 'pinched', self.zoom),
-                                           touch.set_state(Gtk.EventSequenceState.DENIED)))
-        pinch.connect('scale-changed', lambda _, scale: self.zooms() and self.set_zoom(self.pinched * scale))
-        self.preview.add_controller(pinch)
-        self.zoom_bar = Gtk.Box(halign=Gtk.Align.CENTER, visible=False)
-        self.zoom_bar.add_css_class('linked')
-        self.zoom_keys = []
-        for factor in ZOOMS:
-            key = Gtk.ToggleButton(label=f'{factor:g}×')
-            key.set_size_request(52, 40)
-            key.connect('clicked', self.choose_zoom, factor)
-            self.zoom_keys.append(key)
-            self.zoom_bar.append(key)
+        self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens) if SESSION else Gtk.Box(visible=False)
+        if SESSION:
+            self.zoom_bar.pinch(self.preview, touch)
         self.status = Gtk.Label(label='Hold upright · Flash off', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -278,32 +266,17 @@ class Photo(Gtk.Application):
         self.blur_bar.set_sensitive(enabled)
         self.zoom_bar.set_sensitive(enabled)
 
-    def zooms(self):
-        """Portrait has no zoom, as on stock. Panorama and the full-size modes have none here."""
-        return bool(self.session and self.session.direct and self.mode == 'preview')
-
     def set_zoom(self, zoom):
-        """zoom: of the lens in use. The buttons count from the main camera, where Ultra-wide is 0.5."""
-        self.zoom = min(max(zoom, 1), 10)
         if self.session:
-            self.session.magnify(self.zoom)
+            self.session.magnify(zoom)
             if self.spot and self.session.direct:
                 self.spot = None
                 self.session.focus(None)
-        shown = self.zoom / (2 if CHOICES[self.lens.get_selected()][1] == 'wide' else 1)
-        here = max((f for f in ZOOMS if f <= shown + .001), default=ZOOMS[0])
-        for key, factor in zip(self.zoom_keys, ZOOMS):
-            key.set_active(factor == here)
-            key.set_label(f'{shown if factor == here else factor:.1f}'.removesuffix('.0') + '×')
 
-    def choose_zoom(self, _key, factor):
-        lens = CHOICES[self.lens.get_selected()][1]
-        other = {'main': 'wide' if factor < 1 else None, 'wide': 'main' if factor >= 1 else None}.get(lens)
-        if other:
-            self.next_zoom = max(factor, 1)
-            self.lens.set_selected([c[1:] for c in CHOICES].index((other, None if other == 'wide' else 'photo')))
-        else:
-            self.set_zoom(max(factor, 1))
+    def swap_lens(self, zoom):
+        self.next_zoom = zoom
+        other = ('main', 'photo') if self.zoom_bar.lens == 'wide' else ('wide', None)
+        self.lens.set_selected([c[1:] for c in CHOICES].index(other))
 
     def strength(self, *_):
         if self.session and self.capture_mode == 'portrait':
@@ -395,12 +368,15 @@ class Photo(Gtk.Application):
                 self.halt('switch', 'Switching camera…')
 
     def show_zoom(self):
-        """A new lens or mode starts at 1×, unless a zoom button asked for the lens."""
+        """A new lens or mode starts at 1×, unless a zoom button asked for the lens. Portrait has no zoom, as on stock."""
+        if not SESSION:
+            return
         _, lens, mode = CHOICES[self.lens.get_selected()]
-        self.zoom_bar.set_visible(SESSION and (mode in ('photo', 'night', 'hdr', 'pro') or lens in ('wide', 'macro')))
-        self.zoom_keys[0].set_visible((lens, mode) in (('main', 'photo'), ('wide', None)))
+        self.zoom_bar.lens = lens
+        self.zoom_bar.set_visible(mode in ('photo', 'night', 'hdr', 'pro') or lens in ('wide', 'macro'))
+        self.zoom_bar.keys[0].set_visible((lens, mode) in (('main', 'photo'), ('wide', None)))
         zoom, self.next_zoom = self.next_zoom, 1
-        self.set_zoom(zoom)
+        self.zoom_bar.set(zoom)
 
     def halt(self, mode, text):
         self.mode = mode
@@ -477,7 +453,7 @@ class Photo(Gtk.Application):
                         self.camera in ('wide', 'macro')):
             self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
                                                  lambda output: GLib.idle_add(self.saved, output))
-            self.session.zoom = self.zoom
+            self.session.zoom = self.zoom_bar.zoom
             self.show_tone()
         self.stop = threading.Event()
         self.last = self.frame = None

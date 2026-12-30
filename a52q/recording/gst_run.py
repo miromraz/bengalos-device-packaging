@@ -88,6 +88,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         return f
 
     bind('init', None, ptr, ptr)(None, None)
+    direct = hasattr(on_frame, 'attach')     # camera_view.Direct
     parse = bind('parse_launch', ptr, c.c_char_p, c.POINTER(type(err)))
     state = bind('element_set_state', c.c_int, ptr, c.c_int)
     poll = bind('bus_timed_pop_filtered', ptr, ptr, c.c_uint64, c.c_uint)
@@ -101,7 +102,10 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         if err or not pipe:
             raise RuntimeError(err.contents.message.decode() if err else 'empty pipeline')
         bus = bind('element_get_bus', ptr, ptr)(pipe)
-        if on_frame:
+        if direct:
+            on_frame.attach(pipe)
+            refresh = on_frame.refresh
+        elif on_frame:
             sink, refresh = viewer(pipe, bind, on_frame, frame_bytes)
         if shots:
             photo_sink, check_photo = shutter(pipe, bind, shots)
@@ -116,7 +120,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         interactive = on_frame or stop or shots
         while True:
             left = max(0, deadline - time.monotonic())
-            wait = min(left, 0.045) if interactive else left
+            wait = 0 if direct else min(left, 0.045) if interactive else left
             msg = poll(bus, int(wait * 1e9) if ready else 0, 3)  # EOS or ERROR
             if msg or not ready or time.monotonic() >= deadline or (stop and stop.is_set()):
                 break
@@ -153,6 +157,8 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
             glib.g_free(debug)
         if err:
             glib.g_error_free(err)
+        if direct:
+            on_frame.detach()
         if pipe:
             state(pipe, 1)  # NULL
             release(pipe)

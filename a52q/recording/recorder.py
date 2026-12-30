@@ -80,7 +80,9 @@ def sizes(camera):
     return tuple(key for key in MODES if key != 2160 or camera in ('main', 'wide'))
 
 
-def view(camera, height):
+def view(camera, height, direct=False):
+    if direct:      # the camera's own pictures, for camera_view.Direct
+        return 'appsink name=view async=false sync=false enable-last-sample=false drop=true max-buffers=1 wait-on-eos=false'
     branch = preview(camera)
     if height in (1440, 'full', 720):
         w, h, stride, rows, *_ = MODES[height]
@@ -91,14 +93,14 @@ def view(camera, height):
     return branch
 
 
-def source(height, point=None, *, camera='main'):
+def source(height, point=None, *, camera='main', crop=''):
     if camera not in CAMERAS:
         raise ValueError('Unknown camera')
     if height not in sizes(camera) or (camera != 'main' and point is not None):
         raise ValueError('Unsupported size or manual white balance for this camera')
     path = '/base/soc@0/' + CAMERAS[camera][1]
     width, padded = MODES[height][2:4]
-    return f'''libcamerasrc name={camera} {camera_controls(point)}camera-name="{path}" !
+    return f'''libcamerasrc name={camera} {camera_controls(point)}{crop}camera-name="{path}" !
         video/x-raw,format=NV12,width={width},height={padded},framerate=30/1 !
         '''
 
@@ -120,10 +122,11 @@ class VideoPhotos:
         self.failed = 0
         self.snap = None
 
-    def request(self):
+    def request(self, zoom=1):
         with self.lock:
             if self.closed or self.busy:
                 return False
+            self.zoom = zoom
             self.busy = True
             if self.snap:
                 self.snap.request()
@@ -153,7 +156,7 @@ class VideoPhotos:
         path = None
         if self.snap:
             try:
-                jpeg = self.snap.photo()
+                jpeg = self.snap.photo(self.zoom)
                 if jpeg:
                     name = datetime.now().strftime('A52-%Y%m%d-%H%M%S-%f')
                     path = save_jpeg(self.folder, name, jpeg)
@@ -201,19 +204,20 @@ class VideoPhotos:
             self._done(None)
 
 
-def pipeline(height, live=False, point=None, *, camera='main', photos=False, hevc=False):
+def pipeline(height, live=False, point=None, *, camera='main', photos=False, hevc=False, direct=None):
     if height not in MODES or (hevc and camera == 'macro'):
         raise ValueError('Unsupported recording mode')
     mb, level = MODES[height][5 if hevc else 4]
     codec = 'h265' if hevc else 'h264'
-    branch = f'tee name=split ! {view(camera, height)} split. ! queue ! ' if live else ''
+    look = view(camera, height, bool(direct))
+    branch = f'tee name=split ! {look} split. ! queue ! ' if live else ''
     if photos:
         if not live:
             raise ValueError('Photo capture needs a live recording')
-        branch = (f'tee name=split ! {view(camera, height)} split. ! '
+        branch = (f'tee name=split ! {look} split. ! '
                   'appsink name=photo async=false sync=false enable-last-sample=false '
                   'max-buffers=1 drop=true wait-on-eos=false split. ! queue ! ')
-    return source(height, point, camera=camera) + branch + f'''v4l2{codec}enc output-io-mode=dmabuf-import capture-io-mode=mmap
+    return source(height, point, camera=camera, crop=direct.crop if direct else '') + branch + f'''v4l2{codec}enc output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30" !
         video/x-{codec},level=(string){level} ! {codec}parse ! queue ! mux.
         {AUDIO}
@@ -549,7 +553,8 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
     else:
         configure()
     if not stabilize and not fps:
-        desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots), hevc=hevc)
+        desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots), hevc=hevc,
+                        direct=on_frame if hasattr(on_frame, 'attach') else None)
     length = 'live' if on_frame else seconds
     if hyperlapse:
         length = 'x4' if hyperlapse is True else hyperlapse

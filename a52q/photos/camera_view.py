@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Camera process: hand the camera's own NV12 buffers to the window and take zoom and focus from it. ctypes only, no GI.
+"""Hand the camera's own NV12 buffers to the window and take zoom and focus from it. ctypes only, no GI.
 
+A52 Video runs its pipeline in the window's process and uses Direct. A52 Photo has a camera process, serve().
 The channel is a seqpacket socket. To the window: HEAD with a dmabuf, once per picture. From it: b'\\0' and the
 number of a picture it is done with, 'zoom 2.5', 'focus .4 .6' (in the shown part of the sensor's picture) or 'focus'.
 A pipeline that ends in RGB, for the modes that change the preview, goes to a pipe instead.
 """
 import ctypes as c
+import os
+import queue
 import re
 import select
 import socket
@@ -37,58 +40,189 @@ def window(whole, zoom=1, spot=None):
     return tuple(int(v) // 2 * 2 for v in (x, y, w, h))
 
 
-def serve(description, channel, stop, pipe_out):
-    ptr = c.c_void_p
-    libs = {name: c.CDLL(f'lib{name}-1.0.so.0') for name in ('gstreamer', 'gstapp', 'gstallocators', 'gstvideo')}
-    glib, gobject = c.CDLL('libglib-2.0.so.0'), c.CDLL('libgobject-2.0.so.0')
+class View:
+    """Camera element and app sink 'view' of a pipeline: its pictures, zoom and focus."""
 
-    def bind(name, result, *args, lib='gstreamer'):
-        f = getattr(libs[lib], 'gst_' + name)
+    def __init__(self, pipe, name='camera', whole=None):
+        ptr = c.c_void_p
+        libs = {lib: c.CDLL(f'lib{lib}-1.0.so.0') for lib in ('gstreamer', 'gstapp', 'gstallocators', 'gstvideo')}
+        self.glib, self.gobject = c.CDLL('libglib-2.0.so.0'), c.CDLL('libgobject-2.0.so.0')
+
+        def bind(name, result, *args, lib='gstreamer'):
+            f = getattr(libs[lib], 'gst_' + name)
+            f.restype, f.argtypes = result, args
+            return f
+
+        self.pull = bind('app_sink_try_pull_sample', ptr, ptr, c.c_uint64, lib='gstapp')
+        self.unref = bind('sample_unref', None, ptr)
+        self.buffer = bind('sample_get_buffer', ptr, ptr)
+        self.memory = bind('buffer_peek_memory', ptr, ptr, c.c_uint)
+        self.length = bind('buffer_get_size', c.c_size_t, ptr)
+        self.extract = bind('buffer_extract', c.c_size_t, ptr, c.c_size_t, ptr, c.c_size_t)
+        self.find = bind('buffer_find_memory', c.c_int, ptr, c.c_size_t, c.c_size_t, c.POINTER(c.c_uint),
+                         c.POINTER(c.c_uint), c.POINTER(c.c_size_t))
+        self.sizes = bind('memory_get_sizes', c.c_size_t, ptr, c.POINTER(c.c_size_t), ptr)
+        self.is_dmabuf = bind('is_dmabuf_memory', c.c_int, ptr, lib='gstallocators')
+        self.fd = bind('fd_memory_get_fd', c.c_int, ptr, lib='gstallocators')
+        self.meta = bind('buffer_get_video_meta', c.POINTER(Meta), ptr, lib='gstvideo')
+        self.assign = bind('util_set_object_arg', None, ptr, c.c_char_p, c.c_char_p)
+        self.text = bind('value_serialize', ptr, ptr)
+        self.array_type = bind('value_array_get_type', c.c_size_t)
+        self.release = bind('object_unref', None, ptr)
+        self.gobject.g_value_init.argtypes = [ptr, c.c_size_t]
+        self.gobject.g_object_get_property.argtypes = [ptr, c.c_char_p, ptr]
+        self.glib.g_free.argtypes = [ptr]
+        named = bind('bin_get_by_name', ptr, ptr, c.c_char_p)
+        self.camera, self.sink = named(pipe, name.encode()), named(pipe, b'view')
+        # The part of the sensor in use without a zoom. The camera tells it with the first picture.
+        self.whole, self.zoom = whole, 1
+
+    def close(self):
+        for thing in (self.camera, self.sink):
+            if thing:
+                self.release(thing)
+        self.camera = self.sink = None
+
+    def picture(self, timeout):
+        """A sample, or None after 'timeout' seconds."""
+        sample = self.pull(self.sink, int(timeout * 1e9))
+        if sample and not self.whole and self.camera:
+            value = (c.c_uint64 * 3)()
+            self.gobject.g_value_init(value, self.array_type())
+            self.gobject.g_object_get_property(self.camera, b'scaler-crop', value)
+            found = self.text(value)
+            try:
+                numbers = re.findall(r'\d+', re.sub(r'\(\w+\)', '', c.string_at(found).decode()))
+            finally:
+                self.glib.g_free(found)
+            if len(numbers) == 4:
+                self.whole = tuple(map(int, numbers))
+        return sample
+
+    def command(self, text):
+        name, *numbers = text.split()
+        numbers = [float(n) for n in numbers]
+        if not self.whole:
+            return
+        if name == 'zoom':
+            self.zoom = min(max(numbers[0], 1), 10)
+            self.assign(self.camera, b'scaler-crop', ('<%d,%d,%d,%d>' % window(self.whole, self.zoom)).encode())
+        else:
+            if numbers:
+                self.assign(self.camera, b'af-windows', ('<<%d,%d,%d,%d>>' % window(self.whole, self.zoom, numbers)).encode())
+            self.assign(self.camera, b'af-metering', b'windows' if numbers else b'auto')
+
+    def pixels(self, sample):
+        """The bytes of a picture that no longer lies in a camera buffer, else None."""
+        buffer = self.buffer(sample)
+        if self.is_dmabuf(self.memory(buffer, 0)):
+            return None
+        pixels = c.create_string_buffer(self.length(buffer))
+        self.extract(buffer, 0, pixels, len(pixels))
+        return pixels.raw
+
+    def layout(self, sample):
+        """Its dmabuf, then width, height, offset and stride of Y, offset and stride of CbCr"""
+        buffer = self.buffer(sample)
+        meta, places, part = self.meta(buffer), [], None
+        for plane in (0, 1):
+            index, length, skip, start = c.c_uint(), c.c_uint(), c.c_size_t(), c.c_size_t()
+            if (not meta or not self.find(buffer, meta.contents.offset[plane], 1, index, length, skip)
+                    or part not in (None, self.memory(buffer, index))):
+                raise RuntimeError('unexpected picture layout')
+            part = self.memory(buffer, index)
+            self.sizes(part, start, None)
+            places += [start.value + skip.value, meta.contents.stride[plane]]
+        return self.fd(part), meta.contents.width, meta.contents.height, *places
+
+
+class Picture:
+    """A camera buffer on loan. Its memory stays valid, its content until the camera comes round to it again."""
+
+    def __init__(self, fd, *places):
+        self.fd, self.places = os.dup(fd), places
+
+    def __del__(self):
+        os.close(self.fd)
+
+
+class Direct:
+    """For gst_run.run() in the window's own process: show(Picture) for each picture. command() may come from any thread."""
+
+    def __init__(self, show, name='camera', whole=None, zoom=1):
+        self.show, self.name, self.whole, self.zoom = show, name, whole, zoom
+        self.orders, self.lent, self.view, self.skip = queue.SimpleQueue(), [], None, 0
+
+    @property
+    def crop(self):
+        """Setting for the camera element that starts it with the zoom"""
+        return 'scaler-crop="<%d,%d,%d,%d>" ' % window(self.whole, self.zoom) if self.whole and self.zoom > 1 else ''
+
+    def command(self, text):
+        self.orders.put(text)
+
+    def magnify(self, zoom):
+        self.command(f'zoom {zoom:.3f}')
+
+    def focus(self, spot):
+        """Focus and exposure follow this point of the sensor's picture, None: they choose."""
+        self.command('focus' + ''.join(f' {v:.4f}' for v in spot or ()))
+
+    def attach(self, pipe):
+        self.view = View(pipe, self.name, self.whole)
+        self.view.zoom = self.zoom
+        if not self.view.camera or not self.view.sink:
+            raise RuntimeError('Preview sink unavailable')
+
+    def refresh(self):
+        """Waits for the next picture, at most 45 ms."""
+        sample = self.view.picture(.045)
+        if self.view.whole != self.whole:
+            self.whole = self.view.whole
+            if self.zoom > 1:
+                # Not known at the start. The camera has eight pictures under way without the zoom.
+                self.view.command(f'zoom {self.zoom}')
+                self.skip = 10
+        while self.whole and not self.orders.empty():
+            self.view.command(self.orders.get())
+        if sample and self.skip:
+            self.skip -= 1
+            self.view.unref(sample)
+        elif sample:
+            # Hold only the newest one, a 4K recording needs all others. The one before goes to the end of the
+            # camera's queue, so the window has it for long enough.
+            self.lent.append(sample)
+            self.show(Picture(*self.view.layout(sample)))
+            if len(self.lent) > 1:
+                self.view.unref(self.lent.pop(0))
+
+    def detach(self):
+        while self.lent:
+            self.view.unref(self.lent.pop())
+        if self.view:
+            self.view.close()
+
+
+def serve(description, channel, stop, pipe_out):
+    ptr, gst, glib = c.c_void_p, c.CDLL('libgstreamer-1.0.so.0'), c.CDLL('libglib-2.0.so.0')
+
+    def bind(name, result, *args):
+        f = getattr(gst, 'gst_' + name)
         f.restype, f.argtypes = result, args
         return f
 
-    pull = bind('app_sink_try_pull_sample', ptr, ptr, c.c_uint64, lib='gstapp')
-    unref = bind('sample_unref', None, ptr)
-    buffer_of = bind('sample_get_buffer', ptr, ptr)
-    memory = bind('buffer_peek_memory', ptr, ptr, c.c_uint)
-    length_of = bind('buffer_get_size', c.c_size_t, ptr)
-    extract = bind('buffer_extract', c.c_size_t, ptr, c.c_size_t, ptr, c.c_size_t)
-    find = bind('buffer_find_memory', c.c_int, ptr, c.c_size_t, c.c_size_t, c.POINTER(c.c_uint),
-                c.POINTER(c.c_uint), c.POINTER(c.c_size_t))
-    sizes = bind('memory_get_sizes', c.c_size_t, ptr, c.POINTER(c.c_size_t), ptr)
-    is_dmabuf = bind('is_dmabuf_memory', c.c_int, ptr, lib='gstallocators')
-    fd_of = bind('fd_memory_get_fd', c.c_int, ptr, lib='gstallocators')
-    video_meta = bind('buffer_get_video_meta', c.POINTER(Meta), ptr, lib='gstvideo')
     state = bind('element_set_state', c.c_int, ptr, c.c_int)
     poll = bind('bus_timed_pop_filtered', ptr, ptr, c.c_uint64, c.c_uint)
     release = bind('object_unref', None, ptr)
-    named = bind('bin_get_by_name', ptr, ptr, c.c_char_p)
-    assign = bind('util_set_object_arg', None, ptr, c.c_char_p, c.c_char_p)
-    text = bind('value_serialize', ptr, ptr)
-    gobject.g_object_get_property.argtypes = [ptr, c.c_char_p, ptr]
-    glib.g_free.argtypes = [ptr]
-
-    def whole_picture(camera):
-        value = (c.c_uint64 * 3)()
-        gobject.g_value_init.argtypes = [ptr, c.c_size_t]
-        gobject.g_value_init(value, bind('value_array_get_type', c.c_size_t)())
-        gobject.g_object_get_property(camera, b'scaler-crop', value)
-        found = text(value)
-        try:
-            numbers = [int(n) for n in re.findall(r'\d+', re.sub(r'\(\w+\)', '', c.string_at(found).decode()))]
-        finally:
-            glib.g_free(found)
-        return numbers if len(numbers) == 4 else None
-
-    err, pipe, bus, camera, sink = c.POINTER(Error)(), None, None, None, None
-    lent, whole, zoom, number = {}, None, 1, 0
+    err, bus, view = c.POINTER(Error)(), None, None
+    lent, number = {}, 0
     bind('init', None, ptr, ptr)(None, None)
     pipe = bind('parse_launch', ptr, c.c_char_p, c.POINTER(type(err)))(description.encode(), c.byref(err))
     try:
         if err or not pipe:
             raise RuntimeError(err.contents.message.decode() if err else 'empty pipeline')
         bus = bind('element_get_bus', ptr, ptr)(pipe)
-        camera, sink = named(pipe, b'camera'), named(pipe, b'view')
+        view = View(pipe)
         if not state(pipe, 4):
             raise RuntimeError('camera start failed')
         while True:
@@ -103,54 +237,34 @@ def serve(description, channel, stop, pipe_out):
                 if not data:
                     return
                 if data[0] == 0:
-                    unref(lent.pop(int.from_bytes(data[1:5], 'little')))
-                    continue
-                name, *numbers = data.decode().split()
-                numbers = [float(n) for n in numbers]
-                whole = whole or whole_picture(camera)
-                if not whole:
-                    continue
-                if name == 'zoom':
-                    zoom = min(max(numbers[0], 1), 10)
-                    assign(camera, b'scaler-crop', ('<%d,%d,%d,%d>' % window(whole, zoom)).encode())
+                    view.unref(lent.pop(int.from_bytes(data[1:5], 'little')))
                 else:
-                    if numbers:
-                        assign(camera, b'af-windows', ('<<%d,%d,%d,%d>>' % window(whole, zoom, numbers)).encode())
-                    assign(camera, b'af-metering', b'windows' if numbers else b'auto')
-            sample = pull(sink, 15_000_000)
+                    view.command(data.decode())
+            sample = view.picture(.015)
             if not sample:
                 continue
             if len(lent) == LENT:
-                unref(sample)       # The window is behind. The next picture is newer.
+                view.unref(sample)      # The window is behind. The next picture is newer.
                 continue
-            buffer, places, part = buffer_of(sample), [], None
-            if not is_dmabuf(memory(buffer, 0)):
-                try:
-                    pixels = c.create_string_buffer(length_of(buffer))
-                    extract(buffer, 0, pixels, len(pixels))
-                finally:
-                    unref(sample)
-                pipe_out.write(pixels.raw)
+            pixels = view.pixels(sample)
+            if pixels:
+                view.unref(sample)
+                pipe_out.write(pixels)
                 pipe_out.flush()
                 continue
-            meta = video_meta(buffer)
-            for plane in (0, 1):
-                index, length, skip, start = c.c_uint(), c.c_uint(), c.c_size_t(), c.c_size_t()
-                if (not meta or not find(buffer, meta.contents.offset[plane], 1, index, length, skip)
-                        or part not in (None, memory(buffer, index))):
-                    raise RuntimeError('unexpected picture layout')
-                part = memory(buffer, index)
-                sizes(part, start, None)
-                places += [start.value + skip.value, meta.contents.stride[plane]]
             number = (number + 1) % 2**32
             lent[number] = sample
-            socket.send_fds(channel, [HEAD.pack(number, meta.contents.width, meta.contents.height, *places)], [fd_of(part)])
+            fd, *places = view.layout(sample)
+            socket.send_fds(channel, [HEAD.pack(number, *places)], [fd])
     finally:
-        for sample in lent.values():
-            unref(sample)
+        if view:
+            for sample in lent.values():
+                view.unref(sample)
         if pipe:
             state(pipe, 1)      # NULL
-        for thing in (camera, sink, bus, pipe):
+        if view:
+            view.close()
+        for thing in (bus, pipe):
             if thing:
                 release(thing)
         if err:

@@ -70,7 +70,7 @@ def upright():
     corner = bytes(255 * (x < 20 and y < 15) for y in range(30) for x in range(40))
     texture = photo.Gdk.MemoryTexture.new(40, 30, photo.Gdk.MemoryFormat.G8, photo.GLib.Bytes.new(corner), 40)
     for mirror, place in ((False, 7 * 30 + 22), (True, 32 * 30 + 22)):
-        view, snapshot = photo.finder.Finder(mirror), photo.Gtk.Snapshot()
+        view, snapshot = photo.finder.Finder(mirror, (40, 30)), photo.Gtk.Snapshot()
         view.show(texture)
         view.snapshot(snapshot, 30, 40)
         load = photo.Gdk.TextureDownloader.new(app.window.get_renderer().render_texture(snapshot.to_node(), None))
@@ -147,7 +147,7 @@ def finish(new):
             base[lens] = view, still
         same = [alike(a, b, of_lens) for a, b in zip(base[lens], (view, still or view))]
         far = [alike(a, b, 1) for a, b in zip(base[lens], (view, still or view))]
-        good = good and app.zoom == of_lens and rate >= 14 and (of_lens in (1, 10) or same[0] > far[0] and same[1] > far[1])
+        good = good and app.zoom_bar.zoom == of_lens and rate >= 14 and (of_lens in (1, 10) or same[0] > far[0] and same[1] > far[1])
         size += f' at {of_lens}x, {rate} per s, like the middle {same[0]:.2f} and {same[1]:.2f}, like the whole {far[0]:.2f} and {far[1]:.2f}'
     if mode == 'portrait' and lens == 'front':
         size += ' plain, ' + app.notice if app.session.plain else ' blurred'
@@ -228,9 +228,9 @@ def drive():
             settled[0] = len(results)
             factor, key = zooms[len(results)]
             if key:
-                app.zoom_keys[photo.ZOOMS.index(key)].emit('clicked')
+                app.zoom_bar.keys[photo.finder.ZOOMS.index(key)].emit('clicked')
             else:
-                app.set_zoom(factor)
+                app.zoom_bar.set(factor)
             hold[0] = time.monotonic()
             return True
         # 1.5 s of unbroken preview since the button

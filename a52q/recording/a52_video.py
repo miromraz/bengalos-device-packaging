@@ -11,6 +11,8 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, GLib, Gtk
 
+import camera_view
+import finder
 from frame_picker import FramePicker, pictures
 from media_review import Review
 import gst_run
@@ -34,6 +36,8 @@ class Video(Gtk.Application):
         self.inhibitor = 0
         self.shots = None
         self.photo_note = ''
+        self.finder = self.direct = None
+        self.next_zoom = 1
 
     def do_activate(self):
         if self.window:
@@ -82,6 +86,11 @@ class Video(Gtk.Application):
         body.append(self.hevc)
         self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        touch = Gtk.GestureClick()
+        touch.connect('released', self.aim)
+        self.picture.add_controller(touch)
+        self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens)
+        self.zoom_bar.pinch(self.picture, touch)
         self.status = Gtk.Label(label='Rear camera · Microphone off', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.button = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -98,7 +107,7 @@ class Video(Gtk.Application):
         controls = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
         controls.append(self.button)
         controls.append(self.shutter)
-        for widget in (self.picture, self.status, controls):
+        for widget in (self.picture, self.zoom_bar, self.status, controls):
             body.append(widget)
         self.library = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
         self.review = Review('Play last clip', 'Livi', 'org.sigxcpu.Livi.desktop')
@@ -315,6 +324,32 @@ class Video(Gtk.Application):
     def lapse_label(self):
         return '4× Hyperlapse' if self.hyperlapse is True else recorder.LAPSE_LABELS[self.hyperlapse]
 
+    def set_zoom(self, zoom):
+        if self.direct:
+            self.direct.magnify(zoom)
+            if self.finder.spot:
+                self.finder.spot = None
+                self.direct.focus(None)
+
+    def swap_lens(self, zoom):
+        self.next_zoom = zoom
+        other = 'main' if self.lens == 'wide' else 'wide'
+        self.camera.set_selected(tuple(recorder.CAMERAS).index(other))
+
+    def show_zoom(self):
+        """Gyro, Hyperlapse and slow motion have no zoom."""
+        self.zoom_bar.lens = self.lens
+        self.zoom_bar.set_visible(self.mode in ('preview', 'recording') and not self.gyro and not self.fps)
+        self.zoom_bar.fixed = self.mode == 'recording'
+        self.zoom_bar.keys[0].set_visible(self.lens in ('main', 'wide'))
+
+    def aim(self, _gesture, _presses, x, y):
+        """Focus and exposure follow the touched part, until it is touched again."""
+        if self.mode in ('preview', 'recording') and self.direct and self.finder.texture:
+            point = self.finder.touch(self.picture, x, y)
+            if point is not False:
+                self.direct.focus(point)
+
     def change_take(self, *_):
         if self.take.get_active():
             self.resolution.set_selected(0)
@@ -331,6 +366,9 @@ class Video(Gtk.Application):
         if self.gyro or self.fps:
             self.balance.set_selected(0)
         self.choices(self.mode in ('idle', 'preview'))
+        if self.gyro or self.fps:
+            self.zoom_bar.set(1)
+        self.show_zoom()
         if self.mode == 'preview' or (self.fps and self.mode == 'idle'):
             self.preview_status()
         elif self.mode == 'idle':
@@ -355,6 +393,10 @@ class Video(Gtk.Application):
     def change_camera(self, *_):
         self.resolution.set_model(Gtk.StringList.new(self.modes()))
         self.resolution.set_selected(0)
+        zoom, self.next_zoom = self.next_zoom, 1
+        self.direct = None
+        self.show_zoom()
+        self.zoom_bar.set(zoom)
         if self.mode == 'preview':
             self.halt()
             self.mode = 'refreshing'
@@ -395,7 +437,7 @@ class Video(Gtk.Application):
         return True
 
     def take_photo(self, *_):
-        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request():
+        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request(self.zoom_bar.zoom):
             self.shutter.set_sensitive(False)
             self.photo_note = 'Saving photo…'
 
@@ -454,27 +496,54 @@ class Video(Gtk.Application):
         self.shots = None
         if recording and self.fps:
             height = hfr.MODES[self.fps][0]
+        # A recording starts with the zoom of the preview. The other sizes show another part of the sensor.
+        same = self.direct and (recording or self.finder.size == recorder.MODES[height][:2])
+        whole = self.direct.whole if same else None
+        self.direct = None
+        if not recording or not self.gyro and not self.fps:
+            self.direct = camera_view.Direct(self.lend, self.lens, whole, self.zoom_bar.zoom)
+            self.finder = finder.Finder(self.lens == 'front', recorder.MODES[height][:2])
+        self.show_zoom()
         if recording and not self.fps and not self.gyro and not self.take.get_active():
             self.shots = recorder.VideoPhotos(height, self.lens, pictures(),
                                               lambda path: GLib.idle_add(self.photo_saved, path))
         threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
                                                   self.gyro, self.hyperlapse, self.take.get_active(), self.fps,
                                                   self.hevc.get_active() and self.lens != 'macro' and not self.gyro
-                                                  and not self.take.get_active())).start()
+                                                  and not self.take.get_active(), self.direct)).start()
+
+    def lend(self, picture):
+        self.frame = picture
+        GLib.idle_add(self.paint)
+
+    def paint(self):
+        """The camera's own picture, as soon as it is there"""
+        if isinstance(self.frame, camera_view.Picture) and self.mode in ('preview', 'recording'):
+            picture, self.frame = self.frame, None
+            self.finder.show(finder.direct(picture), picture)
+            if self.picture.get_paintable() != self.finder:
+                self.picture.set_paintable(self.finder)
+            self.begin()
+
+    def begin(self):
+        if self.first is None:
+            self.first = time.monotonic()
+            self.button.set_sensitive(True)
+            self.shutter.set_visible(self.shots is not None)
+            self.shutter.set_sensitive(True)
+            self.choices(self.mode == 'preview')
+            if self.mode == 'preview':
+                self.preview_status()
+            else:
+                self.display()
 
     def display(self):
-        if self.frame and self.mode in ('preview', 'recording'):
+        if isinstance(self.frame, bytes) and self.mode in ('preview', 'recording'):
             frame, self.frame = self.frame, None
             width, height = (144, 256) if len(frame) == gyro_record.SIZE else (288, 512)
             self.picture.set_paintable(Gdk.MemoryTexture.new(
                 width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(frame), width * 3))
-            if self.first is None:
-                self.first = time.monotonic()
-                self.button.set_sensitive(True)
-                self.shutter.set_visible(self.shots is not None)
-                self.shutter.set_sensitive(True)
-                self.choices(self.mode == 'preview')
-                self.preview_status()
+            self.begin()
         if self.mode == 'recording' and self.first is not None:
             elapsed = time.monotonic() - self.first
             detail = f'{self.lapse_label} · Silent' if self.hyperlapse else 'Microphone on'
@@ -496,7 +565,8 @@ class Video(Gtk.Application):
         videos.mkdir(mode=0o700, parents=True, exist_ok=True)
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
-    def worker(self, recording, height, point, camera, gyro, hyperlapse=False, take=False, fps=None, hevc=False):
+    def worker(self, recording, height, point, camera, gyro, hyperlapse=False, take=False, fps=None, hevc=False,
+               direct=None):
         output = error = None
         try:
             def frame(data):
@@ -504,7 +574,7 @@ class Video(Gtk.Application):
 
             if recording:
                 output = self.destination()
-                saved = recorder.record(output, height, 10 if take else 60, on_frame=frame, stop=self.stop,
+                saved = recorder.record(output, height, 10 if take else 60, on_frame=direct or frame, stop=self.stop,
                                         point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse,
                                         shots=self.shots, fps=fps, hevc=hevc)
                 if saved is False:
@@ -512,8 +582,8 @@ class Video(Gtk.Application):
                     error = 'Stopped before enough frames arrived to save a clip'
             else:
                 recorder.configure()
-                gst_run.run(recorder.source(height, point, camera=camera) + recorder.view(camera, height), 120,
-                            on_frame=frame, stop=self.stop)
+                gst_run.run(recorder.source(height, point, camera=camera, crop=direct.crop) +
+                            recorder.view(camera, height, True), 120, on_frame=direct, stop=self.stop)
         except recorder.InterruptedCapture:
             error = ('Silent original kept. Try Recover clip.' if hyperlapse or fps in hfr.SLOW
                      else 'Original kept with microphone audio. Try Recover clip.')
@@ -545,6 +615,9 @@ class Video(Gtk.Application):
             self.inhibitor = 0
         self.picture.set_paintable(None)
         self.frame = None
+        if self.finder:
+            self.finder.show(None)
+            self.finder.spot = None
         self.shutter.set_visible(False)
         shots, self.shots = self.shots, None
         if self.mode in ('switching', 'refreshing') and not error and not self.closing:
@@ -559,6 +632,7 @@ class Video(Gtk.Application):
             return
         self.mode = 'idle'
         self.button.remove_css_class('destructive-action')
+        self.show_zoom()
         self.button.set_label('Open camera')
         self.button.set_sensitive(True)
         self.choices(True)
