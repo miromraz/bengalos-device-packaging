@@ -35,9 +35,9 @@ def environment(fps, front=False):
                    LIBCAMERA_IPA_MODULE_PATH=str(runtime / 'ipa'), LIBCAMERA_IPA_PROXY_PATH=str(runtime))
     if (runtime / 'config').is_dir():
         env['LIBCAMERA_IPA_CONFIG_PATH'] = str(runtime / 'config')
-    # Main at 60 has stock's exposure, focus, tuning and noise reduction as ordinary video.
+    # At 60 the camera has stock's exposure, focus, tuning and noise reduction as ordinary video.
     # A library or service without that mode records as before.
-    if fps == 60 and not front:
+    if fps == 60:
         env.update(LIBCAMERA_CAMSS_USE='video', A52Q_TUNING_VARIANT='samsung', LIBCAMERA_CAMSS_TINTLESS='1')
     if front:
         env['LIBCAMERA_CAMSS_CAMERAS'] = 'front'
