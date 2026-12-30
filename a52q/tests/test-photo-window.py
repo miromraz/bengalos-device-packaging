@@ -149,7 +149,7 @@ def finish(new):
         good = size == (FULL[lens] if full else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
     if full:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
-        good = good and rate >= 14
+        good = good and rate >= 14 and not app.session.fallback
         size += f', {rate} per s before' + (f', focus at {app.point}' if app.point else '')
     if zooms:
         of_lens = zooms[len(results)][0]

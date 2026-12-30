@@ -278,22 +278,27 @@ def confirm(shot, camera, mode, w, h, settings):
     return exposure, frames, sensitivity(camera, shot.stdout, shot.stderr)
 
 
-def enlarge(w, h, zoom):
-    """GStreamer elements that cut out the middle and scale it to the full size, as the stock camera saves a zoomed photo."""
-    if zoom <= 1:
+def enlarge(w, h, zoom, to):
+    """GStreamer elements that cut out the middle and scale it to this size, as the stock camera saves a zoomed photo."""
+    if zoom <= 1 and to == (w, h):
         return []
     x, y = (round(size * (1 - 1 / zoom) / 4) * 2 for size in (w, h))
     return ['videocrop', f'left={x}', f'right={x}', f'top={y}', f'bottom={y}', '!', 'videoscale', 'method=lanczos',
-            'add-borders=false', 'n-threads=4', '!', f'video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1', '!']
+            'add-borders=false', 'n-threads=4', '!', f'video/x-raw,width={to[0]},height={to[1]},pixel-aspect-ratio=1/1', '!']
 
 
 def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1):
-    if (folder / 'still.bin').stat().st_size != w * h * 3 // 2:
+    to, size = (w, h), (folder / 'still.bin').stat().st_size
+    if size == w * h * 3 // 8:
+        # The full size in little light: like the stock camera we enlarge a normal photo.
+        # ponytail: lanczos on the CPU, the stock camera's image processor does this. Port that if the edges look worse.
+        w, h = w // 2, h // 2
+    elif size != w * h * 3 // 2:
         raise ValueError('incomplete NV12 picture')
     # libjpeg at quality 95 with 4:2:0 colour, as the stock camera
     subprocess.run(['/usr/bin/gst-launch-1.0', '-q', 'filesrc', 'location=still.bin',
                     f'blocksize={w * h * 3 // 2}', '!', 'rawvideoparse', 'format=nv12', f'width={w}',
-                    f'height={h}', '!', *enlarge(w, h, zoom), 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
+                    f'height={h}', '!', *enlarge(w, h, zoom, to), 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
                    cwd=folder, timeout=25, check=True, stdout=subprocess.DEVNULL,
                    pass_fds=() if image_fd is None else (image_fd,))
     if timings is not None:

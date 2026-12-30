@@ -102,12 +102,12 @@ class Capture(unittest.TestCase):
         self.assertTrue(self.session.press(self.output))
         return struct.unpack('=Q', self.camera.recv(8))[0]
 
-    def reply(self, stamp, log):
+    def reply(self, stamp, log, times=1):
         self.log.write(log.encode())
         self.log.flush()
         data = f'{stamp} {stamp} {stamp}\nExposureTime = 80001\n'.encode()
         with tempfile.TemporaryFile(dir=self.folder) as picture:
-            picture.write(bytes([128]) * (320 * 240 * 3 // 2))
+            picture.write(bytes([128]) * (320 * 240 * 3 // 2 * times))
             picture.flush()
             socket.send_fds(self.camera, [data], [picture.fileno()])
 
@@ -136,8 +136,12 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         assert client.recv(32) == frame[::-1]
 """], env=env, pass_fds=fds, check=True, timeout=5)
 
-    def test_preview_keeps_moving_without_raw(self):
-        self.session.camera = 'front'
+    def test_full_size_without_raw(self):
+        self.session.full = True
+        self.test_preview_keeps_moving_without_raw('main')
+
+    def test_preview_keeps_moving_without_raw(self, camera='front'):
+        self.session.camera = camera
         self.task = self.runner.submit(self.session.loop, self.pipe, self.log, self.frames.append,
                                        self.stop, self.worker)
         try:
@@ -247,6 +251,30 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         self.drain()
         self.assertEqual(self.saved, [None])
         self.assertFalse(self.output.exists())
+
+    def test_full_size(self):
+        """In good light the full sensor size, else a normal photo made larger. The first starts the camera again."""
+        self.session.full, self.session.mode = True, 'native'
+        self.session.core['size'] = lambda camera, mode: (640, 480) if mode == 'native' else (320, 240)
+        start = '[0:00:01.000000001] [7]  INFO ' + fixtures['METER'].strip() + '\n'
+        self.reply(self.start(), start + 'Native RAW 640x480 exposure 1 -> 1 lines\n' + start.replace('1]', '2]'), 4)
+        for count, output in enumerate((self.folder / 'small.jpg', None), 1):
+            for _ in range(200):
+                if len(self.saved) == count:
+                    break
+                time.sleep(.01)
+            if output:
+                self.assertIsNone(self.session.note)
+                self.assertTrue(self.session.press(output))
+                stamp, = struct.unpack('=Q', self.camera.recv(8))
+                self.reply(stamp, fixtures['THREE'][len(fixtures['METER']):])
+        self.drain()
+        self.assertEqual(self.saved, [self.output, self.folder / 'small.jpg'])
+        self.assertEqual(self.session.history.count('Stock 3A daemon, pipeline delay '), 1)
+        self.assertIn('enlarged', self.session.note)
+        for path in self.saved:
+            with Image.open(path) as image:
+                self.assertEqual(image.size, (640, 480))
 
     def test_repeat(self):
         self.reply(self.start(), fixtures['THREE'])

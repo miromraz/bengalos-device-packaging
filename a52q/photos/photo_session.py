@@ -75,9 +75,10 @@ class Session:
         self.complete = complete
         self.lock = threading.Lock()
         self.ready = self.busy = self.closed = False
-        # The full size of Main and Front needs another sensor mode, so a photo restarts the camera.
+        # The full size of Main and Front needs another sensor mode: the preview rests for about two seconds. In little
+        # light the camera takes a normal photo, and this makes it larger.
         self.full = self.mode == 'native' and camera in ('main', 'front')
-        self.fallback = self.full
+        self.fallback = False
         self.channel = None
         self.details = {}
         self.history = ''
@@ -122,8 +123,12 @@ class Session:
         (w, h), orientation = self.core['size'](camera, mode), self.core['CAMERAS'][camera][5]
         with raw:
             self.note = None
+            taken = mode, w, h
+            if self.full and os.fstat(raw.fileno()).st_size == w * h * 3 // 8:
+                taken = 'photo', w // 2, h // 2
+                self.note = f'Saved. Little light: enlarged from {round(w * h / 4e6)} MP'
             try:
-                exposure, count, measured = self.core['confirm'](shot, camera, mode, w, h, settings)
+                exposure, count, measured = self.core['confirm'](shot, camera, *taken, settings)
             except ValueError:
                 # After a failed merge the camera hands over a plainer picture. That beats losing the photo.
                 if not re.search(r' photo: .*taking (?:one frame|the first|the picture without HDR)', shot.stderr):
@@ -132,7 +137,7 @@ class Session:
                 exposure, count = int(re.search(r'^[ \t]*ExposureTime = (\d+)$', shot.stdout, re.M)[1]), 1
                 measured = self.core['sensitivity'](camera, shot.stdout, shot.stderr)
             self.details.update(frames=count, exposure=exposure)
-            if os.fstat(raw.fileno()).st_size != w * h * 3 // 2:
+            if os.fstat(raw.fileno()).st_size != taken[1] * taken[2] * 3 // 2:
                 raise ValueError('wrong image size')
             output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if shutil.disk_usage(self.folder).free < w * h * 3:
@@ -167,11 +172,10 @@ class Session:
                     env.update(LD_LIBRARY_PATH=f'{LIB}:{RUNTIME}', LIBCAMERA_IPA_MODULE_PATH=str(LIB / 'ipa'),
                                LIBCAMERA_CAMSS_IPE_PREVIEW='0', LIBCAMERA_LOG_NO_COLOR='1',
                                LIBCAMERA_CAMSS_FRAME_DURATION='1', GST_REGISTRY_FORK='no')
+                    env.update(LIBCAMERA_CAMSS_PHOTO_SESSION=self.mode,
+                               LIBCAMERA_CAMSS_SNAPSHOT_FD=str(child.fileno()))
                     if self.full:
-                        env.pop('LIBCAMERA_A52Q_IPE', None)      # no still here
-                    else:
-                        env.update(LIBCAMERA_CAMSS_PHOTO_SESSION=self.mode,
-                                   LIBCAMERA_CAMSS_SNAPSHOT_FD=str(child.fileno()))
+                        env['LIBCAMERA_CAMSS_FULL_SIZE'] = 'native'
                     if (LIB / 'libgstlibcamera.so').is_file():
                         # Ours before the system's. Kept between starts, as listing all plugins takes 0.6 s.
                         CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -251,7 +255,7 @@ class Session:
                 if hello and not self.fallback:
                     self.ready = True
                 elif not self.fallback and last - first_rgb >= 1:
-                    if self.camera == 'main' or not self.restart:
+                    if self.camera == 'main' and not self.full or not self.restart:
                         raise RuntimeError(f'no {self.camera} RAW stream')
                     # Keep using PIX. Only a future tap may request a cold
                     # shot. Never retry a shot after accepting its press.
@@ -279,10 +283,13 @@ class Session:
                 raise
             self.details.update(first=first, last=final, received=time.monotonic_ns())
             shot = SimpleNamespace(stdout=metadata, stderr=self.history + tail)
-            # Retain startup confirmations and any daemon failure, never an old merge.
-            self.history = '\n'.join(line for line in shot.stderr.splitlines() if ' photo: ' not in line and any(
-                key in line for key in ('Stock tuning ', 'Stock 3A daemon', '3A converged after ',
-                                        'using the built-in AE', 'Lens to ', 'ERROR', 'FATAL'))) + '\n'
+            # Retain startup confirmations and any daemon failure, never an old merge. A photo of the full size starts
+            # the camera again, so without their times and once.
+            self.history = '\n'.join(dict.fromkeys(
+                re.sub(r'^\[[^]]*\] \[\d+\] *', '', line) for line in shot.stderr.splitlines()
+                if ' photo: ' not in line and any(
+                    key in line for key in ('Stock tuning ', 'Stock 3A daemon', '3A converged after ',
+                                            'using the built-in AE', 'Lens to ', 'ERROR', 'FATAL')))) + '\n'
             self.pending = future = worker.submit(self.publish, raw, shot, self.request)
 
 
