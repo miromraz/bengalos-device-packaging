@@ -20,6 +20,7 @@ from media_review import Review, shutter_keys
 
 SESSION = Path(__file__).with_name('session').is_dir()
 if SESSION:
+    import filters
     import finder
     import photo_session
     import portrait
@@ -144,12 +145,14 @@ class Photo(Gtk.Application):
         self.finder = finder.Finder() if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, flash=0)
+        self.options = dict(shape='3:4', timer=0, grid=False, flash=0, filter=None, strength=10)
         try:
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
                 self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True,
-                                    flash=max(0, min(2, int(stored.get('flash', 0)))))
+                                    flash=max(0, min(2, int(stored.get('flash', 0)))),
+                                    filter=stored['filter'] if stored.get('filter') in filters.names() else None,
+                                    strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
         except (OSError, ValueError, KeyError, TypeError, NameError):
             pass
 
@@ -271,7 +274,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines and flash. The choice is kept."""
+        """Shape, timer, grid lines, flash and filter. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         self.option_keys = {}
         for row, (name, title, values, labels) in enumerate((
@@ -290,8 +293,25 @@ class Photo(Gtk.Application):
                 self.option_keys[name, value] = key
             grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
             grid.attach(keys, 1, row, 1, 1)
+        names = [None, *filters.names()]
+        if names[1:]:
+            self.filter = Gtk.DropDown.new_from_strings(['None', *names[1:]])
+            self.filter.set_selected(names.index(self.options['filter']))
+            self.strong = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, filters.STRONGEST, 1)
+            self.strong.update_property([Gtk.AccessibleProperty.LABEL], ['Filter strength'])
+            self.strong.set_round_digits(0)
+            self.strong.set_draw_value(True)
+            self.strong.set_value_pos(Gtk.PositionType.RIGHT)
+            self.strong.set_size_request(144, 42)
+            self.strong.set_value(self.options['strength'])
+            self.strong.set_sensitive(self.options['filter'] is not None)
+            for widget, signal in ((self.filter, 'notify::selected'), (self.strong, 'value-changed')):
+                widget.connect(signal, self.choose_filter, names)
+            for row, (title, widget) in enumerate((('Filter', self.filter), ('Strength', self.strong)), 4):
+                grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
+                grid.attach(widget, 1, row, 1, 1)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines and flash'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, flash and filter'])
         menu.get_popover().connect('show', self.show_flash)
         return menu
 
@@ -327,18 +347,34 @@ class Photo(Gtk.Application):
     def choose(self, key, name, value):
         if not key.get_active():
             return
-        self.options[name] = value
-        try:
-            OPTIONS.parent.mkdir(parents=True, exist_ok=True)
-            OPTIONS.write_text(json.dumps(self.options))
-        except OSError as error:
-            print(f'Options not kept: {error.strerror}', flush=True)
+        self.keep_options({name: value})
         self.cancel()
         if self.session and self.session.direct:
             if self.spot and name == 'shape':
                 self.spot = self.point = None
                 self.session.focus(None)
             self.shape()
+
+    def keep_options(self, changed):
+        self.options.update(changed)
+        try:
+            OPTIONS.parent.mkdir(parents=True, exist_ok=True)
+            OPTIONS.write_text(json.dumps(self.options))
+        except OSError as error:
+            print(f'Options not kept: {error.strerror}', flush=True)
+
+    def choose_filter(self, *args):
+        name = args[-1][self.filter.get_selected()]
+        self.keep_options(dict(filter=name, strength=round(self.strong.get_value())))
+        self.strong.set_sensitive(name is not None)
+        self.show_tone()
+
+    def look(self):
+        """What changes the colours: Pro's tone, or the filter in the modes where the stock camera has it"""
+        if self.capture_mode == 'pro':
+            return self.tone
+        if SESSION and self.options['filter'] and self.capture_mode in ('photo', None):
+            return filters.Filter(self.options['filter'], self.options['strength'])
 
     def shape(self):
         """The viewfinder shows the part that the photo will have."""
@@ -468,7 +504,8 @@ class Photo(Gtk.Application):
 
     def show_tone(self):
         if self.session:
-            self.session.tables = self.tone.tables if self.capture_mode == 'pro' and self.tone != pro.Tone() else None
+            look = self.look()
+            self.session.tables = None if look == pro.Tone() else getattr(look, 'tables', look)
 
     def reset_tone(self):
         self.tone = pro.Tone()
@@ -529,7 +566,7 @@ class Photo(Gtk.Application):
                 self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
             return
         path = destination(self.camera, self.capture_mode)
-        if self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}')):
+        if self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), self.look()):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
             self.pulled = True
             self.mode = 'processing'
@@ -578,7 +615,7 @@ class Photo(Gtk.Application):
 
     def shoot(self):
         if self.mode == 'preview':
-            self.capture_tone = self.tone if self.capture_mode == 'pro' else None
+            self.capture_tone = self.look()
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
@@ -787,7 +824,7 @@ class Photo(Gtk.Application):
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
                 if self.session and self.session.fallback:
-                    hint += ' · Camera restarts for photo'
+                    hint += ' · Camera restarts for photo' + ', without the filter' * (self.look() is not None)
                 self.status.set_text((self.notice or hint) if fresh else 'Waiting for preview…')
         return True
 

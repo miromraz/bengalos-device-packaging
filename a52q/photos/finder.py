@@ -31,7 +31,8 @@ def camera_colours():
 def picture(channel, data, fd, tables=None):
     """
     A texture of a picture that the camera lends. The graphics driver wants rows of a multiple of 64 bytes and the
-    camera has 1440, so this copies once. The buffer goes back at once. tables: Pro's tone for brightness and colour.
+    camera has 1440, so this copies once. The buffer goes back at once. tables: Pro's tone for brightness and colour, or
+    a filter.
     """
     number, width, height, *planes = HEAD.unpack(data)
     try:
@@ -43,6 +44,8 @@ def picture(channel, data, fd, tables=None):
     finally:
         os.close(fd)
         channel.send(b'\0' + number.to_bytes(4, 'little'))
+    if hasattr(tables, 'show'):
+        return tables.show(copy, width, height, planes)
     if tables:
         copy = copy[:planes[2]].translate(tables[0]) + copy[planes[2]:].translate(tables[1])
     make = Gdk.MemoryTextureBuilder()

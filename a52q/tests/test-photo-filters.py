@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The colour filters against the same sums on the processor. With a display also the picture for the window."""
+import importlib.util
+import math
+import random
+import tempfile
+from pathlib import Path
+
+import gi
+gi.require_version('Gdk', '4.0')
+gi.require_version('Gtk', '4.0')
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+spec = importlib.util.spec_from_file_location('filters', Path(__file__).resolve().parents[1] / 'photos/filters.py')
+filters = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(filters)
+W, H = 90, 48      # rows that are no multiple of four
+
+
+def bend(r, g, b):
+    return [round(255 * (r / 63) ** .7), round((g + b) * 2.02), round(255 - b * 4.04)]
+
+
+table = bytearray(512 * 512 * 3)
+for blue in range(64):
+    for green in range(64):
+        for red in range(64):
+            at = ((blue // 8 * 64 + green) * 512 + blue % 8 * 64 + red) * 3
+            table[at:at + 3] = bytes(bend(red, green, blue))
+
+
+def filtered(y, u, v, level):
+    clip = lambda x: min(1, max(0, x))
+    u, v = u - 128 / 255, v - 128 / 255
+    rgb = [clip(y + 1.402 * v), clip(y - .344136 * u - .714136 * v), clip(y + 1.772 * u)]
+    x, z = (min(max(.5 / 512 + 63.5 / 512 * c, .001), .123) * 512 - .5 for c in rgb[:2])
+    blue, out = min(max(rgb[2], .01), .99) * 63, [0, 0, 0]
+    for tile, part in ((math.floor(blue), 1 - blue % 1), (math.ceil(blue), blue % 1)):
+        for column, row, weight in ((0, 0, (1 - x % 1) * (1 - z % 1)), (1, 0, x % 1 * (1 - z % 1)),
+                                    (0, 1, (1 - x % 1) * (z % 1)), (1, 1, x % 1 * (z % 1))):
+            at = ((tile // 8 * 64 + int(z) + row) * 512 + tile % 8 * 64 + int(x) + column) * 3
+            for c in range(3):
+                out[c] += part * weight * table[at + c] / 255
+    return [a + (b - a) * level / 10 for a, b in zip(rgb, out)]
+
+
+def luma(rgb):
+    return .299 * rgb[0] + .587 * rgb[1] + .114 * rgb[2]
+
+
+random.seed(1)
+# Even areas of colour, so that the way chroma is spread does not count
+blocks = [[random.randbytes(3) for _ in range(W // 6)] for _ in range(H // 6)]
+picture = bytearray(W * H * 3 // 2)
+for y in range(H):
+    for x in range(W):
+        picture[y * W + x] = blocks[y // 6][x // 6][0]
+for y in range(H // 2):
+    for x in range(W // 2):
+        picture[W * H + y * W + 2 * x:W * H + y * W + 2 * x + 2] = blocks[y // 3][x // 3][1:]
+
+with tempfile.TemporaryDirectory() as folder:
+    filters.FOLDER = Path(folder)
+    assert filters.names() == []
+    pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(table)), GdkPixbuf.Colorspace.RGB, False, 8, 512, 512, 1536)
+    pixbuf.savev(folder + '/vivid_cool.sel', 'png', [], [])
+    assert filters.names() == ['Cool']
+    for level in (0, 4, 10):
+        photo = Path(folder) / 'still.bin'
+        photo.write_bytes(picture)
+        filters.Filter('Cool', level).apply_nv12(photo, W, H)
+        got, worst = photo.read_bytes(), 0
+        for row, line in enumerate(blocks):
+            for column, (y, u, v) in enumerate(line):
+                rgb = filtered(y / 255, u / 255, v / 255, level)
+                light = luma(rgb)
+                want = light, (rgb[2] - light) / 1.772 + 128 / 255, (rgb[0] - light) / 1.402 + 128 / 255
+                x, down = column * 6 + 2, row * 6 + 2
+                at = W * H + down // 2 * W + x
+                worst = max(worst, *(abs(a - min(255, max(0, b * 255)))
+                                     for a, b in zip((got[down * W + x], got[at], got[at + 1]), want)))
+        print(f'strength {level}: at most {worst:.2f} of 255 off')
+        assert worst <= 1.5
+    try:
+        filters.Filter('Cool').apply_nv12(photo, W, H + 2)
+        raise SystemExit('a wrong size was taken')
+    except ValueError:
+        pass
+    filters.Filter('Cool').apply_nv12(photo, 2 * W, 2 * H)      # a full size photo in little light
+    if Gtk.init_check():
+        shown = [filters.Filter('Cool').show(bytes(picture), W, H, (0, W, W * H, W)) for _ in range(3)]
+        load = Gdk.TextureDownloader.new(shown[1])
+        load.set_format(Gdk.MemoryFormat.R8G8B8A8)
+        data, row = load.download_bytes()
+        data = data.get_data()
+        y, u, v = blocks[2][3]
+        want = filtered(y / 255, u / 255, v / 255, 10)
+        got = data[14 * row + 20 * 4:14 * row + 20 * 4 + 3]
+        print('window:', [round(c * 255) for c in want], list(got))
+        assert all(abs(a - 255 * min(1, max(0, b))) <= 2 for a, b in zip(got, want))
+        del shown, load
+        assert [len(own.free) for own in filters.idle] == [3]
+print('PASS')

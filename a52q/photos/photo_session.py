@@ -172,12 +172,12 @@ class Session:
             self.busy = True
             return True
 
-    def hold(self, name):
+    def hold(self, name, tone=None):
         """The shutter is held down: take a burst until release(). name(1), name(2) and so on say where to."""
         with self.lock:
             if self.closed or self.busy or not self.ready or self.full or self.mode not in ('photo', 'native'):
                 return False
-            self.request = (time.monotonic_ns(),)
+            self.request = time.monotonic_ns(), tone
             self.note, self.count, self.burst = None, 0, Burst(name)
             self.details = dict(zoom=self.zoom, shape=self.shape)
             self.busy = True
@@ -202,7 +202,7 @@ class Session:
             burst.dark, burst.until = True, 0
         self.count += 1
         burst.saves.append(worker.submit(self.store, raw, burst.name(self.count), dict(self.details), exposure, iso,
-                                         burst.when + timedelta(microseconds=(first - burst.first) // 1000)))
+                                         burst.when + timedelta(microseconds=(first - burst.first) // 1000), self.request[1]))
 
     def burst_over(self):
         burst, self.burst = self.burst, None

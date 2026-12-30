@@ -12,6 +12,8 @@ shapes: every shape, both angles of Front and the timer. The JPEG must have Sams
 more so than the sensor's whole picture.
 burst: the shutter pulled down for 2 s with every camera, then a usual photo. Ten a second as on stock, all of the full size
 and equally bright. Samsung takes no burst in the dark, then one photo each is right.
+filter: Main without a filter, in grey with full and half strength, Warm, Front and a burst in grey. The viewfinder must follow at once
+and the JPEG must have the same colours.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
@@ -24,8 +26,8 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -59,11 +61,16 @@ shapes = [('9:16', None, '4624,2604'), ('1:1', None, '3472,3472'), ('Full', 2, '
     if sys.argv[1] == 'shapes' else []
 if shapes:
     plan = [('main', 'photo')] * 3 + [('main', None), ('wide', None), ('macro', None)] + [('front', 'photo')] * 2
-bursts = 4 if sys.argv[1] == 'burst' else 0
+bursts = range(4) if sys.argv[1] == 'burst' else ()
 if bursts:
     plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('macro', None), ('main', 'photo')]
     # The list of plugins, which a phone in use has. Front is enlarged by GStreamer.
     subprocess.run(['gst-inspect-1.0', 'videoscale'], stdout=subprocess.DEVNULL, check=True, timeout=60)
+# Filter, strength, how much colour is left
+looks = [(None, 10, 1), ('Grayscale', 10, 0), ('Grayscale', 5, .5), ('Warm', 10, None), ('Grayscale', 10, 0), ('Grayscale', 10, 0)] \
+    if sys.argv[1] == 'filter' else []
+if looks:
+    plan, bursts = [('main', 'photo')] * 4 + [('front', 'photo')] + [('main', 'photo')], [5]
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
 photo.OPTIONS.unlink(missing_ok=True)
@@ -126,6 +133,23 @@ def drawn(size, top, height):
     return [v for y in range(height) for v in data[y * stride:y * stride + 90]]
 
 
+def colours(source):
+    """The mean colour of the viewfinder or of a JPEG and how colourful it is, 0 to 255"""
+    if isinstance(source, Path):
+        data = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', source, '-vf', 'scale=24:32:flags=area', '-pix_fmt', 'rgb24',
+                                        '-f', 'rawvideo', '-'], timeout=20)
+        spots = [data[i:i + 3] for i in range(0, len(data), 3)]
+    else:
+        load = photo.Gdk.TextureDownloader.new(source)
+        load.set_format(photo.Gdk.MemoryFormat.R8G8B8)
+        data, stride = load.download_bytes()
+        data = data.get_data()
+        # Means of 8 x 8 against the noise
+        spots = [[sum(data[(y + k) * stride + 3 * x + c:(y + k) * stride + 3 * x + 24 + c:3][i] for k in range(8) for i in range(8)) / 64
+                  for c in range(3)] for y in range(22, 1058, 45) for x in range(22, 1418, 45)]
+    return [sum(s[c] for s in spots) / len(spots) for c in range(3)], sum(max(s) - min(s) for s in spots) / len(spots)
+
+
 def close(one, other):
     a, b = sum(one) / len(one), sum(other) / len(other)
     spread = (sum((p - a)**2 for p in one) * sum((q - b)**2 for q in other))**.5
@@ -169,6 +193,16 @@ def live(self, head, pixels, real=photo.portrait.Live.__call__):
 photo.portrait.Live.__call__ = live
 
 
+def drew(self, *args, real=photo.filters.Filter.show):
+    start = time.monotonic()
+    out = real(self, *args)
+    took.append(time.monotonic() - start)
+    return out
+
+
+photo.filters.Filter.show = drew
+
+
 def files():
     return set(folder.glob('*.jpg'))
 
@@ -180,14 +214,14 @@ def finish(new):
     late = [b - a for a, b in zip(frames, frames[1:]) if b > shot[0]]
     good = len(new) == 1
     size = 'nothing saved'
-    burst = len(results) < bursts and sorted(new)
+    burst = len(results) in bursts and sorted(new)
     if burst:
         levels = [sum(saved(f)) / 768 for f in burst]
         sizes = {subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f],
                                          text=True, timeout=12).strip() for f in burst}
         dark = 'dark' in app.session.note
         good = (len(new) == app.session.count and [f.stem[-3:] for f in burst] == [f'-{n:02}' for n in range(1, len(new) + 1)] and
-                max(levels) - min(levels) < 8 and (len(new) == 1 if dark else len(new) >= 16) and
+                max(levels) - min(levels) < 8 and (len(new) == 1 if dark else len(new) >= (12 if looks else 16)) and
                 sizes == {(SIZE[mode] if lens == 'main' else OTHER[lens])})
         size = f'burst of {len(new)}, {" ".join(sizes)}, level {min(levels):.0f} to {max(levels):.0f}'
     elif good:
@@ -199,6 +233,19 @@ def finish(new):
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = good and rate >= 14 and not app.session.fallback
         size += f', {rate} per s before' + (f', focus at {app.point}' if app.point else '')
+    if looks and good:
+        name, strength, left = looks[len(results)]
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        (view, vivid), (still, bright) = shown[0], colours(min(new))
+        if not results:
+            base['colour'] = vivid, bright
+        away = max(abs(a - b) for a, b in zip(view, still))
+        good = rate >= 14 and away < 15 and (left is None or all(abs(a - left * b) < 3 for a, b in zip((vivid, bright), base['colour'])))
+        size += (f' {name} {strength}, {rate} per s, colour {vivid:.1f} and {bright:.1f}, viewfinder {" ".join(f"{v:.0f}" for v in view)},'
+                 f' photo {" ".join(f"{v:.0f}" for v in still)}')
+        if took:
+            size += f', {sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture'
+        took.clear()
     if zooms:
         of_lens = zooms[len(results)][0]
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
@@ -315,8 +362,15 @@ def drive():
                 app.zoom_bar.keys[key].emit('clicked')
             hold[0] = time.monotonic()
             return True
+        if looks and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            name, strength, _ = looks[len(results)]
+            app.strong.set_value(strength)
+            app.filter.set_selected(photo.filters.names().index(name) + 1 if name else 0)
+            hold[0] = time.monotonic()
+            return True
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or shapes) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
+        if (zooms or full or shapes or looks) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             app.lens.set_selected(index[lens, mode])
@@ -337,12 +391,12 @@ def drive():
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
             if mode == 'portrait':
                 app.blur.set_value(7)
-            shown[0] = grey(app.frame[1]) if zooms else None
+            shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks else None
             if shapes:
                 height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
                 shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)
             shot = time.monotonic(), files()
-            if len(results) < bursts:
+            if len(results) in bursts:
                 app.pull(SimpleNamespace(set_state=lambda state: None), 0, 90)
                 assert app.pulled and app.mode == 'processing'
                 return True
