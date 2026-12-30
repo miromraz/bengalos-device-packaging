@@ -264,6 +264,8 @@ For terminal capture choose a new name each time.
 ~/.local/bin/a52-photo --mode pro --ev 1 brighter.jpg
 ~/.local/bin/a52-photo --mode night night.jpg
 ~/.local/bin/a52-photo --mode hdr hdr.jpg
+~/.local/bin/a52-photo --camera front --mode night selfie.jpg
+~/.local/bin/a52-photo --camera wide --mode hdr window.jpg
 ~/.local/bin/a52-photo --mode pro --shutter 100 --iso 400 --focus 1 --kelvin 6500 pro.jpg
 ```
 
@@ -271,7 +273,9 @@ On 27 December 2026 the Main and Front full-resolution files decoded after a nor
 
 On the September system Main Photo combined five frames from the command line. After a normal reboot the GTK Night shutter combined twelve frames. Both saved 4624 × 3468 JPEGs at 250.33 ms per frame. Shadows were still nearly black. This test used temporary storage and simulated window focus.
 
-On the December system, the [HDR shutter](photos/a52_photo.py) saved a 4624 × 3468 JPEG from six frames with a 20.023 ms reference exposure. The test used the installed GTK app on a headless display with simulated window focus. Only HDR requests three frames of delay for sensor settings. The command checks the capture order and completed merge. It refuses to save an ordinary fallback as HDR. Low-light HDR and image quality against Android remain open.
+On the December system, the [HDR shutter](photos/a52_photo.py) saved a 4624 × 3468 JPEG from six frames with a 20.023 ms reference exposure. The test used the installed GTK app on a headless display with simulated window focus. Only HDR requests three frames of delay for sensor settings. The command checks the capture order and completed merge. It refuses to save an ordinary fallback as HDR. Image quality against Android remains open.
+
+Since 30 December Night and HDR also work on Front and Ultra-wide, and HDR on Macro, as Samsung's app offers them. Night merges twelve frames. HDR merges three or five normal frames and adds one or two of other brightness, on Front a single dark one. The [window test](tests/test-photo-window.py) (`other-hdr`) saved all five with the viewfinder running. In a dim room HDR cut the clipped area from 0.57 to 0.19% on Ultra-wide and from 0.68 to 0.32% on Macro. Night lowered the noise by 30% on Ultra-wide and to a third on Front. There is no matching photo from Samsung's app yet. This needs the camera library and the merge helper of the same day. An older library refuses these modes.
 
 The private December helper is selected by a service drop-in named `50-a52q-hdr.conf` under `/usr/lib/systemd/system/a52q-mf@.service.d/`. The app shows HDR only when that file exists. The public package does not include this helper or its vendor libraries.
 

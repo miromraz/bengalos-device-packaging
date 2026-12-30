@@ -39,7 +39,12 @@ CHOICES = (('Main Photo · 16 MP', 'main', 'photo'),
            ('Front · 32 MP', 'front', None))
 HDR_SERVICE = Path('/usr/lib/systemd/system/a52q-mf@.service.d/50-a52q-hdr.conf')
 if HDR_SERVICE.is_file():
-    CHOICES += (('Main HDR · 16 MP', 'main', 'hdr'),)
+    CHOICES += (('Main HDR · 16 MP', 'main', 'hdr'),
+                ('Front Night · 8 MP', 'front', 'night'),
+                ('Front HDR · 8 MP', 'front', 'hdr'),
+                ('Ultra-wide Night · 12 MP', 'wide', 'night'),
+                ('Ultra-wide HDR · 12 MP', 'wide', 'hdr'),
+                ('Macro HDR · 5 MP', 'macro', 'hdr'))
 if SESSION and (portrait.ROOT / 'h/portrait').is_file():
     CHOICES += (('Main Portrait · 16 MP', 'main', 'portrait'),)
 if SESSION and (portrait.FRONT_ROOT / 'h/front').is_file():

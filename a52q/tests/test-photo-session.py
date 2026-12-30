@@ -73,7 +73,7 @@ class Capture(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.saved = []
         self.session = live.Session('main', 'photo', None, self.saved.append)
-        self.session.core['PHOTO_SIZE'] = (320, 240)
+        self.session.core['size'] = lambda camera, mode: (320, 240)
         self.session.folder = self.folder
         self.session.channel, self.camera = socket.socketpair(type=socket.SOCK_SEQPACKET)
         self.addCleanup(self.camera.close)

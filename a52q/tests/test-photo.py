@@ -6,6 +6,7 @@ from datetime import datetime
 from io import BytesIO, StringIO
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tempfile
@@ -48,6 +49,11 @@ HDR photo: type 0x0a2, EV 0 of 20.0238 ms, gain 10, EV -3 of 10.01 ms, gain 2.5,
 """ + ''.join(f'HDR photo: raw {i}, frame {i*3}, EV {ev}: {i*50} ms, level 10, 1 of the first\n'
              for i, ev in enumerate((0, 0, 0, 0, 0, 0, -3))) +
            'HDR photo: merged in 800 ms\nHDR photo: finished 6000 ms after its first frame\n')
+
+
+# Front's library takes one short exposure besides the merged picture.
+FRONT_HDR = re.sub(r', EV 1 of [0-9.]+ ms, gain 20', '', re.sub(r'HDR photo: raw [35].*\n', '', HDR)).replace(
+    'raw 4, frame 12', 'raw 3, frame 9')
 
 
 class Photo(unittest.TestCase):
@@ -99,12 +105,12 @@ class Photo(unittest.TestCase):
         with patch.dict(capture.__globals__, RUNTIME=self.root):
             with self.assertRaisesRegex(ValueError, 'runtime'):
                 capture('main', self.target)
-        for mode in ('photo', 'night', 'hdr'):
-            for lens in ('front', 'wide', 'macro'):
-                if (lens, mode) == ('front', 'photo'):
-                    continue
-                with self.assertRaisesRegex(ValueError, 'main camera'):
-                    capture(lens, self.target, mode=mode)
+        for lens, mode in (('front', 'pro'), ('wide', 'photo'), ('wide', 'pro'), ('macro', 'photo'),
+                           ('macro', 'night'), ('macro', 'pro')):
+            with self.assertRaisesRegex(ValueError, f'{lens} camera has only'):
+                capture(lens, self.target, mode=mode)
+        with self.assertRaisesRegex(ValueError, 'Main Photo'):
+            capture('front', self.target, mode='photo', ev=1)
 
         def short(folder, camera, mode, w, h):
             (folder / 'still.bin').write_bytes(b'x')
@@ -193,6 +199,25 @@ class Photo(unittest.TestCase):
                     self.assertEqual(env['A52Q_TUNING_VARIANT'], 'samsung')
                     self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
                     self.assertEqual(env['LIBCAMERA_CAMSS_PHOTO'], 'auto')
+                    self.assertEqual((self.root / 'mode.yaml').read_text(), 'frames:\n  - 0:\n      HdrMode: 0\n')
+
+            # Night and HDR through the same service
+            for other, hdr, logs in (('night', 4, ((NIGHT, 12), (THREE.replace('053', kind).replace('3 f', f'{count} f'),
+                                                                count))),
+                                     ('hdr', 2, ((FRONT_HDR, 4) if lens == 'front' else (HDR, 6),
+                                                 (path + SINGLE, 1)))):
+                for log, count in logs if other in tool['MODES'][lens] else ():
+                    us = 20023 if count in (4, 6) else 250330 if count == 12 else 80001
+                    shot = subprocess.CompletedProcess([], 0, f'ExposureTime = {us}\n', tuning + log)
+                    with self.subTest(lens=lens, mode=other, count=count), \
+                            patch('subprocess.run', return_value=shot) as cam:
+                        self.assertEqual(acquire(self.root, lens, other, *size)[:2], (us, count))
+                        env = cam.call_args.kwargs['env']
+                        self.assertEqual(env['LIBCAMERA_CAMSS_CAMERAS'], name)
+                        self.assertEqual(env['LIBCAMERA_CAMSS_SENSOR_DELAYS'], '3,3')
+                        self.assertNotIn('LIBCAMERA_CAMSS_3A_SOCKET', env)
+                        self.assertEqual((self.root / 'mode.yaml').read_text(),
+                                         f'frames:\n  - 0:\n      HdrMode: {hdr}\n')
 
     def test_modes(self):
         runtime = self.runtime()
@@ -259,6 +284,9 @@ class Photo(unittest.TestCase):
             tool['confirmed_frames']('night', HDR.replace('3, gain 3', '2, gain 2'), 20023)
         with self.assertRaises(ValueError):
             tool['confirmed_frames']('photo', HDR, 20023)
+        for camera, log in (('front', HDR), ('front', LOW_HDR), ('main', FRONT_HDR), ('wide', FRONT_HDR)):
+            with self.subTest(camera=camera), self.assertRaises(ValueError):
+                tool['confirmed_frames']('hdr', log, 20023, camera)
 
     def test_reject_unconfirmed(self):
         runtime = self.runtime()
@@ -279,7 +307,7 @@ class Photo(unittest.TestCase):
                     capture('main', self.target, mode='night')
                 cam.assert_called_once()
                 self.assertEqual(list(self.root.iterdir()), [runtime])
-        for log in (THREE.replace('finished', 'failed'), THREE.replace('053', '055'),
+        for log in (THREE.replace('finished', 'failed'), THREE.replace('053', '055'), HDR,
                     THREE + ICP, THREE + 'taking one frame', SINGLE.replace(ICP, ''),
                     SINGLE.replace('000', '053'), SINGLE + 'using the built-in AE and AWB'):
             with self.subTest(log=log), self.assertRaises(ValueError):

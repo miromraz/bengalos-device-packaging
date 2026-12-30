@@ -119,9 +119,7 @@ class Session:
     def publish(self, raw, shot, request):
         stamp, when, output, tone = request
         camera, mode, settings = self.camera, self.mode, self.settings
-        _, _, _, w, h, orientation = self.core['CAMERAS'][camera]
-        if mode != 'native':
-            w, h = self.core['FRONT_SIZE' if camera == 'front' else 'PHOTO_SIZE']
+        (w, h), orientation = self.core['size'](camera, mode), self.core['CAMERAS'][camera][5]
         with raw:
             self.note = None
             try:

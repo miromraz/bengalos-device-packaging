@@ -2,6 +2,7 @@
 
 main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
 other: Front, Ultra-wide and Macro.
+other-hdr: their HDR and Night modes, with the type the light asks for.
 full: Main 64 MP, once more at a touched point, and Front 32 MP, with the full preview.
 portrait: Portrait in the middle, at a touched point, then Photo.
 zoom: Main at 1×, 2× and 10×, Ultra-wide from its button, then twice as near with two fingers, back to Main at 4×. The preview
@@ -18,8 +19,8 @@ import sys
 import tempfile
 import time
 
-if sys.argv[1:] not in (['main'], ['other'], ['portrait'], ['front'], ['zoom'], ['full']):
-    raise SystemExit('usage: test-photo-window.py main|other|portrait|front|zoom|full')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -34,6 +35,8 @@ OTHER = {'front': '3264,2448', 'wide': '4000,3000', 'macro': '2576,1932'}
 main = sys.argv[1] == 'main'
 plan = [('main', m) for m in ('photo', 'photo', 'night', 'hdr', 'pro', 'photo')] if main else \
     [('front', 'photo'), ('wide', None), ('macro', None)]
+if sys.argv[1] == 'other-hdr':
+    plan = [('front', 'hdr'), ('front', 'night'), ('wide', 'hdr'), ('wide', 'night'), ('macro', 'hdr')]
 if sys.argv[1] == 'portrait':
     plan = [('main', 'portrait'), ('main', 'portrait'), ('main', 'photo')]
 full = sys.argv[1] == 'full'

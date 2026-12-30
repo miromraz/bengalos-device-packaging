@@ -21,15 +21,29 @@ CAMERAS = {
     'wide': ('ac4a000', 1, '2d', 4000, 3000, 6),
     'macro': ('ac4b000', 0, '3f', 2576, 1932, 6),
 }
-# These modes already use the full sensor. Only Main and Front switch sensor mode.
+# What each camera offers, as in Samsung's app. Ultra-wide and Macro always use the full sensor, so native is
+# their photo mode. Main and Front switch the sensor mode for it.
+MODES = {'main': ('native', 'photo', 'night', 'hdr', 'pro'), 'front': ('native', 'photo', 'night', 'hdr'),
+         'wide': ('native', 'night', 'hdr'), 'macro': ('native', 'hdr')}
 SINGLE = {'wide': 'uw', 'macro': 'macro'}
-HDR_MODE = {'photo': 0, 'night': 4, 'hdr': 2}
+HDR_MODE = {'photo': 0, 'native': 0, 'night': 4, 'hdr': 2}
 PHOTO_SIZE = (4624, 3468)
 FRONT_SIZE = (3264, 2448)
 # F-number and focal length as the stock camera writes them, and the ISO value of sensor gain 1:
 # measured for Main, stock's own rounded figure for the others.
 LENS = {'main': (1.8, 5.23, 100 / 3.797), 'front': (2.2, 3.72, 37),
         'wide': (2.2, 1.74, 55), 'macro': (2.4, 2.13, 50)}
+
+
+def size(camera, mode):
+    if mode != 'native' and camera in ('main', 'front'):
+        return FRONT_SIZE if camera == 'front' else PHOTO_SIZE
+    return CAMERAS[camera][3:5]
+
+
+def metering(camera, mode):
+    """Name of the lens in the usual 3A service. Main has a service of its own, the full size needs none."""
+    return SINGLE.get(camera) or ('front' if camera == 'front' and mode != 'native' else None)
 
 
 def directory(offset, entries):
@@ -85,12 +99,13 @@ def sensitivity(camera, text, log):
     return round(float(gains[0][0]) * float((gains[1] or [1])[0]) * LENS[camera][2])
 
 
-def confirmed_hdr(kind, log, exposure):
+def confirmed_hdr(kind, log, exposure, camera='main'):
     """The driver can finish a successful request after falling back to one exposure."""
+    # Exposures of the raws and how many of the normal ones are merged. Front's library takes just two pictures.
     if kind == 0x63:
-        evs, reference = (0, 0, 0, 0, -2, 1), 3
-    elif kind == 0xa2:
-        evs, reference = (0, 0, 0, 0, 0, 0, -3), 5
+        evs, merged = ((0, 0, 0, -2) if camera == 'front' else (0, 0, 0, 0, -2, 1)), 3
+    elif kind == 0xa2 and camera != 'front':
+        evs, merged = (0, 0, 0, 0, 0, 0, -3), 5
     else:
         raise ValueError('unknown HDR plan')
     if ('Sensor delays: exposure 3, gain 3 frames' not in log
@@ -101,9 +116,9 @@ def confirmed_hdr(kind, log, exposure):
     if len(events) != len(evs) + 3:
         raise ValueError('expected one complete HDR sequence')
     pattern = rf'type 0x0?{kind:x}, EV 0 of ([0-9.]+) ms, gain [0-9.]+'
-    for ev in evs[reference + 1:]:
+    for ev in filter(None, evs):
         pattern += rf', EV {ev} of [0-9.]+ ms, gain [0-9.]+'
-    plan = re.fullmatch(pattern + f', EV 0 of {reference} raws', events[0])
+    plan = re.fullmatch(pattern + f', EV 0 of {merged} raws', events[0])
     if not plan or abs(float(plan[1]) * 1000 - exposure) > 1:
         raise ValueError('wrong HDR plan or reference exposure')
     previous = -1
@@ -118,7 +133,7 @@ def confirmed_hdr(kind, log, exposure):
     return len(evs)
 
 
-def confirmed_frames(mode, log, exposure):
+def confirmed_frames(mode, log, exposure, camera='main'):
     """Check the decision and the completed image path in the pinned CAMSS runtime."""
     if ('Stock 3A daemon, pipeline delay ' not in log
             or 'using the built-in AE' in log or 'keeping the preview exposure' in log):
@@ -130,18 +145,18 @@ def confirmed_frames(mode, log, exposure):
     if len(choices) != 1:
         raise ValueError('expected one photo decision')
     kind = int(choices[0], 16)
-    # In brighter scenes Night can select a single, MFNR or ordinary HDR.
-    if mode == 'hdr' or (mode == 'night' and kind == 0x63):
-        return confirmed_hdr(kind, log, exposure)
+    # In brighter scenes Night can select a single, MFNR or ordinary HDR, in the dark HDR an ordinary photo.
+    if (mode == 'hdr' and kind in (0x63, 0xa2)) or (mode == 'night' and kind == 0x63):
+        return confirmed_hdr(kind, log, exposure, camera)
     icp = log.count('ICP still: gain ')
-    if mode in ('photo', 'night') and kind == 0:
+    if kind == 0:
         if icp != 1 or ' photo: ' in log:
             raise ValueError('single frame was not confirmed')
         return 1
     if mode == 'night' and kind == 0xbc:
         # The decision precedes the memory check, which can reduce 12 to 6.
         path, allowed, done = 'Night', (6, 12), 'merged in'
-    elif (mode == 'photo' and kind in (0x53, 0x55, 0x85)) or (mode == 'night' and kind == 0x53):
+    elif kind in (0x53, 0x55, 0x85):
         path, allowed, done = 'MFNR', (kind & 15,), 'finished'
     else:
         raise ValueError(f'camera did not select {mode} mode, try a different light level')
@@ -175,35 +190,33 @@ def environment(folder, camera, mode, settings, runtime=None):
                LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung',
                LIBCAMERA_CAMSS_TINTLESS='1', LIBCAMERA_CAMSS_PD='1')
     options = []
-    single = dict(SINGLE, front='front') if mode == 'photo' else SINGLE
+    lens = metering(camera, mode)
     if mode == 'pro':
         env.update(LIBCAMERA_LOG_NO_COLOR='1',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:DEBUG,IPACamss:INFO')
         (folder / 'mode.yaml').write_text(settings.script())
         options.append('--script=mode.yaml')
-    elif camera in single:
-        env.update(LIBCAMERA_CAMSS_CAMERAS=single[camera], LIBCAMERA_LOG_NO_COLOR='1',
-                   LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
-        env['LIBCAMERA_CAMSS_PHOTO'] = 'auto'
-    elif mode == 'native':
+    elif mode == 'native' and not lens:
         env['LIBCAMERA_CAMSS_FULL_SIZE'] = 'native'
     else:
-        env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock',
-                   LIBCAMERA_CAMSS_PHOTO='auto', LIBCAMERA_A52Q_IPE='multi',
+        env.update(LIBCAMERA_CAMSS_PHOTO='auto', LIBCAMERA_LOG_NO_COLOR='1',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
+        if lens:
+            env['LIBCAMERA_CAMSS_CAMERAS'] = lens
+        else:
+            env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock', LIBCAMERA_A52Q_IPE='multi')
         if mode == 'night' and Path('/run/a52q-camera-1229.ready').is_file():
             env['LIBCAMERA_CAMSS_NIGHT_PLAIN'] = '1'
         if mode in ('hdr', 'night'):
             # Avoid reusing the short exposure for the bright frame. Night becomes HDR in good light.
             env['LIBCAMERA_CAMSS_SENSOR_DELAYS'] = '3,3'
-            env['LIBCAMERA_LOG_NO_COLOR'] = '1'
         controls = [f'HdrMode: {HDR_MODE[mode]}']
         if settings:
             controls.extend(settings.controls())
         (folder / 'mode.yaml').write_text('frames:\n  - 0:\n' + ''.join(
             '      ' + value + '\n' for value in controls))
         options.append('--script=mode.yaml')
-    if camera in ('main', 'front') and mode in HDR_MODE and Path('/run/a52q-3a/face.sock').is_socket():
+    if camera in ('main', 'front') and mode not in ('native', 'pro') and Path('/run/a52q-3a/face.sock').is_socket():
         # As on stock, faces count for metering and focus.
         env['LIBCAMERA_CAMSS_FACE_DETECT'] = '1'
     return env, options
@@ -230,7 +243,7 @@ def acquire(folder, camera, mode, w, h, settings=None, touch=None):
 
 
 def confirm(shot, camera, mode, w, h, settings):
-    single = dict(SINGLE, front='front') if mode == 'photo' else SINGLE
+    lens = metering(camera, mode)
     values = re.findall(r'^[ \t]*ExposureTime = (.*)$', shot.stdout, re.M)
     if len(values) != 1 or not re.fullmatch(r'[1-9]\d*', values[0]):
         raise ValueError('missing or ambiguous exposure time')
@@ -238,13 +251,13 @@ def confirm(shot, camera, mode, w, h, settings):
     if mode == 'pro':
         settings.confirm(exposure, shot.stdout, shot.stderr)
         frames = 1
-    elif camera in single:
+    elif lens:
         profiles = re.findall(r'Stock tuning /run/a52q-3a/3a-([^\s]+)', shot.stderr)
-        if (profiles != [single[camera] + '-samsung']
+        if (profiles != [lens + '-samsung']
                 or shot.stderr.count('Stock 3A daemon, pipeline delay ') != 1
                 or 'using the built-in AE' in shot.stderr):
             raise ValueError('lens metering unavailable')
-        frames = confirmed_frames('photo', shot.stderr, exposure)
+        frames = confirmed_frames('photo' if mode == 'native' else mode, shot.stderr, exposure, camera)
         # The driver reports a successful ICP still even after retrying
         # on a padded frame with the lens processing disabled.
         model = {'wide': 's5k3l6xx', 'macro': 'gc5035_macro', 'front': 'imx616'}[camera]
@@ -313,8 +326,8 @@ def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev,
 
 def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso=None,
             focus=None, kelvin=None, ev=None, tone=None, touch=None):
-    if mode != 'native' and camera != 'main' and (camera, mode, ev) != ('front', 'photo', None):
-        raise ValueError('Night, HDR, Pro and exposure compensation require the main camera')
+    if mode not in MODES[camera]:
+        raise ValueError(f'The {camera} camera has only these modes: ' + ', '.join(MODES[camera]))
     settings = None
     if touch and (camera, mode) != ('main', 'native'):
         raise ValueError('Touch focus here is for the full size of the main camera')
@@ -322,7 +335,7 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
         raise ValueError('Tone controls require --mode pro')
     if mode != 'pro' and any(x is not None for x in (shutter, iso, focus, kelvin)):
         raise ValueError('Manual settings require --mode pro')
-    if ev is not None and mode not in ('photo', 'pro'):
+    if ev is not None and (camera != 'main' or mode not in ('photo', 'pro')):
         raise ValueError('Exposure compensation requires Main Photo or Pro')
     if mode == 'pro' or ev is not None:
         sys.path.insert(0, str(RUNTIME.parent / 'a52-photo-ui'))
@@ -337,9 +350,7 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
         raise ValueError('choose a .jpg or .jpeg filename')
     if os.path.lexists(output):
         raise FileExistsError('destination already exists')
-    _, _, _, w, h, orientation = CAMERAS[camera]
-    if mode != 'native':
-        w, h = FRONT_SIZE if camera == 'front' else PHOTO_SIZE
+    (w, h), orientation = size(camera, mode), CAMERAS[camera][5]
     scratch = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
     if shutil.disk_usage(scratch).free < w * h * 3:
         raise OSError('insufficient temporary space')
@@ -358,10 +369,10 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera', choices=CAMERAS, default='main')
-    parser.add_argument('--mode', choices=('native', 'pro', *HDR_MODE), default='native',
-                        help='native (default) uses full resolution. Main camera at 16 MP '
-                             'supports photo (1, 3 or 5 frames), night (1, 3, 6 or 12) or HDR (6 or 7). '
-                             'Front camera at 8 MP supports photo (1 frame).')
+    parser.add_argument('--mode', choices=MODES['main'], default='native',
+                        help='native (default) uses the full resolution, on Ultra-wide and Macro for a normal photo. '
+                             'Main at 16 MP and Front at 8 MP have photo (1 to 5 frames), night (up to 12) and '
+                             'hdr (4 to 7). Ultra-wide has night and hdr too, Macro hdr.')
     parser.add_argument('--ev', type=float, help='Main Photo or Pro automatic exposure, -2 to +2 in half stops')
     parser.add_argument('--shutter', type=int, help='Pro shutter denominator, e.g. 50 for 1/50 s')
     parser.add_argument('--iso', type=int, help='Pro sensitivity, 50, 100, 200, 400 or 800')
