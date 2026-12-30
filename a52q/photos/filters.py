@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The colour filters of the stock camera, on the graphics chip: in the viewfinder and in the photo.
+The colour filters and the Food mode of the stock camera, on the graphics chip: in the viewfinder and in the photo.
 
 A filter is a table of 64 x 64 x 64 colours, kept as a PNG picture of 8 x 8 tiles: red goes right and green goes down in a
 tile, blue counts the tiles. These files belong to the stock camera and are not part of this package.
@@ -32,28 +32,70 @@ void main() {
     at = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.;
     gl_Position = vec4(at * 2. - 1., 0, 1);
 }'''
-# The camera delivers BT.601 with the full range. The way through the table is the stock camera's.
-FRAGMENT = b'''#version 330
-uniform sampler2D luma, chroma, table;
-uniform float level;
-uniform int part;
+# The camera delivers BT.601 with the full range.
+START = b'''#version 330
+uniform sampler2D luma, chroma, other;
+uniform float part;
 in vec2 at;
 out vec4 pixel;
 
+vec3 camera(vec2 at) {
+    float y = texture(luma, at).r;
+    vec2 c = texture(chroma, at).rg - 128. / 255.;
+    return clamp(vec3(y + 1.402 * c.y, y - .344136 * c.x - .714136 * c.y, y + 1.772 * c.x), 0., 1.);
+}
+
+void give(vec3 rgb) {
+    float y = dot(rgb, vec3(.299, .587, .114));
+    pixel = part == 0. ? vec4(rgb, 1) : part == 1. ? vec4(y) : vec4(vec2(rgb.b - y, rgb.r - y) / vec2(1.772, 1.402) + 128. / 255., 0, 1);
+}
+'''
+# The way through the table is the stock camera's.
+FILTER = START + b'''
+uniform float level;
+
 vec3 tile(float blue, vec2 place) {
-    return texture(table, vec2(mod(blue, 8.), floor(blue / 8.)) / 8. + place).rgb;
+    return texture(other, vec2(mod(blue, 8.), floor(blue / 8.)) / 8. + place).rgb;
 }
 
 void main() {
-    float y = texture(luma, at).r;
-    vec2 c = texture(chroma, at).rg - 128. / 255.;
-    vec3 rgb = clamp(vec3(y + 1.402 * c.y, y - .344136 * c.x - .714136 * c.y, y + 1.772 * c.x), 0., 1.);
+    vec3 rgb = camera(at);
     float blue = clamp(rgb.b, .01, .99) * 63.;
     vec2 place = clamp((.5 + 63.5 * rgb.rg) / 512., .001, .123);
-    rgb = mix(rgb, mix(tile(floor(blue), place), tile(ceil(blue), place), fract(blue)), level);
-    y = dot(rgb, vec3(.299, .587, .114));
-    pixel = part == 0 ? vec4(rgb, 1) : part == 1 ? vec4(y) : vec4(vec2(rgb.b - y, rgb.r - y) / vec2(1.772, 1.402) + 128. / 255., 0, 1);
+    give(mix(rgb, mix(tile(floor(blue), place), tile(ceil(blue), place), fract(blue)), level));
 }'''
+# Blur and edge of the circle are the stock camera's. It multiplies the white balance by the gain, on what the sensor sees.
+# ponytail: we have the finished picture, so back through a usual gamma and colour matrix. White stays white, as there.
+FOOD = START + b'''
+uniform vec2 along, middle, radius;
+uniform float again;
+uniform vec3 gain;
+const float far[5] = float[](0., 1.428571, 3.333333, 5.238095, 7.142857);
+const float weight[5] = float[](.176197, .280313, .110893, .019406, .001268);
+const mat3 colours = mat3(1.7, -.2, 0., -.55, 1.5, -.6, -.15, -.3, 1.6);
+
+vec3 source(vec2 at) {
+    return again == 0. ? camera(at) : texture(other, at).rgb;
+}
+
+void main() {
+    if (along != vec2(0)) {
+        vec3 sum = source(at) * weight[0];
+        for (int i = 1; i < 5; i++)
+            sum += (source(at + far[i] * along) + source(at - far[i] * along)) * weight[i];
+        pixel = vec4(sum, 1);
+        return;
+    }
+    vec2 away = (at - middle) / radius;
+    vec3 rgb = camera(at);
+    if (radius.x > 0.)
+        rgb = mix(rgb, texture(other, at).rgb, smoothstep(.5, 1.8, dot(away, away)));
+    vec3 light = colours * (gain * (inverse(colours) * pow(rgb, vec3(2.2))));
+    float white = smoothstep(.9, 1., min(rgb.r, min(rgb.g, rgb.b)));
+    give(mix(pow(clamp(light, 0., 1.), vec3(1 / 2.2)), rgb, white));
+}'''
+# Red and blue, from cold to warm
+GAINS = ((.89, 1.16), (.93, 1.11), (.965, 1.06), (.995, 1.01), (1.005, 1.005), (1.045, .91), (1.075, .86), (1.11, .81), (1.15, .76))
 
 
 def names():
@@ -76,33 +118,17 @@ class Chip:
         self.egl = egl = ctypes.CDLL('libEGL.so.1')
         for name in ('eglGetPlatformDisplay', 'eglCreateContext', 'eglCreateImage', 'eglGetProcAddress'):
             getattr(egl, name).restype = ctypes.c_void_p
-        self.functions, self.tables, self.free, self.size = {}, {}, [], None
+        self.functions, self.programs, self.tables, self.free, self.size = {}, {}, {}, [], None
         self.display = ctypes.c_void_p(egl.eglGetPlatformDisplay(0x31dd, None, None))       # no window system
         egl.eglInitialize(self.display, None, None)
         egl.eglBindAPI(0x30a2)
         version = (ctypes.c_int * 5)(0x3098, 3, 0x30fb, 3, 0x3038)
         self.context = ctypes.c_void_p(egl.eglCreateContext(self.display, None, None, version))
         self.enter()
-        self.program = self.gl('CreateProgram')
-        for kind, text in ((0x8b31, VERTEX), (0x8b30, FRAGMENT)):
-            shader = self.gl('CreateShader', kind)
-            self.gl('ShaderSource', shader, 1, ctypes.byref(ctypes.c_char_p(text)), None)
-            self.gl('CompileShader', shader)
-            self.gl('AttachShader', self.program, shader)
-        self.gl('LinkProgram', self.program)
-        done, problem = ctypes.c_int(), ctypes.create_string_buffer(500)
-        self.gl('GetProgramiv', self.program, 0x8b82, ctypes.byref(done))
-        if not done:
-            self.gl('GetProgramInfoLog', self.program, 500, None, problem)
-            raise OSError(problem.value.decode())
-        self.gl('UseProgram', self.program)
         self.gl('BindVertexArray', self.new('VertexArrays'))
         self.gl('BindFramebuffer', FRAMEBUFFER, self.new('Framebuffers'))
         for option in (0xcf5, 0xd05):       # rows of any length, in and out
             self.gl('PixelStorei', option, 1)
-        for place, name in enumerate((b'luma', b'chroma', b'table')):
-            self.gl('Uniform1i', self.uniform(name), place)
-        self.part, self.level = self.uniform(b'part'), self.uniform(b'level')
 
     def __del__(self):
         self.free.clear()
@@ -117,8 +143,26 @@ class Chip:
             self.functions[name] = ctypes.CFUNCTYPE(ctypes.c_int)(self.egl.eglGetProcAddress(b'gl' + name.encode()))
         return self.functions[name](*values)
 
-    def uniform(self, name):
-        return self.gl('GetUniformLocation', self.program, name)
+    def program(self, fragment):
+        if fragment in self.programs:
+            return self.programs[fragment]
+        program = self.gl('CreateProgram')
+        for kind, text in ((0x8b31, VERTEX), (0x8b30, fragment)):
+            shader = self.gl('CreateShader', kind)
+            self.gl('ShaderSource', shader, 1, ctypes.byref(ctypes.c_char_p(text)), None)
+            self.gl('CompileShader', shader)
+            self.gl('AttachShader', program, shader)
+        self.gl('LinkProgram', program)
+        done, problem = ctypes.c_int(), ctypes.create_string_buffer(500)
+        self.gl('GetProgramiv', program, 0x8b82, ctypes.byref(done))
+        if not done:
+            self.gl('GetProgramInfoLog', program, 500, None, problem)
+            raise OSError(problem.value.decode())
+        self.gl('UseProgram', program)
+        for place, name in enumerate((b'luma', b'chroma', b'other')):
+            self.gl('Uniform1i', self.gl('GetUniformLocation', program, name), place)
+        self.programs[fragment] = program
+        return program
 
     def new(self, kind):
         number = ctypes.c_uint()
@@ -149,10 +193,10 @@ class Chip:
 
     def drop(self):
         if self.size:
-            self.gl('DeleteTextures', 2, (ctypes.c_uint * 2)(*self.inputs))
+            self.delete(*self.inputs)
             self.size = None
 
-    def draw(self, part, texture, width, height, name, level):
+    def table(self, name):
         if name not in self.tables:
             picture = GdkPixbuf.PixbufLoader()
             picture.write((FOLDER / f'{dict(STOCK)[name]}.sel').read_bytes())
@@ -163,21 +207,30 @@ class Chip:
             self.tables[name] = self.texture(512, 512, RGBA8)
             pixels = ctypes.create_string_buffer(picture.get_pixels(), 512 * 2048)
             self.fill(self.tables[name], 512, 512, RGBA8, ctypes.addressof(pixels))
-        for place, source in enumerate((*self.inputs, self.tables[name])):
+        return self.tables[name]
+
+    def draw(self, texture, width, height, fragment, other, **settings):
+        program = self.program(fragment)
+        self.gl('UseProgram', program)
+        for name, values in settings.items():
+            values = values if isinstance(values, tuple) else (values,)
+            self.gl(f'Uniform{len(values)}f', self.gl('GetUniformLocation', program, name.encode()), *map(ctypes.c_float, values))
+        for place, source in enumerate((*self.inputs, other)):
             self.gl('ActiveTexture', 0x84c0 + place)
             self.gl('BindTexture', TEXTURE, source)
         self.gl('FramebufferTexture2D', FRAMEBUFFER, 0x8ce0, TEXTURE, texture, 0)
-        self.gl('Uniform1i', self.part, part)
-        self.gl('Uniform1f', self.level, ctypes.c_float(level / STRONGEST))
         self.gl('Viewport', 0, 0, width, height)
         self.gl('DrawArrays', 4, 0, 3)
+
+    def delete(self, *textures):
+        self.gl('DeleteTextures', len(textures), (ctypes.c_uint * len(textures))(*textures))
 
     def buffer(self, width, height):
         while self.free:
             buffer = self.free.pop()
             if buffer.size == (width, height):
                 return buffer
-            self.gl('DeleteTextures', 1, ctypes.byref(ctypes.c_uint(buffer.texture)))
+            self.delete(buffer.texture)
         buffer = Buffer()
         buffer.size, buffer.texture = (width, height), self.texture(width, height, RGBA8)
         image = ctypes.c_void_p(self.egl.eglCreateImage(self.display, self.context, 0x30b1, ctypes.c_void_p(buffer.texture), None))
@@ -213,16 +266,15 @@ def chip():
     idle.append(own)
 
 
-class Filter:
-    def __init__(self, name, level=STRONGEST):
-        self.name, self.level = name, level
+class Look:
+    """Changes the camera's picture. paint() draws one part of it: the colours for the window, or brightness, or colour."""
 
     def show(self, pixels, width, height, planes):
         """The camera's picture for the window, with the filter"""
         with chip() as own:
             own.load(ctypes.cast(pixels, ctypes.c_void_p).value, width, height, planes)
             buffer = own.buffer(width, height)
-            own.draw(0, buffer.texture, width, height, self.name, self.level)
+            self.paint(own, [(0, buffer.texture, width, height)], width, height)
             own.gl('Finish')
         make = Gdk.DmabufTextureBuilder()
         make.set_display(Gdk.Display.get_default())
@@ -250,13 +302,49 @@ class Filter:
             address = ctypes.addressof(start)
             chroma = width * height
             own.load(address, width, height, (0, width, chroma, width))
-            for part, kind, w, h, offset in ((1, R8, width, height, 0), (2, RG8, width // 2, height // 2, chroma)):
-                target = own.texture(w, h, kind)
-                own.draw(part, target, w, h, self.name, self.level)
+            parts = (1, R8, width, height, 0), (2, RG8, width // 2, height // 2, chroma)
+            targets = [own.texture(w, h, kind) for _, kind, w, h, _ in parts]
+            self.paint(own, [(part, target, w, h) for (part, _, w, h, _), target in zip(parts, targets)], width, height, photo=True)
+            for (_, kind, w, h, offset), target in zip(parts, targets):
+                own.gl('FramebufferTexture2D', FRAMEBUFFER, 0x8ce0, TEXTURE, target, 0)
                 own.gl('ReadPixels', 0, 0, w, h, kind[1], BYTE, ctypes.c_void_p(address + offset))
-                own.gl('DeleteTextures', 1, ctypes.byref(ctypes.c_uint(target)))
+            own.delete(*targets)
             problem = own.gl('GetError')
             own.drop()
             del start
         if problem:
             raise OSError(f'the graphics chip failed: {problem:#x}')
+
+
+class Filter(Look):
+    def __init__(self, name, level=STRONGEST):
+        self.name, self.level = name, level
+
+    def paint(self, own, parts, _width, _height, photo=False):
+        for part, target, w, h in parts:
+            own.draw(target, w, h, FILTER, own.table(self.name), part=part, level=self.level / STRONGEST)
+
+
+class Food(Look):
+    """Sharp in a circle and softer around it, warmer or colder"""
+    SIZES = .2, .4, 1       # of the circle against the long side of the picture: least, at first, most
+
+    def __init__(self, middle=(.5, .5), size=SIZES[1], warmth=4, blur=True):
+        self.middle, self.size, self.warmth, self.blur = middle, size, warmth, blur
+
+    def paint(self, own, parts, width, height, photo=False):
+        red, blue = GAINS[self.warmth]
+        final = dict(along=(0, 0), middle=self.middle, gain=(red, 1, blue),
+                     radius=(self.size / 2, self.size / 2 * width / height) if self.blur else (0, 0))
+        halves = [own.texture(width // 2, height // 2, RGBA8) for _ in range(2)] if self.blur else [0]
+        if self.blur:
+            # A larger photo gets a wider blur, several times.
+            large = min(width * height / 1920 / 1080 / 2, 10) if photo else 0
+            step = 1 + large / 4
+            for turn in range(1 + int(large)):
+                own.draw(halves[1], width // 2, height // 2, FOOD, halves[0], along=(step / width, 0), again=turn)
+                own.draw(halves[0], width // 2, height // 2, FOOD, halves[1], along=(0, step / height), again=1)
+        for part, target, w, h in parts:
+            own.draw(target, w, h, FOOD, halves[0], part=part, **final)
+        if self.blur:
+            own.delete(*halves)

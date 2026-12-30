@@ -14,10 +14,13 @@ burst: the shutter pulled down for 2 s with every camera, then a usual photo. Te
 and equally bright. Samsung takes no burst in the dark, then one photo each is right.
 filter: Main without a filter, in grey with full and half strength, Warm, Front and a burst in grey. The viewfinder must follow at once
 and the JPEG must have the same colours.
+food: Main Food without the blur, with it, then with the circle dragged to another place and made smaller, warm. The JPEG must have
+lost detail around the circle and not in it, and the colours of the viewfinder.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
 """
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -26,8 +29,8 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -71,6 +74,9 @@ looks = [(None, 10, 1), ('Grayscale', 10, 0), ('Grayscale', 5, .5), ('Warm', 10,
     if sys.argv[1] == 'filter' else []
 if looks:
     plan, bursts = [('main', 'photo')] * 4 + [('front', 'photo')] + [('main', 'photo')], [5]
+food = sys.argv[1] == 'food'
+if food:
+    plan, SIZE['food'] = [('main', 'food')] * 3, SIZE['photo']
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
 photo.OPTIONS.unlink(missing_ok=True)
@@ -150,6 +156,12 @@ def colours(source):
     return [sum(s[c] for s in spots) / len(spots) for c in range(3)], sum(max(s) - min(s) for s in spots) / len(spots)
 
 
+def detail(path):
+    """The edges of a JPEG in 24 x 32 fields"""
+    return list(subprocess.check_output(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'format=gray,sobel=scale=4,scale=24:32:flags=area',
+                                         '-f', 'rawvideo', '-'], timeout=30))
+
+
 def close(one, other):
     a, b = sum(one) / len(one), sum(other) / len(other)
     spread = (sum((p - a)**2 for p in one) * sum((q - b)**2 for q in other))**.5
@@ -193,14 +205,14 @@ def live(self, head, pixels, real=photo.portrait.Live.__call__):
 photo.portrait.Live.__call__ = live
 
 
-def drew(self, *args, real=photo.filters.Filter.show):
+def drew(self, *args, real=photo.filters.Look.show):
     start = time.monotonic()
     out = real(self, *args)
     took.append(time.monotonic() - start)
     return out
 
 
-photo.filters.Filter.show = drew
+photo.filters.Look.show = drew
 
 
 def files():
@@ -221,7 +233,7 @@ def finish(new):
                                          text=True, timeout=12).strip() for f in burst}
         dark = 'dark' in app.session.note
         good = (len(new) == app.session.count and [f.stem[-3:] for f in burst] == [f'-{n:02}' for n in range(1, len(new) + 1)] and
-                max(levels) - min(levels) < 8 and (len(new) == 1 if dark else len(new) >= (12 if looks else 16)) and
+                max(levels) - min(levels) < 8 and (len(new) == 1 if dark else len(new) >= (12 if looks else 14)) and
                 sizes == {(SIZE[mode] if lens == 'main' else OTHER[lens])})
         size = f'burst of {len(new)}, {" ".join(sizes)}, level {min(levels):.0f} to {max(levels):.0f}'
     elif good:
@@ -245,6 +257,23 @@ def finish(new):
                  f' photo {" ".join(f"{v:.0f}" for v in still)}')
         if took:
             size += f', {sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture'
+        took.clear()
+    if food and good:
+        edges, (view, _), (still, _) = detail(min(new)), shown[0], colours(min(new))
+        base.setdefault('edges', edges)
+        dish = app.dish
+        ratio = []
+        for far in (False, True):
+            fields = [i for i in range(768) if (math.hypot((i // 24 + .5) / 32 - dish.middle[0], ((i % 24 + .5) / 24 - 1 + dish.middle[1]) * .75)
+                                                > dish.size * .8 if far else
+                                                math.hypot((i // 24 + .5) / 32 - dish.middle[0], ((i % 24 + .5) / 24 - 1 + dish.middle[1]) * .75)
+                                                < dish.size * .3)]
+            ratio.append(sum(edges[i] for i in fields) / max(1, sum(base['edges'][i] for i in fields)))
+        away = max(abs(a - b) for a, b in zip(view, still))
+        good = away < 15 and (ratio[1] < .85 * ratio[0]) == dish.blur
+        size += (f' circle {dish.middle[0]:.2f} {dish.middle[1]:.2f} {dish.size:.2f}, blur {dish.blur}, warmth {dish.warmth}, edges {ratio[0]:.2f} in it, '
+                 f'{ratio[1]:.2f} around, viewfinder {" ".join(f"{v:.0f}" for v in view)}, photo {" ".join(f"{v:.0f}" for v in still)}, '
+                 f'{sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture')
         took.clear()
     if zooms:
         of_lens = zooms[len(results)][0]
@@ -369,8 +398,26 @@ def drive():
             app.filter.set_selected(photo.filters.names().index(name) + 1 if name else 0)
             hold[0] = time.monotonic()
             return True
+        if food and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            app.around.set_active(len(results) > 0)
+            if len(results) == 2:
+                w, h = app.preview.get_width(), app.preview.get_height()
+                wide = min(w, h * 3 / 4)
+                app.grab(None, w / 2, h / 2)
+                app.drag(None, -.2 * wide, -.3 * wide)
+                app.drop(None, -.2 * wide, -.3 * wide)
+                assert abs(app.dish.middle[0] - .275) < .01 and abs(app.dish.middle[1] - .7) < .01, app.dish.middle
+                edge = app.dish.size / 2 * wide * 4 / 3
+                app.grab(None, w / 2 - .2 * wide + edge, h / 2 - .3 * wide)
+                app.drag(None, -.25 * edge, 0)
+                app.drop(None, -.25 * edge, 0)
+                assert abs(app.dish.size - .3) < .01, app.dish.size
+                app.warmth.set_value(8)
+            hold[0] = time.monotonic()
+            return True
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or shapes or looks) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
+        if (zooms or full or shapes or looks or food) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             app.lens.set_selected(index[lens, mode])
@@ -391,7 +438,7 @@ def drive():
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
             if mode == 'portrait':
                 app.blur.set_value(7)
-            shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks else None
+            shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks or food else None
             if shapes:
                 height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
                 shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)

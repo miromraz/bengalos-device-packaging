@@ -88,6 +88,22 @@ with tempfile.TemporaryDirectory() as folder:
     except ValueError:
         pass
     filters.Filter('Cool').apply_nv12(photo, 2 * W, 2 * H)      # a full size photo in little light
+    # Food: fine stripes stay in the circle and blur away from it, grey gets warmer or colder there and white does not.
+    w, h = 1920, 1440
+    grey = Path(folder) / 'grey.bin'
+    stripes = (b'\x60' * 6 + b'\xa0' * 6) * (w // 12)
+    for warmth, blur in ((4, True), (8, False), (0, False)):
+        grey.write_bytes(stripes * h + b'\x80' * (w * h // 2))
+        filters.Food((.25, .5), .4, warmth, blur).apply_nv12(grey, w, h)
+        out = grey.read_bytes()
+        middle, side = (out[h // 2 * w + x:h // 2 * w + x + 12] for x in (480, 1800))
+        tint = [out[w * h + h // 4 * w + w // 2 + c] for c in (0, 1)]
+        print(f'food {warmth} {blur}: stripes {max(middle) - min(middle)} and {max(side) - min(side)}, colour {tint}')
+        assert abs(max(middle) - min(middle) - 0x40) < 5 and (max(side) - min(side) < 0x30) == blur
+        assert all(abs(c - 128) < 3 if warmth == 4 else (c - 128) * way * (warmth - 4) > 15 for c, way in zip(tint, (-1, 1)))
+    grey.write_bytes(b'\xff' * (w * h) + b'\x80' * (w * h // 2))
+    filters.Food(warmth=8).apply_nv12(grey, w, h)
+    assert set(grey.read_bytes()[::997]) <= {254, 255, 127, 128, 129}
     if Gtk.init_check():
         shown = [filters.Filter('Cool').show(bytes(picture), W, H, (0, W, W * H, W)) for _ in range(3)]
         load = Gdk.TextureDownloader.new(shown[1])

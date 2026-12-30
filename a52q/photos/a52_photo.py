@@ -4,6 +4,7 @@
 from dataclasses import replace
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -54,6 +55,8 @@ if SESSION and (portrait.FRONT_ROOT / 'h/front').is_file():
 if Path(__file__).with_name('libpanorama.so').is_file():
     import panorama
     CHOICES += (('Main Panorama', 'main', 'panorama'),)
+if SESSION:
+    CHOICES += (('Main Food · 16 MP', 'main', 'food'),)
 CHOICES += (('Ultra-wide · 12 MP', 'wide', None),
             ('Macro · 5 MP', 'macro', None))
 import pro
@@ -239,6 +242,25 @@ class Photo(Gtk.Application):
         self.blur_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
         self.blur_bar.append(Gtk.Label(label='Blur'))
         self.blur_bar.append(self.blur)
+        self.food_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
+        self.warmth = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 8, 1)
+        self.warmth.update_property([Gtk.AccessibleProperty.LABEL], ['From cold to warm'])
+        self.warmth.set_round_digits(0)
+        self.warmth.set_value(4)
+        self.warmth.add_mark(4, Gtk.PositionType.BOTTOM, None)
+        self.warmth.set_size_request(180, 42)
+        self.warmth.connect('value-changed', self.show_food)
+        self.around = Gtk.ToggleButton(label='Blur', active=True)
+        self.around.connect('toggled', self.show_food)
+        for widget in (Gtk.Label(label='Colour'), self.warmth, self.around):
+            self.food_bar.append(widget)
+        if SESSION:
+            self.dish = filters.Food()
+            drag = Gtk.GestureDrag()
+            drag.connect('drag-begin', self.grab)
+            drag.connect('drag-update', self.drag)
+            drag.connect('drag-end', self.drop)
+            self.preview.add_controller(drag)
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
         self.panel.attach(reset, 2, 0, 1, 2)
@@ -260,7 +282,7 @@ class Photo(Gtk.Application):
         self.panel.attach(tone_row, 0, 2, 3, 1)
         self.select_level()
         self.show_zoom()
-        for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.status, self.shutter, self.review):
+        for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar, self.status, self.shutter, self.review):
             box.append(widget)
         self.white = Gtk.Box(visible=False)     # the flash of Front
         self.white.add_css_class('white')
@@ -370,9 +392,11 @@ class Photo(Gtk.Application):
         self.show_tone()
 
     def look(self):
-        """What changes the colours: Pro's tone, or the filter in the modes where the stock camera has it"""
+        """What changes the colours: Pro's tone, Food, or the filter in the modes where the stock camera has it"""
         if self.capture_mode == 'pro':
             return self.tone
+        if self.capture_mode == 'food':
+            return self.dish
         if SESSION and self.options['filter'] and self.capture_mode in ('photo', None):
             return filters.Filter(self.options['filter'], self.options['strength'])
 
@@ -385,6 +409,57 @@ class Photo(Gtk.Application):
         self.finder.top = (1080 - self.finder.size[1]) // 2
         self.finder.grid = self.options['grid']
         self.finder.invalidate_size()
+        self.show_food()
+
+    def show_food(self, *_):
+        """Food: the circle in the viewfinder, and what the camera's picture goes through"""
+        if not self.session:
+            return
+        self.dish.warmth, self.dish.blur = round(self.warmth.get_value()), self.around.get_active()
+        rows, columns = self.finder.size
+        along, down = self.dish.middle
+        self.finder.circle = None
+        if self.capture_mode == 'food' and self.dish.blur:
+            self.finder.circle = ((.5 - down) * 1080 / columns + .5, ((along - .5) * 1440 + rows / 2) / columns,
+                                  self.dish.size * 1440 / columns)
+        self.finder.invalidate_contents()
+        self.show_tone()
+
+    def grab(self, _gesture, x, y):
+        """Food: move the circle, or change its size at the edge"""
+        self.held = None
+        if self.mode == 'preview' and self.finder.circle:
+            place, middle = self.place(x, y), self.dish.middle
+            away = self.distance(place, middle) / (self.dish.size / 2)
+            if away < 1.3:
+                self.held = (x, y), (middle[0] - place[0], middle[1] - place[1]) if away < .8 else None
+
+    def drag(self, _gesture, x, y):
+        if self.held and self.mode == 'preview':
+            start, move = self.held
+            place = self.place(start[0] + x, start[1] + y)
+            if move:
+                self.dish.middle = tuple(min(max(p + m, 0), 1) for p, m in zip(place, move))
+            else:
+                self.dish.size = min(max(2 * self.distance(place, self.dish.middle), self.dish.SIZES[0]), self.dish.SIZES[2])
+            self.show_food()
+
+    def drop(self, _gesture, x, y):
+        if self.held and self.mode == 'preview' and max(abs(x), abs(y)) > 8:
+            self.session.focus(self.dish.middle)
+        self.held = None
+
+    def place(self, x, y):
+        """A point of the window in the picture of the sensor, 0 to 1. For the back cameras, that is turned clockwise."""
+        rows, columns = self.finder.size
+        w, h = self.preview.get_width(), self.preview.get_height()
+        scale = min(w / columns, h / rows)
+        return (y - h / 2) / scale / 1440 + .5, .5 - (x - w / 2) / scale / 1080
+
+    @staticmethod
+    def distance(one, other):
+        """Of the long side of the picture"""
+        return math.hypot(one[0] - other[0], (one[1] - other[1]) * 3 / 4)
 
     def ready_label(self):
         seconds = self.options['timer'] if self.capture_mode != 'panorama' else 0
@@ -438,6 +513,7 @@ class Photo(Gtk.Application):
         self.panel.set_sensitive(enabled)
         self.ev_bar.set_sensitive(enabled)
         self.blur_bar.set_sensitive(enabled)
+        self.food_bar.set_sensitive(enabled)
         self.zoom_bar.set_sensitive(enabled)
 
     def set_zoom(self, zoom):
@@ -460,6 +536,13 @@ class Photo(Gtk.Application):
         """Focus and exposure follow the touched part, until it is touched again. Main Portrait also keeps it sharp."""
         blurs = (self.camera, self.capture_mode) == ('main', 'portrait')
         if self.mode != 'preview' or self.closing or not self.session or not (blurs or self.session.direct):
+            return
+        if self.finder.circle:
+            place = self.place(x, y)
+            if all(0 <= p < 1 for p in place):
+                self.dish.middle = place
+                self.show_food()
+                self.session.focus(place)
             return
         w, h = self.preview.get_width(), self.preview.get_height()
         # The part of the camera's picture that the viewfinder shows
@@ -535,6 +618,7 @@ class Photo(Gtk.Application):
         _, lens, mode = CHOICES[self.lens.get_selected()]
         self.panel.set_visible(mode == 'pro')
         self.blur_bar.set_visible(mode == 'portrait')
+        self.food_bar.set_visible(mode == 'food')
         self.show_zoom()
         self.show_exposure()
         if self.mode == 'preview':
@@ -685,11 +769,12 @@ class Photo(Gtk.Application):
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
             self.strength()
         elif SESSION and self.capture_mode != 'panorama':
-            self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
+            # Food is a usual photo with an effect.
+            self.session = photo_session.Session(self.camera, 'photo' if self.capture_mode == 'food' else self.capture_mode, self.manual,
                                                  lambda output: GLib.idle_add(self.saved, output))
             self.session.zoom = self.zoom_bar.zoom
+            self.dish.middle, self.dish.size = (.5, .5), self.dish.SIZES[1]
             self.shape()
-            self.show_tone()
         self.stop = threading.Event()
         self.last = self.frame = None
         self.mode = 'preview'
@@ -792,7 +877,7 @@ class Photo(Gtk.Application):
                         self.reset_tone()
                         self.halt('tone-error', 'Closing preview…')
                         return True
-                for widget in (self.lens, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar):
+                for widget in (self.lens, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar):
                     widget.set_sensitive(self.mode == 'preview')
             if self.mode == 'processing':
                 if self.session and 'received' in self.session.details:
@@ -821,6 +906,8 @@ class Photo(Gtk.Application):
                 if self.capture_mode == 'portrait':
                     hint = ('Stay 1 to 1.5 m away · Touch what should be sharp' if self.camera == 'main' else
                             'Hold upright · Look at the camera')
+                if self.capture_mode == 'food':
+                    hint = 'Touch the food · Drag the circle or its edge' if self.finder.circle else 'Hold still · Flash off'
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
                 if self.session and self.session.fallback:
