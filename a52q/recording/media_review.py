@@ -1,10 +1,30 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Review one completed camera save without changing desktop file associations."""
+"""Review one completed camera save without changing desktop file associations. The shutter keys of both camera apps."""
 import stat
 
 import gi
 gi.require_version('GioUnix', '2.0')
-from gi.repository import Gio, GioUnix, GLib, Gtk
+from gi.repository import Gdk, Gio, GioUnix, GLib, Gtk
+
+
+def shutter_keys(window, shoot):
+    """The volume keys are the shutter while the window is in front, as on the stock camera."""
+    volume = Gdk.KEY_AudioRaiseVolume, Gdk.KEY_AudioLowerVolume
+
+    def release(_, key, *_rest):
+        if key in volume:
+            shoot()
+        elif key == Gdk.KEY_PowerOff:       # The desktop does not see this key then either
+            Gio.bus_get_sync(Gio.BusType.SESSION).call(
+                'org.gnome.ScreenSaver', '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'Lock', None, None,
+                Gio.DBusCallFlags.NONE, 2000, None, None)
+
+    keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    keys.connect('key-pressed', lambda _, key, *_rest: key in volume)
+    keys.connect('key-released', release)
+    window.add_controller(keys)
+    # Asked for earlier, the desktop keeps the keys.
+    window.connect('notify::is-active', lambda *_: window.is_active() and window.get_surface().inhibit_system_shortcuts(None))
 
 
 class Review(Gtk.Button):

@@ -13,10 +13,10 @@ import time
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 import gst_run
-from media_review import Review
+from media_review import Review, shutter_keys
 
 SESSION = Path(__file__).with_name('session').is_dir()
 if SESSION:
@@ -65,6 +65,8 @@ else:
 WIDTH, HEIGHT = 360, 480
 OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
 TIMERS = 0, 2, 5, 10        # as on the stock camera
+SCREEN = Path('/sys/class/backlight/ae94000.dsi.0')
+SETTLE = 1000               # ms from the white screen to the photo
 
 
 def sweep_view():
@@ -160,6 +162,7 @@ class Photo(Gtk.Application):
         self.window.connect('notify::is-active', self.focus)
         self.window.connect('unmap', self.hidden)
         self.window.connect('realize', self.watch)
+        shutter_keys(self.window, self.tap)
         bar = Gtk.HeaderBar()
         self.lens = Gtk.DropDown.new_from_strings([label for label, _, _ in CHOICES])
         self.lens.connect('notify::selected', self.switch)
@@ -179,7 +182,7 @@ class Photo(Gtk.Application):
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens) if SESSION else Gtk.Box(visible=False)
         if SESSION:
             self.zoom_bar.pinch(self.preview, touch)
-        self.status = Gtk.Label(label='Hold upright · Flash off', wrap=True,
+        self.status = Gtk.Label(label='Hold upright', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
         self.shutter.set_size_request(192, 56)
@@ -249,7 +252,14 @@ class Photo(Gtk.Application):
         self.show_zoom()
         for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.status, self.shutter, self.review):
             box.append(widget)
-        self.window.set_child(box)
+        self.white = Gtk.Box(visible=False)     # the flash of Front
+        self.white.add_css_class('white')
+        css = Gtk.CssProvider()
+        css.load_from_string('.white { background: white; }')
+        Gtk.StyleContext.add_provider_for_display(self.window.get_display(), css, 600)
+        over = Gtk.Overlay(child=box)
+        over.add_overlay(self.white)
+        self.window.set_child(over)
         self.window.present()
         GLib.timeout_add(60, self.display)
 
@@ -275,10 +285,37 @@ class Photo(Gtk.Application):
             grid.attach(keys, 1, row, 1, 1)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
         menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines and flash'])
-        # The LED is on the back, and Samsung's merged pictures go without it.
-        menu.get_popover().connect('show', lambda *_: keys.set_sensitive(
-            CHOICES[self.lens.get_selected()][1:] in (('main', 'photo'), ('main', None))))
+        menu.get_popover().connect('show', self.show_flash)
         return menu
+
+    def show_flash(self, *_):
+        """The LED is on the back. Front has the white screen, which cannot tell yet when it is dark enough."""
+        lens, mode = CHOICES[self.lens.get_selected()][1:]
+        for value in (0, 1, 2):
+            self.option_keys['flash', value].set_sensitive(
+                mode in ('photo', None) and lens in ('main', 'front') and (lens == 'main' or value != 1))
+
+    def flash(self):
+        """The flash setting where it counts: 1 if it is dark, 2 always"""
+        wanted = self.options['flash'] if self.capture_mode in ('photo', None) else 0
+        return wanted if self.camera == 'main' or self.camera == 'front' and wanted == 2 else 0
+
+    def light(self, on):
+        """The whole screen white and as bright as it gets, as Samsung's camera does for a selfie"""
+        if on == self.white.get_visible():
+            return
+        self.white.set_visible(on)
+        self.window.fullscreen() if on else self.window.unfullscreen()
+        try:
+            if on:
+                self.dimmed = int((SCREEN / 'brightness').read_text())
+            level = int((SCREEN / 'max_brightness').read_text()) if on else self.dimmed
+            Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync(
+                'org.freedesktop.login1', '/org/freedesktop/login1/session/auto', 'org.freedesktop.login1.Session',
+                'SetBrightness', GLib.Variant('(ssu)', ('backlight', SCREEN.name, level)), None,
+                Gio.DBusCallFlags.NONE, 500, None)
+        except (OSError, ValueError, GLib.Error) as error:
+            print(f'Screen brightness: {error}', flush=True)
 
     def choose(self, key, name, value):
         if not key.get_active():
@@ -514,13 +551,22 @@ class Photo(Gtk.Application):
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
-            self.session.flash = self.options['flash']
+            if self.camera == 'front' and self.flash() and not self.white.get_visible():
+                self.mode = 'processing'
+                self.controls(False)
+                self.session.details = {}
+                self.light(True)
+                GLib.timeout_add(SETTLE, self.lit)
+                return
+            self.session.flash = self.flash()
             try:
                 accepted = self.session.press(destination(self.camera, self.capture_mode), self.capture_tone)
             except OSError:
                 accepted = False
             if not accepted:
                 self.notice = 'Camera busy. Try again.'
+                self.light(False)
+                self.controls(True)
                 return
             self.mode = 'processing'
             self.controls(False)
@@ -528,7 +574,15 @@ class Photo(Gtk.Application):
             self.shutter.set_label('Saving…')
             self.status.set_text('Hold still… Saving photo')
 
+    def lit(self):
+        """The exposure has followed the white screen by now."""
+        if self.mode == 'processing':
+            self.mode = 'preview'
+            self.shoot()
+        return False
+
     def saved(self, output):
+        self.light(False)
         self.review.set_sensitive(True)
         if output:
             self.review.saved(output)
@@ -673,6 +727,8 @@ class Photo(Gtk.Application):
                 for widget in (self.lens, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar):
                     widget.set_sensitive(self.mode == 'preview')
             if self.mode == 'processing':
+                if self.session and 'received' in self.session.details:
+                    self.light(False)
                 return True
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)
@@ -685,7 +741,7 @@ class Photo(Gtk.Application):
                 if self.capture_mode == 'portrait':
                     fresh = fresh and self.session.settled()
                 self.shutter.set_sensitive(fresh)
-                hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · Flash off'
+                hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else f'Hold upright · Flash {("off", "auto", "on")[self.flash()]}'
                 if self.capture_mode == 'panorama':
                     hint = 'Hold upright · Turn slowly after Start'
                 if self.capture_mode == 'pro':
@@ -703,6 +759,7 @@ class Photo(Gtk.Application):
         return True
 
     def finished(self, text, output=None):
+        self.light(False)
         if self.mode == 'tone-error':
             text = 'Tone preview unavailable. Check libyuv.'
         self.preview.set_paintable(None)

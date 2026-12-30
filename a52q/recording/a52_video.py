@@ -14,7 +14,7 @@ from gi.repository import Gdk, GLib, Gtk
 import camera_view
 import finder
 from frame_picker import FramePicker, pictures
-from media_review import Review
+from media_review import Review, shutter_keys
 import gst_run
 import gyro_record
 import hfr
@@ -49,6 +49,7 @@ class Video(Gtk.Application):
         self.window.connect('notify::is-active', self.focus)
         self.window.connect('unmap', self.hidden)
         self.window.connect('realize', self.watch_surface)
+        shutter_keys(self.window, self.press)
         bar = Gtk.HeaderBar()
         self.camera = Gtk.DropDown.new_from_strings([c[0] for c in recorder.CAMERAS.values()])
         self.camera.set_tooltip_text('Camera')
@@ -452,6 +453,10 @@ class Video(Gtk.Application):
         self.stop.set()
         self.button.set_sensitive(False)
         self.status.set_text('Finishing…')
+
+    def press(self):
+        if self.button.get_sensitive():
+            self.tap()
 
     def tap(self, *_):
         if self.mode == 'idle':
