@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the GTK recording shutter in a private Phoc session.
 
---zoom, --zoom4k: record 1080p or 4K on Main at 2×, take a photo, go on to 4×. Preview, photo, the first and the last picture of the clip
+--zoom, --zoom4k, --zoom4k-front: record 1080p or 4K on Main, or 4K on Front, at 2×, take a photo, go on to 4×. Preview, photo, the first and the last picture of the clip
 must show the middle of the 1× preview, compared as 32 x 18 grey fields in memory.
 """
 import json
@@ -11,7 +11,7 @@ import subprocess as sp
 import sys
 import time
 
-if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro'], ['--quick-stop'], ['--zoom'], ['--zoom4k']):
+if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro'], ['--quick-stop'], ['--zoom'], ['--zoom4k'], ['--zoom4k-front']):
     raise SystemExit('Specify simulate or --installed inside a private display')
 device = sys.argv[1] != 'simulate'
 here = Path.cwd()
@@ -71,7 +71,7 @@ def wait_for(predicate, seconds):
 
 
 wait_for(app.window.is_active, 5)
-lens = sys.argv[1][2:] if sys.argv[1] in ('--front', '--wide', '--macro') else 'main'
+lens = sys.argv[1][2:] if sys.argv[1] in ('--front', '--wide', '--macro') else 'front' if sys.argv[1] == '--zoom4k-front' else 'main'
 app.camera.set_selected(tuple(recorder.CAMERAS).index(lens))
 assert app.lens == lens
 
@@ -105,7 +105,7 @@ def zoomed():
     painted = []
     real = app.begin
     app.begin = lambda: (painted.append(time.monotonic()), real())
-    app.resolution.set_selected(int(sys.argv[1] == '--zoom4k'))
+    app.resolution.set_selected(int(sys.argv[1].startswith('--zoom4k')))
     app.button.emit('clicked')
     wait_for(lambda: app.mode == 'preview' and app.button.get_sensitive() and len(painted) > 45, 12)
     whole, rates = grey(app.finder.texture), []

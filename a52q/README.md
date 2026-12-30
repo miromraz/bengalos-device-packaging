@@ -296,7 +296,7 @@ Both modes produce raw files for development in a photo editor. Focus, brightnes
 
 ## A52 Video
 
-Open **A52 Video** from the app grid, choose **Main**, **Front**, **Ultra-wide** or **Macro** and tap **Open camera**. Switch cameras before recording. Switching away from Main selects 1080p and hides the main camera’s white balance controls. Main also offers 4K. The front preview is mirrored and the saved video is unmirrored.
+Open **A52 Video** from the app grid, choose **Main**, **Front**, **Ultra-wide** or **Macro** and tap **Open camera**. Switch cameras before recording. Switching away from Main selects 1080p and hides the main camera’s white balance controls. Main, Ultra-wide and Front offer 4K, Front since 30 December. The front sensor has only 3264 columns. As in Samsung’s app, the image processing engine enlarges them, so this needs the matching private camera library and its tuning file. A 45-second front clip with a photo kept all 1,359 pictures. The front preview is mirrored and the saved video is unmirrored.
 
 Hold the phone upright. The live preview starts with the microphone off. **Record** restarts the camera, which takes a few seconds. The microphone comes on for ordinary and Gyro video. Hyperlapse stays silent. **Stop and save** writes an MP4 to Videos. Clips are limited to one minute. Wait for the saved filename before leaving the app. Tap **Play last clip** to watch the saved MP4 in Livi.
 

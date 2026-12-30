@@ -74,10 +74,14 @@ MODES = {
 }
 
 
+# The front sensor has 3264 columns. Only the private camera library with this file enlarges them to 4K.
+FRONT_4K = Path('/var/lib/a52q-camera/ipe-video-front-samsung-video4k.tree')
+
+
 def sizes(camera):
     if camera == 'macro':
         return (1080,)
-    return tuple(key for key in MODES if key != 2160 or camera in ('main', 'wide'))
+    return tuple(key for key in MODES if key != 2160 or camera != 'front' or FRONT_4K.exists())
 
 
 def view(camera, height, direct=False):
