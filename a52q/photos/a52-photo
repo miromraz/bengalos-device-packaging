@@ -204,7 +204,7 @@ def environment(folder, camera, mode, settings, runtime=None):
         if lens:
             env['LIBCAMERA_CAMSS_CAMERAS'] = lens
         else:
-            env.update(LIBCAMERA_CAMSS_3A_SOCKET='/run/a52q-night/3a-samsung.sock', LIBCAMERA_A52Q_IPE='multi')
+            env['LIBCAMERA_A52Q_IPE'] = 'multi'
         if mode == 'night' and Path('/run/a52q-camera-1229.ready').is_file():
             env['LIBCAMERA_CAMSS_NIGHT_PLAIN'] = '1'
         if mode in ('hdr', 'night'):

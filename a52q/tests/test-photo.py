@@ -230,7 +230,7 @@ class Photo(unittest.TestCase):
                 return run(cmd, **kwargs)
             env = kwargs['env']
             self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
-            self.assertEqual(env['LIBCAMERA_CAMSS_3A_SOCKET'], '/run/a52q-night/3a-samsung.sock')
+            self.assertNotIn('LIBCAMERA_CAMSS_3A_SOCKET', env)
             self.assertEqual(env['LIBCAMERA_CAMSS_PHOTO'], 'auto')
             self.assertEqual(env.get('LIBCAMERA_CAMSS_SENSOR_DELAYS'), '3,3' if mode in ('hdr', 'night') else None)
             self.assertEqual(env['LIBCAMERA_A52Q_IPE'], 'multi')
