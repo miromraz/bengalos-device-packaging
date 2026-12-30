@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the GTK recording shutter in a private Phoc session.
 
---zoom: record 1080p on Main at 2×, take a photo, go on to 4×. Preview, photo, the first and the last picture of the clip
+--zoom, --zoom4k: record 1080p or 4K on Main at 2×, take a photo, go on to 4×. Preview, photo, the first and the last picture of the clip
 must show the middle of the 1× preview, compared as 32 x 18 grey fields in memory.
 """
 import json
@@ -11,7 +11,7 @@ import subprocess as sp
 import sys
 import time
 
-if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro'], ['--quick-stop'], ['--zoom']):
+if not __debug__ or sys.argv[1:] not in (['simulate'], ['--installed'], ['--front'], ['--wide'], ['--macro'], ['--quick-stop'], ['--zoom'], ['--zoom4k']):
     raise SystemExit('Specify simulate or --installed inside a private display')
 device = sys.argv[1] != 'simulate'
 here = Path.cwd()
@@ -105,6 +105,7 @@ def zoomed():
     painted = []
     real = app.begin
     app.begin = lambda: (painted.append(time.monotonic()), real())
+    app.resolution.set_selected(int(sys.argv[1] == '--zoom4k'))
     app.button.emit('clicked')
     wait_for(lambda: app.mode == 'preview' and app.button.get_sensitive() and len(painted) > 45, 12)
     whole, rates = grey(app.finder.texture), []
@@ -156,7 +157,7 @@ def zoomed():
     raise SystemExit(not good)
 
 
-if sys.argv[1] == '--zoom':
+if sys.argv[1].startswith('--zoom'):
     zoomed()
 quick_stop = sys.argv[1] == '--quick-stop'
 height = 2160 if device and lens == 'main' and not quick_stop else 1080
