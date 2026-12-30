@@ -354,6 +354,12 @@ From the command line, use `a52-record --stabilize --seconds 5 clip.mp4`. The op
 
 On 27 December the stationary A52 on review27 with BengalOS 0.26.1225.2 produced 152 center crops before trimming a five-second clip. In a separate headless GTK session, **Stop and save** produced 103 center crops and a portrait MP4 with two-channel AAC. Both clips decoded. Neither recording applied a motion correction. Handheld performance and physical audio synchronization remain unverified.
 
+### Pro video
+
+Tick **Pro** with the Main camera at 1080p, 4K, 720p, Square or Full. Shutter, ISO, focus and white balance then change at once, also while recording, so you can pull focus or follow the light during a clip. The shutter goes from 1/30 to 1/4000 s and ISO from 50 to 800 in Samsung’s steps. As in Samsung’s app, the shutter never stays open for longer than one picture of the video. **Auto** chooses shutter and ISO together and offers brightness from −2 to +2 EV instead. Moving the slider ends automatic focus. **Reset** returns everything to automatic.
+
+This needs the private `pro.json` of [Pro photos](#jpeg-photos) beside the app in `~/.local/lib/a52-video`. On 30 December the [window test](tests/test-video-pro.py) changed every setting during one recording. The camera reported each requested value, the clip’s brightness followed within half a second, and all 425 pictures arrived at 30 per second. There is no manual ISO with an automatic shutter yet, and no Pro for 60 pictures per second.
+
 ### Take a photo while recording
 
 During ordinary 1080p or 4K recording, tap the camera button next to **Stop and save**. Wait for **Photo saved** before taking another. Photos go to **Pictures → A52 Video**. After stopping, choose **View photo** to open the last successful shot. The app reports how many photos it saved, even when the video needs recovery. Gyro, Hyperlapse and Single Take use separate recording modes without this button.

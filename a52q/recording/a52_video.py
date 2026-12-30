@@ -18,9 +18,19 @@ from media_review import Review, shutter_keys
 import gst_run
 import gyro_record
 import hfr
+import pro
 import recorder
 import single_take
 import white_balance
+
+
+try:
+    PRO = pro.profile()
+except ValueError:
+    PRO = None
+# The stock camera's steps. Its shutter is never open for longer than a picture of the video.
+SPEEDS = 30, 45, 50, 60, 90, 125, 180, 250, 350, 500, 750, 1000, 1500, 2000, 3000, 4000
+ISO = 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800
 
 
 class Video(Gtk.Application):
@@ -84,7 +94,16 @@ class Video(Gtk.Application):
         body.append(self.take)
         self.hevc = Gtk.CheckButton(label='HEVC · smaller files', halign=Gtk.Align.CENTER)
         self.hevc.set_tooltip_text('High efficiency video. Leave off for H.264 compatibility.')
-        body.append(self.hevc)
+        self.pro = Gtk.CheckButton(label='Pro', visible=False)
+        self.pro.set_tooltip_text('Set shutter, ISO, focus and white balance, also while recording')
+        self.pro.connect('toggled', self.adjust)
+        formats = Gtk.Box(spacing=16, halign=Gtk.Align.CENTER)
+        formats.append(self.hevc)
+        formats.append(self.pro)
+        self.reset = Gtk.Button(label='Reset')
+        self.reset.connect('clicked', self.reset_pro)
+        formats.append(self.reset)
+        body.append(formats)
         self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         touch = Gtk.GestureClick()
@@ -92,6 +111,32 @@ class Video(Gtk.Application):
         self.picture.add_controller(touch)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens)
         self.zoom_bar.pinch(self.picture, touch)
+        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
+        self.speed = Gtk.DropDown.new_from_strings(['Auto'] + [f'1/{s} s' for s in SPEEDS])
+        self.iso = Gtk.DropDown.new_from_strings([str(i) for i in ISO])
+        self.iso.set_selected(ISO.index(200))
+        self.bias = Gtk.DropDown.new_from_strings([f'{v:+g} EV' if v else '0 EV' for v in pro.EV])
+        self.bias.set_selected(pro.EV.index(0))
+        row = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        self.iso_label = Gtk.Label(label='ISO')
+        for widget in (Gtk.Label(label='Shutter'), self.speed, self.iso_label, self.iso, self.bias):
+            row.append(widget)
+        for picker in (self.speed, self.iso, self.bias):
+            picker.connect('notify::selected', self.adjust)
+        self.panel.append(row)
+        self.auto_focus = Gtk.ToggleButton(label='Auto focus', active=True)
+        self.auto_focus.connect('toggled', self.adjust)
+        self.distance = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 10, .1)
+        self.distance.update_property([Gtk.AccessibleProperty.LABEL], ['Focus, from far to near'])
+        self.distance.add_mark(0, Gtk.PositionType.BOTTOM, '∞')
+        self.distance.add_mark(5, Gtk.PositionType.BOTTOM, '20 cm')
+        self.distance.add_mark(10, Gtk.PositionType.BOTTOM, '10 cm')
+        self.distance.set_size_request(190, 42)
+        self.distance.connect('value-changed', self.pull_focus)
+        focus = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        focus.append(self.auto_focus)
+        focus.append(self.distance)
+        self.panel.append(focus)
         self.status = Gtk.Label(label='Rear camera · Microphone off', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.button = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -108,7 +153,7 @@ class Video(Gtk.Application):
         controls = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
         controls.append(self.button)
         controls.append(self.shutter)
-        for widget in (self.picture, self.zoom_bar, self.status, controls):
+        for widget in (self.picture, self.zoom_bar, self.panel, self.status, controls):
             body.append(widget)
         self.library = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
         self.review = Review('Play last clip', 'Livi', 'org.sigxcpu.Livi.desktop')
@@ -150,6 +195,7 @@ class Video(Gtk.Application):
         self.recovery.append(actions)
         body.append(self.recovery)
         self.refresh_clips()
+        self.choices(True)
         self.window.set_child(body)
         self.window.present()
         GLib.timeout_add(60, self.display)
@@ -303,7 +349,62 @@ class Video(Gtk.Application):
         self.hevc.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active()
                                 and not self.gyro)
         self.balance_row.set_visible(main and len(self.presets) > 1)
-        self.balance.set_sensitive(enabled and main and not self.gyro and not self.fps)
+        self.pro.set_visible(bool(PRO) and main)
+        self.pro.set_sensitive(enabled and not (self.take.get_active() or self.gyro or self.fps))
+        self.balance.set_sensitive((enabled or self.manual) and main and not self.gyro and not self.fps)
+        self.show_pro()
+
+    @property
+    def manual(self):
+        return (self.pro.get_active() and self.lens == 'main'
+                and not (self.take.get_active() or self.gyro or self.fps))
+
+    def show_pro(self):
+        for widget in (self.panel, self.reset):
+            widget.set_visible(self.manual)
+        self.take.set_visible(not self.manual)
+        auto = not self.speed.get_selected()
+        self.bias.set_visible(auto)
+        self.iso.set_visible(not auto)
+        self.iso_label.set_visible(not auto)
+
+    def reset_pro(self, *_):
+        self.speed.set_selected(0)
+        self.bias.set_selected(pro.EV.index(0))
+        self.auto_focus.set_active(True)
+        self.balance.set_selected(0)
+
+    def pull_focus(self, *_):
+        if self.auto_focus.get_active():
+            self.auto_focus.set_active(False)
+        else:
+            self.adjust()
+
+    def settings(self):
+        """The camera's settings for Pro. All of them, they also undo the ones before."""
+        if not PRO or self.lens != 'main':
+            return {}
+        manual, point = self.manual, self.presets[self.balance.get_selected()]
+        speed = self.speed.get_selected()
+        if manual and speed:
+            chosen = {'ae-enable': 'false', 'exposure-time': 1_000_000 // SPEEDS[speed - 1],
+                      'analogue-gain': f'{PRO[0] * ISO[self.iso.get_selected()] / 100:.4f}'}
+        else:
+            chosen = {'ae-enable': 'true', 'exposure-value': pro.EV[self.bias.get_selected()] if manual else 0}
+        if manual and not self.auto_focus.get_active():
+            chosen.update({'af-mode': 'manual', 'lens-position': f'{self.distance.get_value():.1f}'})
+        else:
+            chosen['af-mode'] = 'continuous'
+        chosen['awb-enable'] = 'false' if point else 'true'
+        if point:
+            chosen['colour-gains'] = '<(float)%.8f,(float)%.8f>' % tuple(point[1:])
+        return chosen
+
+    def adjust(self, *_):
+        """Pro settings work at once, also in a recording."""
+        self.choices(self.mode in ('idle', 'preview'))
+        if self.mode in ('preview', 'recording') and self.direct:
+            self.direct.set(self.settings())
 
     @property
     def fps(self):
@@ -354,7 +455,7 @@ class Video(Gtk.Application):
     def change_take(self, *_):
         if self.take.get_active():
             self.resolution.set_selected(0)
-        self.choices(self.mode in ('idle', 'preview'))
+        self.adjust()
         if self.mode == 'preview':
             self.preview_status()
         elif self.mode == 'idle':
@@ -366,7 +467,7 @@ class Video(Gtk.Application):
             self.reconfigure()
         if self.gyro or self.fps:
             self.balance.set_selected(0)
-        self.choices(self.mode in ('idle', 'preview'))
+        self.adjust()
         if self.gyro or self.fps:
             self.zoom_bar.set(1)
         self.show_zoom()
@@ -409,7 +510,9 @@ class Video(Gtk.Application):
     def reconfigure(self, *_):
         # The driver applies queued controls ahead of their requested frame.
         # Start a new preview and carry that exact profile into the recording.
-        if self.mode == 'preview':
+        if self.manual:
+            self.adjust()
+        elif self.mode == 'preview':
             self.halt()
             self.mode = 'refreshing'
             self.status.set_text('Updating preview…')
@@ -507,6 +610,8 @@ class Video(Gtk.Application):
         self.direct = None
         if not recording or not self.gyro and not self.fps:
             self.direct = camera_view.Direct(self.lend, self.lens, whole, self.zoom_bar.zoom)
+            if self.manual:
+                self.direct.settings, point = self.settings(), None
             self.finder = finder.Finder(self.lens == 'front', recorder.MODES[height][:2])
         self.show_zoom()
         if recording and not self.fps and not self.gyro and not self.take.get_active():

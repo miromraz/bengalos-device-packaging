@@ -4,6 +4,7 @@
 A52 Video runs its pipeline in the window's process and uses Direct. A52 Photo has a camera process, serve().
 The channel is a seqpacket socket. To the window: HEAD with a dmabuf, once per picture. From it: b'\\0' and the
 number of a picture it is done with, 'zoom 2.5', 'focus .4 .6' (in the shown part of the sensor's picture) or 'focus'.
+'set exposure-time 20000' changes any other setting of the camera element.
 A pipeline that ends in RGB, for the modes that change the preview, goes to a pipe instead.
 """
 import ctypes as c
@@ -101,6 +102,9 @@ class View:
 
     def command(self, text):
         name, *numbers = text.split()
+        if name == 'set':
+            self.assign(self.camera, *(word.encode() for word in numbers))
+            return
         numbers = [float(n) for n in numbers]
         if not self.whole:
             return
@@ -152,14 +156,22 @@ class Direct:
     def __init__(self, show, name='camera', whole=None, zoom=1):
         self.show, self.name, self.whole, self.zoom = show, name, whole, zoom
         self.orders, self.lent, self.view, self.skip = queue.SimpleQueue(), [], None, 0
+        self.settings = {}
 
     @property
     def crop(self):
-        """Setting for the camera element that starts it with the zoom"""
-        return 'scaler-crop="<%d,%d,%d,%d>" ' % window(self.whole, self.zoom) if self.whole and self.zoom > 1 else ''
+        """Settings for the camera element that start it with the zoom and what set() had"""
+        zoom = 'scaler-crop="<%d,%d,%d,%d>" ' % window(self.whole, self.zoom) if self.whole and self.zoom > 1 else ''
+        return zoom + ''.join(f'{name}="{value}" ' for name, value in self.settings.items())
 
     def command(self, text):
         self.orders.put(text)
+
+    def set(self, settings):
+        """Other settings of the camera element, in this order. Values without spaces."""
+        self.settings = settings
+        for name, value in settings.items():
+            self.command(f'set {name} {value}')
 
     def magnify(self, zoom):
         self.command(f'zoom {zoom:.3f}')
