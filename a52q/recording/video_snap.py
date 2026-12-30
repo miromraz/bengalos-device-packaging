@@ -49,18 +49,26 @@ TRIGGERS = struct.Struct('=4d')
 REPLY_TIMEOUT = 12
 
 
-def ipe_worker(fd):
+def ipe_worker(fd, tuning=None):
+    """Settings for a single picture of Main, or of the camera with this tuning file."""
     with socket.socket(fileno=fd) as peer:
         start = time.monotonic_ns()
         tools = Path(os.environ['LIBCAMERA_A52Q_TOOLS'])
         sys.path.insert(0, str(tools/'cameras/ipe'))
-        import ipe_params
-        tuning = os.environ.get('LIBCAMERA_A52Q_TUNING',
-                                '/var/lib/a52q-camera/com.samsung.tuned.lsi_s5kgw1p.bin')
+        if tuning:
+            sys.path.insert(0, str(tools/'cameras/cams4'))
+            import still
 
-        def controls(values):
-            modules = ipe_params.generate(tuning, *values, npass=4, tf=True)
-            return ipe_params.records(ipe_params.controls(modules))
+            def controls(values):
+                return still.ipe(tuning, *values)
+        else:
+            import ipe_params
+            tuning = os.environ.get('LIBCAMERA_A52Q_TUNING',
+                                    '/var/lib/a52q-camera/com.samsung.tuned.lsi_s5kgw1p.bin')
+
+            def controls(values):
+                modules = ipe_params.generate(tuning, *values, npass=4, tf=True)
+                return ipe_params.records(ipe_params.controls(modules))
 
         # Populate exactly the caches used for a single RAW still. Never reuse
         # the resulting controls. Gain, lux, CCT and DRC are per exposure.
@@ -204,4 +212,4 @@ class Channel:
 
 
 if __name__ == '__main__':
-    ipe_worker(int(sys.argv[1]))
+    ipe_worker(int(sys.argv[1]), *sys.argv[2:])

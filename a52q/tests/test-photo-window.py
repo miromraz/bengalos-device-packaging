@@ -10,6 +10,8 @@ must run at 30 per second, half of it in the dark, and show the middle of the 1Ã
 Then a touch on the brightest and on the darkest part, which the exposure must follow, and a second one there to end it.
 shapes: every shape, both angles of Front and the timer. The JPEG must have Samsung's size and show what the viewfinder showed,
 more so than the sensor's whole picture.
+burst: the shutter pulled down for 2 s with every camera, then a usual photo. Ten a second as on stock, all of the full size
+and equally bright. Samsung takes no burst in the dark, then one photo each is right.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
@@ -20,9 +22,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -56,6 +59,11 @@ shapes = [('9:16', None, '4624,2604'), ('1:1', None, '3472,3472'), ('Full', 2, '
     if sys.argv[1] == 'shapes' else []
 if shapes:
     plan = [('main', 'photo')] * 3 + [('main', None), ('wide', None), ('macro', None)] + [('front', 'photo')] * 2
+bursts = 4 if sys.argv[1] == 'burst' else 0
+if bursts:
+    plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('macro', None), ('main', 'photo')]
+    # The list of plugins, which a phone in use has. Front is enlarged by GStreamer.
+    subprocess.run(['gst-inspect-1.0', 'videoscale'], stdout=subprocess.DEVNULL, check=True, timeout=60)
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
 photo.OPTIONS.unlink(missing_ok=True)
@@ -172,7 +180,17 @@ def finish(new):
     late = [b - a for a, b in zip(frames, frames[1:]) if b > shot[0]]
     good = len(new) == 1
     size = 'nothing saved'
-    if good:
+    burst = len(results) < bursts and sorted(new)
+    if burst:
+        levels = [sum(saved(f)) / 768 for f in burst]
+        sizes = {subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f],
+                                         text=True, timeout=12).strip() for f in burst}
+        dark = 'dark' in app.session.note
+        good = (len(new) == app.session.count and [f.stem[-3:] for f in burst] == [f'-{n:02}' for n in range(1, len(new) + 1)] and
+                max(levels) - min(levels) < 8 and (len(new) == 1 if dark else len(new) >= 16) and
+                sizes == {(SIZE[mode] if lens == 'main' else OTHER[lens])})
+        size = f'burst of {len(new)}, {" ".join(sizes)}, level {min(levels):.0f} to {max(levels):.0f}'
+    elif good:
         output, = new
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                         '-of', 'csv=p=0', output], text=True, timeout=12).strip()
@@ -258,6 +276,8 @@ def drive():
             started[1] = True
             upright()
         if shot:
+            if app.pulled and time.monotonic() - shot[0] > 2:
+                app.let_go()
             if app.mode in ('idle', 'preview') and not app.timer and time.monotonic() - shot[0] > .3:
                 finish(files() - shot[1])
                 if len(results) == len(plan) and not zooms:
@@ -322,6 +342,10 @@ def drive():
                 height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
                 shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)
             shot = time.monotonic(), files()
+            if len(results) < bursts:
+                app.pull(SimpleNamespace(set_state=lambda state: None), 0, 90)
+                assert app.pulled and app.mode == 'processing'
+                return True
             app.shutter.emit('clicked')
             assert bool(app.timer) == (bool(shapes) and not results)
             if main and len(results) == len(plan) - 1:

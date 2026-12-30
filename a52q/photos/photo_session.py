@@ -2,7 +2,8 @@
 """A live shot always needs a verified RAW. An unavailable auxiliary stream can keep previewing."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
+import math
 import os
 from pathlib import Path
 import re
@@ -23,18 +24,21 @@ LIB = HERE / 'session'
 RUNTIME = Path.home() / '.local/lib/a52-photo-8bd7283'
 CACHE = Path.home() / '.cache/a52-photo'
 SIZE = 360 * 480 * 3
+TUNING = {camera: f'/var/lib/a52q-camera/com.samsung.tuned.{name}.bin'
+          for camera, name in (('front', 'sony_imx616'), ('wide', 'lsi_s5k3l6'), ('macro', 'lsi_gc5035_macro'))}
 
 
 @contextmanager
-def converter(env, log):
+def converter(env, log, camera='main'):
     """Reuse Video's tuning cache. A missing worker leaves the cold converter in place."""
     script = LIB / 'video_snap.py'
-    if env.get('LIBCAMERA_A52Q_IPE') != 'multi' or not script.is_file():
+    if camera == 'main' and env.get('LIBCAMERA_A52Q_IPE') != 'multi' or not script.is_file():
         yield ()
         return
     parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
     with parent, child:
-        with subprocess.Popen([sys.executable, '-B', script, str(child.fileno())],
+        with subprocess.Popen([sys.executable, '-B', script, str(child.fileno()),
+                               *([TUNING[camera]] if camera in TUNING else [])],
                               pass_fds=(child.fileno(),), env=env, stdout=log, stderr=log) as process:
             child.close()
             env['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'] = str(parent.fileno())
@@ -48,16 +52,16 @@ def converter(env, log):
                     process.kill()
 
 
-def receive(channel, press):
+def receive(channel, presses):
     data, fds, flags, _ = socket.recv_fds(channel, 4096, 2)
     try:
         if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(fds) != 1:
             raise ValueError('incomplete camera reply')
         times, metadata = data.decode().split('\n', 1)
         stamp, first, last = map(int, times.split())
-        if stamp != press or not stamp <= first <= last <= time.monotonic_ns():
+        if stamp not in presses or not stamp <= first <= last <= time.monotonic_ns():
             raise ValueError('unmatched camera reply')
-        return first, last, metadata, os.fdopen(fds.pop(), 'rb')
+        return stamp, first, last, metadata, os.fdopen(fds.pop(), 'rb')
     finally:
         for fd in fds:
             os.close(fd)
@@ -83,6 +87,37 @@ def picture_size(camera, mode, shape=SHAPES[0], zoom=NARROW):
     return SIZES[camera, kind][SHAPES.index(shape)]
 
 
+class Burst:
+    """Single pictures for as long as the shutter is held, as Samsung's app takes them: from every third frame."""
+    LIMIT = 30
+    AHEAD = 6       # asked for in advance: up to four at work in the camera, the others wait for their frame
+    UNSAVED = 10    # of 24 MB each
+    DARK = -4       # Samsung's lower limit, APEX brightness
+
+    def __init__(self, name):
+        self.name, self.when = name, datetime.now()
+        self.asked, self.saves = {}, []
+        self.first = self.until = None
+        self.dark = False
+
+    def ask(self, channel):
+        waiting = len(self.asked) + sum(not save.done() for save in self.saves)
+        while (self.until is None and len(self.asked) < self.AHEAD and waiting < self.UNSAVED and
+               len(self.saves) + len(self.asked) < self.LIMIT):
+            stamp = time.monotonic_ns()
+            if stamp not in self.asked:
+                channel.sendall(struct.pack('=2Q', stamp, 3))
+                self.asked[stamp] = True
+                waiting += 1
+
+    def over(self):
+        return (not self.asked and (self.until is not None or len(self.saves) == self.LIMIT) and
+                all(save.done() for save in self.saves))
+
+    def saved(self):
+        return [save.result() for save in self.saves if not save.exception()]
+
+
 class Session:
     restart = True      # without a RAW stream, a tap may restart the camera for a plain photo
     note = None         # what to say about a photo whose merge failed
@@ -90,6 +125,8 @@ class Session:
     view = tables = None
     zoom = 1
     shape = None        # None: the whole picture of the sensor
+    burst = None
+    count = 0           # pictures of this burst
     flash = 0           # 1: if it is dark, 2: always. Main only, the driver measures and fires it as stock does.
 
     def __init__(self, camera, mode, settings, complete):
@@ -135,6 +172,45 @@ class Session:
             self.busy = True
             return True
 
+    def hold(self, name):
+        """The shutter is held down: take a burst until release(). name(1), name(2) and so on say where to."""
+        with self.lock:
+            if self.closed or self.busy or not self.ready or self.full or self.mode not in ('photo', 'native'):
+                return False
+            self.request = (time.monotonic_ns(),)
+            self.note, self.count, self.burst = None, 0, Burst(name)
+            self.details = dict(zoom=self.zoom, shape=self.shape)
+            self.busy = True
+            return True
+
+    def release(self):
+        burst = self.burst
+        if burst and burst.until is None:
+            burst.until = time.monotonic_ns()
+
+    def keep(self, stamp, first, metadata, raw, worker):
+        """One picture of the burst has come."""
+        burst = self.burst
+        del burst.asked[stamp]
+        if burst.saves and burst.until is not None and first > burst.until:
+            raw.close()
+            return
+        exposure = int(re.search(r'^[ \t]*ExposureTime = (\d+)$', metadata, re.M)[1])
+        iso = self.core['sensitivity'](self.camera, metadata, '')
+        burst.first = burst.first or first
+        if math.log2(self.core['LENS'][self.camera][0]**2 * 1e6 / exposure * 3.125 / iso) <= burst.DARK:
+            burst.dark, burst.until = True, 0
+        self.count += 1
+        burst.saves.append(worker.submit(self.store, raw, burst.name(self.count), dict(self.details), exposure, iso,
+                                         burst.when + timedelta(microseconds=(first - burst.first) // 1000)))
+
+    def burst_over(self):
+        burst, self.burst = self.burst, None
+        saved = burst.saved()
+        self.note = ('Too dark for more than one photo' if burst.dark else
+                     f'{len(saved)} photo{"s" * (len(saved) != 1)} saved' + f', {self.count - len(saved)} lost' * (len(saved) < self.count))
+        self.finish(saved[-1] if saved else None)
+
     def finish(self, output):
         with self.lock:
             self.busy = False
@@ -143,8 +219,7 @@ class Session:
     def publish(self, raw, shot, request):
         stamp, when, output, tone = request
         camera, mode, settings = self.camera, self.mode, self.settings
-        (w, h), orientation = self.core['size'](camera, mode), self.core['CAMERAS'][camera][5]
-        shape = self.details.get('shape')
+        w, h = self.core['size'](camera, mode)
         with raw:
             self.note = None
             taken = mode, w, h
@@ -167,6 +242,12 @@ class Session:
             self.details.update(frames=count, exposure=exposure)
             if os.fstat(raw.fileno()).st_size != taken[1] * taken[2] * 3 // 2:
                 raise ValueError('wrong image size')
+            return self.store(raw, output, self.details, exposure, getattr(settings, 'iso', None) or measured, when, tone, flash)
+
+    def store(self, raw, output, details, exposure, iso, when, tone=None, flash=False):
+        camera, mode, shape = self.camera, self.mode, details.get('shape')
+        (w, h), orientation = self.core['size'](camera, mode), self.core['CAMERAS'][camera][5]
+        with raw:
             output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if shutil.disk_usage(self.folder).free < w * h * 3:
                 raise OSError('insufficient temporary space')
@@ -175,12 +256,11 @@ class Session:
                 # The encoder inherits just this private memfd. Reopen at
                 # offset zero even when the sender left its fd at EOF.
                 (Path(tmp) / 'still.bin').symlink_to(f'/proc/self/fd/{raw.fileno()}')
-                self.details['validated'] = time.monotonic_ns()
+                details['validated'] = time.monotonic_ns()
                 self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
-                                     exposure, getattr(settings, 'iso', None) or measured,
-                                     getattr(settings, 'ev', None), when, tone, self.details, raw.fileno(),
-                                     self.details['zoom'], shape and picture_size(camera, mode, shape, self.details['zoom']), flash)
-                self.details['saved'] = time.monotonic_ns()
+                                     exposure, iso, getattr(self.settings, 'ev', None), when, tone, details, raw.fileno(),
+                                     details['zoom'], shape and picture_size(camera, mode, shape, details['zoom']), flash)
+                details['saved'] = time.monotonic_ns()
         return output
 
     def run(self, pipeline, update, stop):
@@ -191,7 +271,7 @@ class Session:
                 self.folder = Path(tmp)
                 parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
                 view, lender = socket.socketpair(type=socket.SOCK_SEQPACKET)
-                with parent, child, view, lender, ThreadPoolExecutor(1) as worker:
+                with parent, child, view, lender, ThreadPoolExecutor(4) as worker:
                     self.channel, self.view = parent, view
                     mode = 'photo' if self.full else self.mode
                     env, _ = self.core['environment'](self.folder, self.camera, mode, self.settings, RUNTIME)
@@ -210,7 +290,7 @@ class Session:
                         # Ours before the system's. Kept between starts, as listing all plugins takes 0.6 s.
                         CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
                         env.update(GST_PLUGIN_PATH_1_0=str(LIB), GST_REGISTRY=str(CACHE / 'gstreamer.bin'))
-                    with converter(env, log) as fds, subprocess.Popen(
+                    with converter(env, log, self.camera) as fds, subprocess.Popen(
                             [sys.executable, '-B', __file__, pipeline, str(lender.fileno())],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                             pass_fds=(child.fileno(), lender.fileno(), *fds), cwd=tmp, env=env) as process:
@@ -229,7 +309,9 @@ class Session:
             with self.lock:
                 self.closed = True
                 pending = self.busy
-            if pending:
+            if self.burst:
+                self.burst_over()
+            elif pending:
                 future = self.pending
                 self.finish(future.result() if future and not future.exception() else None)
 
@@ -246,6 +328,10 @@ class Session:
                 self.pending = None
                 self.finish(None if future.exception() else future.result())
                 future = None
+            if self.burst:
+                self.burst.ask(self.channel)
+                if self.burst.over():
+                    self.burst_over()
             with self.lock:
                 if stop.is_set() and not self.busy:
                     self.closed = True
@@ -304,14 +390,12 @@ class Session:
             end = os.fstat(log.fileno()).st_size
             tail = os.pread(log.fileno(), end - position, position).decode(errors='replace')
             position = end
-            kinds = re.findall(r'Photo type (0x[0-9a-fA-F]+) at lux ', tail)
-            self.details['kind'] = kinds[0] if kinds else 'single'
             try:
-                first, final, metadata, raw = receive(self.channel, self.request[0])
+                stamp, first, final, metadata, raw = receive(self.channel, self.burst.asked if self.burst else self.request[:1])
             except ValueError:
-                self.finish(None)
+                if not self.burst:
+                    self.finish(None)
                 raise
-            self.details.update(first=first, last=final, received=time.monotonic_ns())
             shot = SimpleNamespace(stdout=metadata, stderr=self.history + tail)
             # Retain startup confirmations and any daemon failure, never an old merge. A photo of the full size starts
             # the camera again, so without their times and once.
@@ -320,6 +404,11 @@ class Session:
                 if ' photo: ' not in line and any(
                     key in line for key in ('Stock tuning ', 'Stock 3A daemon', '3A converged after ',
                                             'using the built-in AE', 'Lens to ', 'ERROR', 'FATAL')))) + '\n'
+            if self.burst:
+                self.keep(stamp, first, metadata, raw, worker)
+                continue
+            kinds = re.findall(r'Photo type (0x[0-9a-fA-F]+) at lux ', tail)
+            self.details.update(kind=kinds[0] if kinds else 'single', first=first, last=final, received=time.monotonic_ns())
             self.pending = future = worker.submit(self.publish, raw, shot, self.request)
 
 

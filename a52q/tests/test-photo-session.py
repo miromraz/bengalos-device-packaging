@@ -64,6 +64,30 @@ class Buttons(unittest.TestCase):
         app.review.saved.assert_called_once()
         self.assertEqual(app.mode, 'stop')
 
+    def test_pull(self):
+        """Down on the shutter starts one burst, letting go ends it. Other modes, a timer and a short pull do not."""
+        import a52_photo as ui
+
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False)
+        with patch.object(ui, 'pictures', return_value=Path('folder')):
+            ui.Photo.pull(app, Mock(), 90, 9)
+            for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(session=Mock(spec=['press'])):
+                with patch.multiple(app, **change):
+                    ui.Photo.pull(app, Mock(), 0, 90)
+            app.session.hold.assert_not_called()
+            finger = Mock()
+            ui.Photo.pull(app, finger, 0, 90)
+            ui.Photo.pull(app, finger, 0, 95)
+        app.session.hold.assert_called_once()
+        finger.set_state.assert_called_once()
+        self.assertEqual(app.mode, 'processing')
+        name = app.session.hold.call_args[0][0]
+        self.assertRegex(name(7).name, r'^A52-main-photo-\d+-\d+-\d+-07\.jpg$')
+        app.session.release.assert_not_called()
+        ui.Photo.let_go(app)
+        ui.Photo.let_go(app)
+        app.session.release.assert_called_once()
+        app.shutter.set_label.assert_called_with('Saving…')
 
     def test_auxiliary_tap_restarts_only_before_press(self):
         import a52_photo as ui
@@ -100,7 +124,7 @@ class Capture(unittest.TestCase):
         self.worker = self.enterContext(ThreadPoolExecutor(1))
         self.runner = self.enterContext(ThreadPoolExecutor(1))
 
-    def start(self):
+    def start(self, burst=None):
         self.task = self.runner.submit(self.session.loop, self.pipe, self.log, self.frames.append,
                                        self.stop, self.worker)
         self.camera.send(b'R')
@@ -110,13 +134,16 @@ class Capture(unittest.TestCase):
             time.sleep(.005)
             if self.session.ready:
                 break
+        if burst:
+            self.assertTrue(self.session.hold(burst))
+            return
         self.assertTrue(self.session.press(self.output))
         return struct.unpack('=Q', self.camera.recv(8))[0]
 
-    def reply(self, stamp, log, times=1):
+    def reply(self, stamp, log, times=1, first=None, gain=2):
         self.log.write(log.encode())
         self.log.flush()
-        data = f'{stamp} {stamp} {stamp}\nExposureTime = 80001\n'.encode()
+        data = f'{stamp} {first or stamp} {first or stamp}\nExposureTime = 80001\nAnalogueGain = {gain}\n'.encode()
         with tempfile.TemporaryFile(dir=self.folder) as picture:
             picture.write(bytes([128]) * (320 * 240 * 3 // 2 * times))
             picture.flush()
@@ -319,6 +346,69 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         self.assertIsNone(self.session.note)
         with Image.open(self.output) as image:
             self.assertEqual(image.getexif().get_ifd(0x8769)[37385], 1)
+
+    def asked(self, count):
+        self.camera.settimeout(2)
+        stamps = [struct.unpack('=2Q', self.camera.recv(17)) for _ in range(count)]
+        self.assertEqual({flag for _, flag in stamps}, {3})
+        self.camera.settimeout(.1)
+        with self.assertRaises(TimeoutError):
+            self.camera.recv(17)
+        self.camera.settimeout(2)
+        return [stamp for stamp, _ in stamps]
+
+    def wait(self):
+        for _ in range(300):
+            if self.saved:
+                return
+            time.sleep(.01)
+
+    def test_burst(self):
+        self.start(lambda n: self.folder / f'{n:02}.jpg')
+        self.assertFalse(self.session.press(self.output))
+        stamps = self.asked(6)
+        for stamp in stamps[1], stamps[0], stamps[2]:
+            self.reply(stamp, '')
+        late = stamps[3:] + self.asked(3)
+        self.assertEqual(self.session.count, 3)
+        self.session.release()
+        time.sleep(.05)
+        self.assertEqual(self.saved, [])
+        for stamp in late:      # exposed after the finger has gone
+            self.reply(stamp, '', first=time.monotonic_ns())
+        self.wait()
+        self.assertEqual(self.saved, [self.folder / '03.jpg'])
+        self.assertEqual(self.session.note, '3 photos saved')
+        self.assertEqual(sorted(f.name for f in self.folder.glob('*.jpg')), ['01.jpg', '02.jpg', '03.jpg'])
+        with Image.open(self.saved[0]) as image:
+            self.assertEqual(image.getexif().get_ifd(0x8769)[34855], round(2 * 100 / 3.797))
+        self.assertTrue(self.session.press(self.output))
+        self.reply(struct.unpack('=Q', self.camera.recv(17))[0], fixtures['THREE'])
+        self.drain()
+        self.assertEqual(self.saved[1:], [self.output])
+
+    def test_burst_ends(self):
+        """At 30 pictures, and after one in the dark. The camera then closes with a photo that failed."""
+        self.start(lambda n: self.folder / f'{n:02}.jpg')
+        self.camera.settimeout(2)
+        for n in range(30):
+            self.reply(struct.unpack('=2Q', self.camera.recv(17))[0], '')
+        self.wait()
+        self.assertEqual(self.saved, [self.folder / '30.jpg'])
+        self.saved.clear()
+        self.assertTrue(self.session.hold(lambda n: self.folder / f'dark{n}.jpg'))
+        for n, stamp in enumerate(self.asked(6)):
+            self.reply(stamp, '', first=time.monotonic_ns(), gain=500)
+        self.wait()
+        self.assertEqual(self.saved, [self.folder / 'dark1.jpg'])
+        self.assertIn('dark', self.session.note)
+        self.assertTrue(self.session.hold(lambda n: self.folder / f'lost{n}.jpg'))
+        stamp = self.asked(6)[0]
+        self.camera.send(f'{stamp} {stamp} {stamp}\n'.encode())
+        with self.assertRaises(ValueError):
+            self.task.result(timeout=5)
+        self.session.burst_over()
+        self.assertEqual(self.saved[1:], [None])
 
     def test_repeat(self):
         self.reply(self.start(), fixtures['THREE'])

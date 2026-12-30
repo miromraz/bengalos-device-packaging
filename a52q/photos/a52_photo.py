@@ -66,6 +66,7 @@ WIDTH, HEIGHT = 360, 480
 OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
 TIMERS = 0, 2, 5, 10        # as on the stock camera
 SCREEN = Path('/sys/class/backlight/ae94000.dsi.0')
+PULL = 24                   # pixels down on the shutter until a burst starts
 SETTLE = 1000               # ms from the white screen to the photo
 
 
@@ -189,6 +190,12 @@ class Photo(Gtk.Application):
         self.shutter.add_css_class('pill')
         self.shutter.add_css_class('suggested-action')
         self.shutter.connect('clicked', self.tap)
+        self.pulled = False
+        pull = Gtk.GestureDrag()
+        pull.connect('drag-begin', self.let_go)
+        pull.connect('drag-update', self.pull)
+        pull.connect('drag-end', self.let_go)
+        self.shutter.add_controller(pull)
         self.review = Review('View photo', 'Loupe', 'org.gnome.Loupe.desktop')
         self.review.connect('clicked', self.view_photo)
         self.panel = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
@@ -516,8 +523,32 @@ class Photo(Gtk.Application):
         zoom, self.next_zoom = photo_session.NARROW if angles else self.next_zoom, 1
         self.zoom_bar.set(zoom)
 
+    def pull(self, gesture, _x, y):
+        """As in Samsung's app: the shutter button pulled down and held takes a burst."""
+        if self.pulled or y < PULL or self.mode != 'preview' or self.timer or not self.fresh() or \
+                self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
+            return
+        path = destination(self.camera, self.capture_mode)
+        if self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}')):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
+            self.pulled = True
+            self.mode = 'processing'
+            self.controls(False)
+            self.shutter.set_sensitive(True)        # else the finger is lost
+            self.review.set_sensitive(False)
+            self.status.set_text('Taking photos until you let go')
+
+    def let_go(self, *_):
+        if self.pulled:
+            self.session.release()
+            if self.mode == 'processing':
+                self.shutter.set_sensitive(False)
+                self.shutter.set_label('Saving…')
+        self.pulled = False
+
     def halt(self, mode, text):
         self.cancel()
+        self.let_go()
         self.mode = mode
         self.controls(False)
         self.status.set_text(text)
@@ -729,6 +760,8 @@ class Photo(Gtk.Application):
             if self.mode == 'processing':
                 if self.session and 'received' in self.session.details:
                     self.light(False)
+                if self.pulled:
+                    self.shutter.set_label(str(self.session.count))
                 return True
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)
