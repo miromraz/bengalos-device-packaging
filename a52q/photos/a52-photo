@@ -279,16 +279,22 @@ def confirm(shot, camera, mode, w, h, settings):
 
 
 def enlarge(w, h, zoom, to):
-    """GStreamer elements that cut out the middle and scale it to this size, as the stock camera saves a zoomed photo."""
+    """
+    GStreamer elements that cut the shape of this size out of the middle and scale it, as the stock camera saves a zoomed
+    photo or another shape.
+    """
     if zoom <= 1 and to == (w, h):
         return []
-    x, y = (round(size * (1 - 1 / zoom) / 4) * 2 for size in (w, h))
+    scale = min(w / to[0], h / to[1]) / zoom
+    if zoom <= 1 and 1 <= scale < 1.01:
+        scale = 1       # a few columns less, no scaling
+    x, y = (round((size - scale * part) / 4) * 2 for size, part in zip((w, h), to))
     return ['videocrop', f'left={x}', f'right={x}', f'top={y}', f'bottom={y}', '!', 'videoscale', 'method=lanczos',
             'add-borders=false', 'n-threads=4', '!', f'video/x-raw,width={to[0]},height={to[1]},pixel-aspect-ratio=1/1', '!']
 
 
-def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1):
-    to, size = (w, h), (folder / 'still.bin').stat().st_size
+def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1, to=None):
+    to, size = to or (w, h), (folder / 'still.bin').stat().st_size
     if size == w * h * 3 // 8:
         # The full size in little light: like the stock camera we enlarge a normal photo.
         # ponytail: lanczos on the CPU, the stock camera's image processor does this. Port that if the edges look worse.
@@ -318,14 +324,14 @@ def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1):
 
 
 def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone, timings=None, image_fd=None,
-            zoom=1):
+            zoom=1, to=None):
     dest = Path(stage) / 'new.jpg'
     if tone is not None:
         tone.apply_nv12(folder / 'still.bin', w, h)
     if timings is not None:
         timings['toned'] = time.monotonic_ns()
     extra = {} if timings is None else dict(timings=timings, image_fd=image_fd)
-    develop(folder, w, h, dest, exif(orientation, exposure, iso, ev, camera, when, zoom), **extra, zoom=zoom)
+    develop(folder, w, h, dest, exif(orientation, exposure, iso, ev, camera, when, zoom), **extra, zoom=zoom, to=to)
     os.link(dest, output)
 
 

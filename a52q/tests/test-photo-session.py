@@ -30,15 +30,25 @@ class Buttons(unittest.TestCase):
     def test_press_switch_close(self):
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview')
+        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, options=dict(timer=2))
+        app.shoot.side_effect = lambda: ui.Photo.shoot(app)
+        app.cancel.side_effect = lambda: ui.Photo.cancel(app)
         app.session.fallback = False
         app.shutter.get_sensitive.return_value = True
         app.fresh.return_value = True
         app.controls.side_effect = lambda value: app.shutter.get_sensitive.configure_mock(return_value=value)
         app.hidden.side_effect = lambda: ui.Photo.hidden(app)
         app.halt.side_effect = lambda *args: ui.Photo.halt(app, *args)
-        with patch.object(ui, 'pictures', return_value=Path('folder')):
+        with patch.object(ui, 'pictures', return_value=Path('folder')), patch.object(ui.GLib, 'timeout_add', return_value=7), \
+                patch.object(ui.GLib, 'source_remove') as removed:
+            ui.Photo.tap(app)                       # starts the timer
+            self.assertTrue(ui.Photo.tick(app))
+            ui.Photo.tap(app)                       # takes it back
+            removed.assert_called_once_with(7)
+            self.assertEqual((app.timer, app.mode), (0, 'preview'))
+            app.session.press.assert_not_called()
             ui.Photo.tap(app)
+            self.assertEqual([ui.Photo.tick(app), ui.Photo.tick(app)], [True, False])
             ui.Photo.tap(app)
         self.assertEqual(app.mode, 'processing')
         app.shutter.set_label.assert_called_with('Saving…')
@@ -59,7 +69,8 @@ class Buttons(unittest.TestCase):
         import a52_photo as ui
 
         for lens in ('front', 'wide', 'macro'):
-            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview')
+            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview', timer=0, options=dict(timer=0))
+            app.shoot.side_effect = lambda: ui.Photo.shoot(app)
             app.session.fallback = True
             ui.Photo.tap(app)
             app.halt.assert_called_once_with('shutter', 'Hold still…')
@@ -190,6 +201,23 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
                 else:
                     self.assertRaises(ValueError, self.session.publish, raw, shot, request)
                 self.assertEqual(output.exists(), 'taking' in error)
+
+    def test_shapes(self):
+        enlarge, sizes = self.session.core['enlarge'], live.SIZES
+        for (camera, kind), wanted in sizes.items():
+            w, h = sizes[camera, 'photo' if kind == 'wide' else kind][0]
+            for to in wanted:
+                for zoom in (1, live.NARROW, 10):
+                    parts = enlarge(w, h, zoom, to)
+                    cut = [int(v.split('=')[1]) for v in parts if v.split('=')[0] in ('left', 'right', 'top', 'bottom')] or [0] * 4
+                    self.assertTrue(all(v >= 0 and v % 2 == 0 for v in cut))
+                    wide, high = w - cut[0] - cut[1], h - cut[2] - cut[3]
+                    self.assertLess(abs(wide / high / (to[0] / to[1]) - 1), .015)
+                    self.assertLess(abs(min(w / wide, h / high) / zoom - 1), .015)
+                    if zoom == 1 and to != (3472, 3472) and kind != 'wide':
+                        self.assertEqual((wide, high), to)
+        self.assertEqual(live.picture_size('front', 'night', '3:4', 1), (4000, 3000))
+        self.assertEqual(live.picture_size('front', 'hdr', 'Full'), (3264, 1472))
 
     def test_start_double_and_switch(self):
         self.assertFalse(self.session.press(self.output))

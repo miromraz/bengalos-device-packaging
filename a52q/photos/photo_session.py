@@ -63,12 +63,33 @@ def receive(channel, press):
             os.close(fd)
 
 
+# Sizes in Samsung's app by shape, from its camera-feature.xml. Front has two angles: it starts with the narrow one, the
+# wide one is 1× here and larger. The full sizes have only the wide one.
+NARROW = 4000 / 3264
+SHAPES = '3:4', '9:16', '1:1', 'Full'
+SIZES = {('main', 'photo'): ((4624, 3468), (4624, 2604), (3472, 3472), (4624, 2084)),
+         ('main', 'native'): ((9248, 6936), (9248, 5204), (6928, 6928), (9248, 4164)),
+         ('wide', 'native'): ((4000, 3000), (4000, 2252), (2992, 2992), (4000, 1800)),
+         ('macro', 'native'): ((2576, 1932), (2560, 1440), (1920, 1920), (2576, 1160)),
+         ('front', 'photo'): ((3264, 2448), (3264, 1836), (2448, 2448), (3264, 1472)),
+         ('front', 'wide'): ((4000, 3000), (4000, 2252), (2992, 2992), (4000, 1800)),
+         ('front', 'native'): ((6528, 4896), (6528, 3672), (4896, 4896), (6528, 2936))}
+
+
+def picture_size(camera, mode, shape=SHAPES[0], zoom=NARROW):
+    kind = 'native' if mode == 'native' or camera in ('wide', 'macro') else 'photo'
+    if (camera, kind) == ('front', 'photo') and zoom < NARROW - .01:
+        kind = 'wide'
+    return SIZES[camera, kind][SHAPES.index(shape)]
+
+
 class Session:
     restart = True      # without a RAW stream, a tap may restart the camera for a plain photo
     note = None         # what to say about a photo whose merge failed
     direct = True       # the preview comes as the camera's own picture, not as small RGB ones
     view = tables = None
     zoom = 1
+    shape = None        # None: the whole picture of the sensor
 
     def __init__(self, camera, mode, settings, complete):
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
@@ -107,7 +128,7 @@ class Session:
                 return False
             stamp = time.monotonic_ns()
             self.channel.sendall(struct.pack('=Q', stamp))
-            self.details = dict(press=stamp, zoom=self.zoom)
+            self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape)
             self.request = stamp, datetime.now(), output, tone
             self.busy = True
             return True
@@ -121,6 +142,7 @@ class Session:
         stamp, when, output, tone = request
         camera, mode, settings = self.camera, self.mode, self.settings
         (w, h), orientation = self.core['size'](camera, mode), self.core['CAMERAS'][camera][5]
+        shape = self.details.get('shape')
         with raw:
             self.note = None
             taken = mode, w, h
@@ -151,7 +173,7 @@ class Session:
                 self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, getattr(settings, 'iso', None) or measured,
                                      getattr(settings, 'ev', None), when, tone, self.details, raw.fileno(),
-                                     self.details['zoom'])
+                                     self.details['zoom'], shape and picture_size(camera, mode, shape, self.details['zoom']))
                 self.details['saved'] = time.monotonic_ns()
         return output
 

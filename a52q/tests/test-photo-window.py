@@ -8,6 +8,8 @@ portrait: Portrait in the middle, at a touched point, then Photo.
 zoom: Main at 1×, 2× and 10×, Ultra-wide from its button, then twice as near with two fingers, back to Main at 4×. The preview
 must run at 30 per second, half of it in the dark, and show the middle of the 1× picture, and the JPEG hold it. Compared as 24 x 32 grey fields in memory.
 Then a touch on the brightest and on the darkest part, which the exposure must follow, and a second one there to end it.
+shapes: every shape, both angles of Front and the timer. The JPEG must have Samsung's size and show what the viewfinder showed,
+more so than the sensor's whole picture.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
@@ -19,8 +21,8 @@ import sys
 import tempfile
 import time
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -48,7 +50,15 @@ if sys.argv[1] == 'front':
 zooms = [(1, 1), (2, 2), (10, 10), (1, .5), (2, None), (4, 4)] if sys.argv[1] == 'zoom' else []
 if zooms:
     plan = [('main', 'photo')] * 3 + [('wide', None)] * 2 + [('main', 'photo')]
+# Shape, zoom button (None: as it starts), size
+shapes = [('9:16', None, '4624,2604'), ('1:1', None, '3472,3472'), ('Full', 2, '4624,2084'), ('9:16', None, '9248,5204'),
+          ('1:1', None, '2992,2992'), ('Full', None, '2576,1160'), ('3:4', 0, '4000,3000'), ('9:16', 1, '3264,1836')] \
+    if sys.argv[1] == 'shapes' else []
+if shapes:
+    plan = [('main', 'photo')] * 3 + [('main', None), ('wide', None), ('macro', None)] + [('front', 'photo')] * 2
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
+photo.OPTIONS = tmp / 'a52-photo-test.json'
+photo.OPTIONS.unlink(missing_ok=True)
 app = photo.Photo()
 results, frames, started = [], [], [time.monotonic(), False]
 shot = None
@@ -92,6 +102,26 @@ def upright():
 def saved(path):
     return list(subprocess.check_output(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'scale=24:32:flags=area', '-pix_fmt', 'gray',
                                          '-f', 'rawvideo', '-'], timeout=20))
+
+
+def drawn(size, top, height):
+    """The viewfinder as drawn, 90 wide, but with this part of the sensor's picture"""
+    view, snapshot = photo.finder.Finder(app.camera == 'front', size), photo.Gtk.Snapshot()
+    view.top = top
+    view.show(app.frame[1])
+    view.snapshot(snapshot, 90, height)
+    load = photo.Gdk.TextureDownloader.new(app.window.get_renderer().render_texture(
+        snapshot.to_node(), photo.finder.Graphene.Rect().init(0, 0, 90, height)))
+    load.set_format(photo.Gdk.MemoryFormat.G8)
+    data, stride = load.download_bytes()
+    data = data.get_data()
+    return [v for y in range(height) for v in data[y * stride:y * stride + 90]]
+
+
+def close(one, other):
+    a, b = sum(one) / len(one), sum(other) / len(other)
+    spread = (sum((p - a)**2 for p in one) * sum((q - b)**2 for q in other))**.5
+    return sum((p - a) * (q - b) for p, q in zip(one, other)) / spread if spread else 0
 
 
 def alike(whole, part, zoom):
@@ -146,7 +176,7 @@ def finish(new):
         output, = new
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                         '-of', 'csv=p=0', output], text=True, timeout=12).strip()
-        good = size == (FULL[lens] if full else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+        good = size == (shapes[len(results)][2] if shapes else FULL[lens] if full else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
     if full:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = good and rate >= 14 and not app.session.fallback
@@ -161,6 +191,15 @@ def finish(new):
         far = [alike(a, b, 1) for a, b in zip(base[lens], (view, still or view))]
         good = good and app.zoom_bar.zoom == of_lens and rate >= 14 and (of_lens in (1, 10) or same[0] > far[0] and same[1] > far[1])
         size += f' at {of_lens}x, {rate} per s, like the middle {same[0]:.2f} and {same[1]:.2f}, like the whole {far[0]:.2f} and {far[1]:.2f}'
+    if shapes and good:
+        view, whole = shown[0]
+        height = len(view) // 90
+        still = list(subprocess.check_output(['ffmpeg', '-v', 'error', '-i', output, '-vf', f'scale=90:{height}:flags=area'
+                                              + ',hflip' * (lens == 'front'), '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], timeout=30))
+        same, far = close(view, still), close(whole, still)
+        waited = 2 if not results else 0
+        good = same > .8 and (same > far or shapes[len(results)][0] == '3:4') and seconds > waited
+        size += f' {shapes[len(results)][0]}, like the viewfinder {same:.3f}, like the whole picture {far:.3f}, timer {waited}'
     if mode == 'portrait' and lens == 'front':
         size += ' plain, ' + app.notice if app.session.plain else ' blurred'
     elif mode == 'portrait':
@@ -219,7 +258,7 @@ def drive():
             started[1] = True
             upright()
         if shot:
-            if app.mode in ('idle', 'preview') and time.monotonic() - shot[0] > .3:
+            if app.mode in ('idle', 'preview') and not app.timer and time.monotonic() - shot[0] > .3:
                 finish(files() - shot[1])
                 if len(results) == len(plan) and not zooms:
                     app.window.close()
@@ -245,8 +284,19 @@ def drive():
                 app.zoom_bar.set(factor)
             hold[0] = time.monotonic()
             return True
+        if shapes and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and \
+                app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            shape, key, _ = shapes[len(results)]
+            app.option_keys['shape', shape].set_active(True)
+            app.option_keys['timer', 0 if results else 2].set_active(True)
+            app.option_keys['grid', True].set_active(True)
+            if key is not None:
+                app.zoom_bar.keys[key].emit('clicked')
+            hold[0] = time.monotonic()
+            return True
         # 1.5 s of unbroken preview since the button
-        if (zooms or full) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
+        if (zooms or full or shapes) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             app.lens.set_selected(index[lens, mode])
@@ -268,8 +318,12 @@ def drive():
             if mode == 'portrait':
                 app.blur.set_value(7)
             shown[0] = grey(app.frame[1]) if zooms else None
+            if shapes:
+                height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
+                shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)
             shot = time.monotonic(), files()
             app.shutter.emit('clicked')
+            assert bool(app.timer) == (bool(shapes) and not results)
             if main and len(results) == len(plan) - 1:
                 assert app.mode == 'processing'
                 app.window.close()

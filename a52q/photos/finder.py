@@ -86,25 +86,27 @@ class ZoomBar(Gtk.Box):
         self.add_css_class('linked')
         self.zoom, self.lens = 1, None
         self.fixed = False      # a recording keeps its lens
+        self.steps = ZOOMS
         self.change, self.swap = change, swap
         self.keys = []
-        for factor in ZOOMS:
+        for place, factor in enumerate(ZOOMS):
             key = Gtk.ToggleButton(label=f'{factor:g}×')
             key.set_size_request(52, 40)
-            key.connect('clicked', self.press, factor)
+            key.connect('clicked', self.press, place)
             self.keys.append(key)
             self.append(key)
 
     def set(self, zoom):
         self.zoom = min(max(zoom, 1), 10)
         shown = self.zoom / (2 if self.lens == 'wide' else 1)
-        here = max((f for f in ZOOMS if f <= shown + .001), default=ZOOMS[0])
-        for key, factor in zip(self.keys, ZOOMS):
+        here = max((f for f in self.steps if f <= shown + .001), default=self.steps[0])
+        for key, factor in zip(self.keys, self.steps):
             key.set_active(factor == here)
             key.set_label(f'{shown if factor == here else factor:.1f}'.removesuffix('.0') + '×')
         self.change(self.zoom)
 
-    def press(self, _key, factor):
+    def press(self, _key, place):
+        factor = self.steps[place]
         if self.lens == ('main' if factor < 1 else 'wide') and not self.fixed:
             self.swap(max(factor, 1))
         else:
@@ -123,8 +125,9 @@ class ZoomBar(Gtk.Box):
 class Finder(GObject.Object, Gdk.Paintable):
     """
     Upright picture. Front is mirrored. 'spot' is the touched point, 0 to 1 from the top left.
-    size: the part of the sensor's picture that counts, in the middle and from its first row on.
+    size: the part of the sensor's picture that counts, in the middle and from row 'top' on. grid: lines at the thirds.
     """
+    top, grid = 0, False
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
@@ -172,10 +175,17 @@ class Finder(GObject.Object, Gdk.Paintable):
             snapshot.translate(Graphene.Point().init(width, 0))
             snapshot.rotate(90)
         whole, rows = self.texture.get_width() / self.size[0], self.texture.get_height() / self.size[1]
+        above = self.top / self.size[1] * width
         snapshot.push_clip(Graphene.Rect().init(0, 0, height, width))
-        snapshot.append_texture(self.texture, Graphene.Rect().init((1 - whole) / 2 * height, 0, whole * height, rows * width))
+        snapshot.append_texture(self.texture, Graphene.Rect().init((1 - whole) / 2 * height, -above, whole * height, rows * width))
         snapshot.pop()
         snapshot.restore()
+        if self.grid:
+            colour = Gdk.RGBA()
+            colour.parse('rgba(255,255,255,.5)')
+            for third in (1, 2):
+                snapshot.append_color(colour, Graphene.Rect().init(third * width / 3, 0, 1, height))
+                snapshot.append_color(colour, Graphene.Rect().init(0, third * height / 3, width, 1))
         if self.spot:
             side = width / 8
             mark = Gsk.RoundedRect()

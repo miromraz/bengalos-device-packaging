@@ -3,6 +3,7 @@
 """Portrait viewfinder and shutter for the installed A52 still camera."""
 from dataclasses import replace
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -62,6 +63,8 @@ except ValueError:
 else:
     CHOICES += (('Main Pro · 16 MP', 'main', 'pro'),)
 WIDTH, HEIGHT = 360, 480
+OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
+TIMERS = 0, 2, 5, 10        # as on the stock camera
 
 
 def sweep_view():
@@ -137,6 +140,14 @@ class Photo(Gtk.Application):
         self.spot = self.point = None
         self.finder = finder.Finder() if SESSION else None
         self.next_zoom = 1
+        self.timer = 0
+        self.options = dict(shape='3:4', timer=0, grid=False)
+        try:
+            stored = json.loads(OPTIONS.read_text())
+            if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
+                self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True)
+        except (OSError, ValueError, KeyError, TypeError, NameError):
+            pass
 
     def do_activate(self):
         if self.window:
@@ -152,6 +163,8 @@ class Photo(Gtk.Application):
         self.lens = Gtk.DropDown.new_from_strings([label for label, _, _ in CHOICES])
         self.lens.connect('notify::selected', self.switch)
         bar.set_title_widget(self.lens)
+        if SESSION:
+            bar.pack_end(self.option_menu())
         self.window.set_titlebar(bar)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_bottom(16)
@@ -239,6 +252,75 @@ class Photo(Gtk.Application):
         self.window.present()
         GLib.timeout_add(60, self.display)
 
+    def option_menu(self):
+        """Shape, timer and grid lines. The choice is kept."""
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        self.option_keys = {}
+        for row, (name, title, values, labels) in enumerate((
+                ('shape', 'Shape', photo_session.SHAPES, photo_session.SHAPES),
+                ('timer', 'Timer', TIMERS, ['Off', *(f'{t} s' for t in TIMERS[1:])]),
+                ('grid', 'Grid lines', (False, True), ['Off', 'On']))):
+            keys = Gtk.Box(homogeneous=True)
+            keys.add_css_class('linked')
+            for value, label in zip(values, labels):
+                key = Gtk.ToggleButton(label=label, active=value == self.options[name])
+                if keys.get_first_child():
+                    key.set_group(keys.get_first_child())
+                key.connect('toggled', self.choose, name, value)
+                keys.append(key)
+                self.option_keys[name, value] = key
+            grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
+            grid.attach(keys, 1, row, 1, 1)
+        menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer and grid lines'])
+        return menu
+
+    def choose(self, key, name, value):
+        if not key.get_active():
+            return
+        self.options[name] = value
+        try:
+            OPTIONS.parent.mkdir(parents=True, exist_ok=True)
+            OPTIONS.write_text(json.dumps(self.options))
+        except OSError as error:
+            print(f'Options not kept: {error.strerror}', flush=True)
+        self.cancel()
+        if self.session and self.session.direct:
+            if self.spot and name == 'shape':
+                self.spot = self.point = None
+                self.session.focus(None)
+            self.shape()
+
+    def shape(self):
+        """The viewfinder shows the part that the photo will have."""
+        self.session.shape = self.options['shape']
+        w, h = photo_session.picture_size(self.camera, self.capture_mode or 'native', self.session.shape)
+        scale = min(1440 / w, 1080 / h)
+        self.finder.size = round(w * scale), round(h * scale)
+        self.finder.top = (1080 - self.finder.size[1]) // 2
+        self.finder.grid = self.options['grid']
+        self.finder.invalidate_size()
+
+    def ready_label(self):
+        seconds = self.options['timer'] if self.capture_mode != 'panorama' else 0
+        return 'Take photo' + (f' · {seconds} s' if seconds else '')
+
+    def cancel(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        if self.mode == 'preview' and self.capture_mode != 'panorama':
+            self.shutter.set_label(self.ready_label())
+
+    def tick(self):
+        self.left -= 1
+        if self.left > 0 or not self.fresh():
+            self.shutter.set_label(f'Cancel · {max(self.left, 1)}')
+            return True
+        self.timer = 0
+        self.shoot()
+        return False
+
     def view_photo(self, *_):
         if self.mode in ('idle', 'preview') and not self.closing:
             self.review.open_saved(self.window, self.status)
@@ -295,11 +377,14 @@ class Photo(Gtk.Application):
         if self.mode != 'preview' or self.closing or not self.session or not (blurs or self.session.direct):
             return
         w, h = self.preview.get_width(), self.preview.get_height()
-        scale = min(w / WIDTH, h / HEIGHT)
-        x, y = (x - w / 2) / scale / WIDTH + .5, (y - h / 2) / scale / HEIGHT + .5
+        # The part of the camera's picture that the viewfinder shows
+        down, across = (self.finder.size[0] / 1440, self.finder.size[1] / 1080) if self.session.direct else (1, 1)
+        scale = min(w / WIDTH / across, h / HEIGHT / down)
+        x, y = (x - w / 2) / scale / WIDTH / across + .5, (y - h / 2) / scale / HEIGHT / down + .5
         if 0 <= x < 1 and 0 <= y < 1:
-            again = self.spot and max(abs(self.spot[0] - x), abs(self.spot[1] - y) * HEIGHT / WIDTH) < 1 / 16
+            again = self.spot and max(abs(self.spot[0] - x) * across, abs(self.spot[1] - y) * down * HEIGHT / WIDTH) < 1 / 16
             self.spot = None if again and not blurs else (x, y)
+            x, y = (x - .5) * across + .5, (y - .5) * down + .5
             # The preview is the sensor picture turned clockwise. Front is a mirror.
             point = (1 - y, 1 - x) if self.camera == 'front' else (y, 1 - x)
             if blurs:
@@ -382,11 +467,15 @@ class Photo(Gtk.Application):
         _, lens, mode = CHOICES[self.lens.get_selected()]
         self.zoom_bar.lens = lens
         self.zoom_bar.set_visible(mode in ('photo', 'night', 'hdr', 'pro') or lens in ('wide', 'macro'))
-        self.zoom_bar.keys[0].set_visible((lens, mode) in (('main', 'photo'), ('wide', None)))
-        zoom, self.next_zoom = self.next_zoom, 1
+        # Front has its two angles in place of the other lens
+        angles = lens == 'front' and mode in ('photo', 'night', 'hdr')
+        self.zoom_bar.steps = (1, photo_session.NARROW, 2, 4, 10) if angles else finder.ZOOMS
+        self.zoom_bar.keys[0].set_visible(angles or (lens, mode) in (('main', 'photo'), ('wide', None)))
+        zoom, self.next_zoom = photo_session.NARROW if angles else self.next_zoom, 1
         self.zoom_bar.set(zoom)
 
     def halt(self, mode, text):
+        self.cancel()
         self.mode = mode
         self.controls(False)
         self.status.set_text(text)
@@ -405,7 +494,17 @@ class Photo(Gtk.Application):
             self.shutter.set_label('Finish')
             self.started = time.monotonic()
             self.collecting.set()
+        elif self.mode == 'preview' and self.timer:
+            self.cancel()
+        elif self.mode == 'preview' and self.fresh() and self.options['timer']:
+            self.left = self.options['timer']
+            self.shutter.set_label(f'Cancel · {self.left}')
+            self.timer = GLib.timeout_add(1000, self.tick)
         elif self.mode == 'preview' and self.fresh():
+            self.shoot()
+
+    def shoot(self):
+        if self.mode == 'preview':
             self.capture_tone = self.tone if self.capture_mode == 'pro' else None
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
@@ -436,7 +535,7 @@ class Photo(Gtk.Application):
         if self.mode == 'processing':
             self.mode = 'preview'
             self.controls(True)
-            self.shutter.set_label('Take photo')
+            self.shutter.set_label(self.ready_label())
             self.status.set_text(self.notice)
 
     def open_preview(self):
@@ -461,13 +560,14 @@ class Photo(Gtk.Application):
             self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
                                                  lambda output: GLib.idle_add(self.saved, output))
             self.session.zoom = self.zoom_bar.zoom
+            self.shape()
             self.show_tone()
         self.stop = threading.Event()
         self.last = self.frame = None
         self.mode = 'preview'
         self.status.set_text('Opening camera…')
         self.collecting = threading.Event()
-        self.shutter.set_label('Start sweep' if self.capture_mode == 'panorama' else 'Take photo')
+        self.shutter.set_label('Start sweep' if self.capture_mode == 'panorama' else self.ready_label())
         threading.Thread(target=self.worker, args=(False,)).start()
 
     def worker(self, capture):
