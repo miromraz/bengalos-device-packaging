@@ -90,6 +90,7 @@ class Session:
     view = tables = None
     zoom = 1
     shape = None        # None: the whole picture of the sensor
+    flash = 0           # 1: if it is dark, 2: always. Main only, the driver measures and fires it as stock does.
 
     def __init__(self, camera, mode, settings, complete):
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
@@ -127,7 +128,8 @@ class Session:
             if self.closed or self.busy or not self.ready:
                 return False
             stamp = time.monotonic_ns()
-            self.channel.sendall(struct.pack('=Q', stamp))
+            flash = self.flash if self.camera == 'main' and self.mode in ('photo', 'native') else 0
+            self.channel.sendall(struct.pack('=2Q', stamp, flash) if flash else struct.pack('=Q', stamp))
             self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape)
             self.request = stamp, datetime.now(), output, tone
             self.busy = True
@@ -146,16 +148,20 @@ class Session:
         with raw:
             self.note = None
             taken = mode, w, h
+            flash = re.search('^Flash = 1$', shot.stdout, re.M) is not None
             if self.full and os.fstat(raw.fileno()).st_size == w * h * 3 // 8:
                 taken = 'photo', w // 2, h // 2
-                self.note = f'Saved. Little light: enlarged from {round(w * h / 4e6)} MP'
+                self.note = f'Saved{" with flash" if flash else ". Little light"}: enlarged from {round(w * h / 4e6)} MP'
             try:
+                if flash:       # one picture, no merge
+                    raise ValueError
                 exposure, count, measured = self.core['confirm'](shot, camera, *taken, settings)
             except ValueError:
                 # After a failed merge the camera hands over a plainer picture. That beats losing the photo.
-                if not re.search(r' photo: .*taking (?:one frame|the first|the picture without HDR)', shot.stderr):
+                if not flash and not re.search(r' photo: .*taking (?:one frame|the first|the picture without HDR)', shot.stderr):
                     raise
-                self.note = 'Saved without HDR' if 'HDR photo: ' in shot.stderr else 'Saved from a single frame'
+                if not flash:
+                    self.note = 'Saved without HDR' if 'HDR photo: ' in shot.stderr else 'Saved from a single frame'
                 exposure, count = int(re.search(r'^[ \t]*ExposureTime = (\d+)$', shot.stdout, re.M)[1]), 1
                 measured = self.core['sensitivity'](camera, shot.stdout, shot.stderr)
             self.details.update(frames=count, exposure=exposure)
@@ -173,7 +179,7 @@ class Session:
                 self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, getattr(settings, 'iso', None) or measured,
                                      getattr(settings, 'ev', None), when, tone, self.details, raw.fileno(),
-                                     self.details['zoom'], shape and picture_size(camera, mode, shape, self.details['zoom']))
+                                     self.details['zoom'], shape and picture_size(camera, mode, shape, self.details['zoom']), flash)
                 self.details['saved'] = time.monotonic_ns()
         return output
 
@@ -198,6 +204,8 @@ class Session:
                                LIBCAMERA_CAMSS_SNAPSHOT_FD=str(child.fileno()))
                     if self.full:
                         env['LIBCAMERA_CAMSS_FULL_SIZE'] = 'native'
+                    if (LIB / 'config').is_dir():       # Main's tuning with the lens shading of the flash
+                        env['LIBCAMERA_IPA_CONFIG_PATH'] = str(LIB / 'config')
                     if (LIB / 'libgstlibcamera.so').is_file():
                         # Ours before the system's. Kept between starts, as listing all plugins takes 0.6 s.
                         CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)

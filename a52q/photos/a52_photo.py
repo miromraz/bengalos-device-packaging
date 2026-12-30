@@ -141,11 +141,12 @@ class Photo(Gtk.Application):
         self.finder = finder.Finder() if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False)
+        self.options = dict(shape='3:4', timer=0, grid=False, flash=0)
         try:
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
-                self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True)
+                self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True,
+                                    flash=max(0, min(2, int(stored.get('flash', 0)))))
         except (OSError, ValueError, KeyError, TypeError, NameError):
             pass
 
@@ -253,13 +254,14 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer and grid lines. The choice is kept."""
+        """Shape, timer, grid lines and flash. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         self.option_keys = {}
         for row, (name, title, values, labels) in enumerate((
                 ('shape', 'Shape', photo_session.SHAPES, photo_session.SHAPES),
                 ('timer', 'Timer', TIMERS, ['Off', *(f'{t} s' for t in TIMERS[1:])]),
-                ('grid', 'Grid lines', (False, True), ['Off', 'On']))):
+                ('grid', 'Grid lines', (False, True), ['Off', 'On']),
+                ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']))):
             keys = Gtk.Box(homogeneous=True)
             keys.add_css_class('linked')
             for value, label in zip(values, labels):
@@ -272,7 +274,10 @@ class Photo(Gtk.Application):
             grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
             grid.attach(keys, 1, row, 1, 1)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer and grid lines'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines and flash'])
+        # The LED is on the back, and Samsung's merged pictures go without it.
+        menu.get_popover().connect('show', lambda *_: keys.set_sensitive(
+            CHOICES[self.lens.get_selected()][1:] in (('main', 'photo'), ('main', None))))
         return menu
 
     def choose(self, key, name, value):
@@ -509,6 +514,7 @@ class Photo(Gtk.Application):
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
+            self.session.flash = self.options['flash']
             try:
                 accepted = self.session.press(destination(self.camera, self.capture_mode), self.capture_tone)
             except OSError:

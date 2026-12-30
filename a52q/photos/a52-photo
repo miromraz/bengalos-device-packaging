@@ -64,7 +64,7 @@ def directory(offset, entries):
     return head + bytes(4) + data
 
 
-def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1):
+def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1, flash=False):
     """APP1 with what the stock camera records of a photo and we know."""
     if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_000:
         raise ValueError('invalid orientation or shutter time')
@@ -74,7 +74,7 @@ def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoo
     first = [(271, 2, 'samsung'), (272, 2, 'SM-A525F'), (274, 3, orientation), (306, 2, date)]
     start = 8 + len(directory(0, first + [(34665, 4, 0)]))
     shot = [(33434, 5, (exposure, 1_000_000)), (33437, 5, (round(number * 100), 100)),
-            (36867, 2, date), (36868, 2, date), (37385, 3, 0),
+            (36867, 2, date), (36868, 2, date), (37385, 3, int(flash)),
             (37386, 5, (round(focal * 100), 100)), (37521, 2, when.strftime('%f')[:3]),
             (37522, 2, when.strftime('%f')[:3])]
     if iso is not None:
@@ -324,14 +324,14 @@ def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1, to=
 
 
 def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone, timings=None, image_fd=None,
-            zoom=1, to=None):
+            zoom=1, to=None, flash=False):
     dest = Path(stage) / 'new.jpg'
     if tone is not None:
         tone.apply_nv12(folder / 'still.bin', w, h)
     if timings is not None:
         timings['toned'] = time.monotonic_ns()
     extra = {} if timings is None else dict(timings=timings, image_fd=image_fd)
-    develop(folder, w, h, dest, exif(orientation, exposure, iso, ev, camera, when, zoom), **extra, zoom=zoom, to=to)
+    develop(folder, w, h, dest, exif(orientation, exposure, iso, ev, camera, when, zoom, flash), **extra, zoom=zoom, to=to)
     os.link(dest, output)
 
 

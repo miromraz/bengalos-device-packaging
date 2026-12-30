@@ -30,7 +30,7 @@ class Buttons(unittest.TestCase):
     def test_press_switch_close(self):
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, options=dict(timer=2))
+        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, options=dict(timer=2, flash=0))
         app.shoot.side_effect = lambda: ui.Photo.shoot(app)
         app.cancel.side_effect = lambda: ui.Photo.cancel(app)
         app.session.fallback = False
@@ -303,6 +303,22 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         for path in self.saved:
             with Image.open(path) as image:
                 self.assertEqual(image.size, (640, 480))
+
+    def test_flash(self):
+        """Another message for the driver, and one picture without a merge comes back."""
+        self.session.ready, self.session.channel = True, Mock()
+        for flash, camera, size in (1, 'main', 16), (2, 'front', 8), (0, 'main', 8):
+            self.session.flash, self.session.camera, self.session.busy = flash, camera, False
+            self.assertTrue(self.session.press(self.output))
+            self.assertEqual(len(self.session.channel.sendall.call_args[0][0]), size)
+        raw = tempfile.TemporaryFile(dir=self.folder)
+        raw.write(bytes([128]) * (320 * 240 * 3 // 2))
+        raw.flush()
+        shot = SimpleNamespace(stdout='ExposureTime = 40000\nAnalogueGain = 2.0\nFlash = 1\n', stderr=fixtures['METER'])
+        self.session.publish(raw, shot, self.session.request)
+        self.assertIsNone(self.session.note)
+        with Image.open(self.output) as image:
+            self.assertEqual(image.getexif().get_ifd(0x8769)[37385], 1)
 
     def test_repeat(self):
         self.reply(self.start(), fixtures['THREE'])
