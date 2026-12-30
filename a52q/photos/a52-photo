@@ -301,23 +301,32 @@ def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1, to=
         w, h = w // 2, h // 2
     elif size != w * h * 3 // 2:
         raise ValueError('incomplete NV12 picture')
-    # libjpeg at quality 95 with 4:2:0 colour, as the stock camera
-    subprocess.run(['/usr/bin/gst-launch-1.0', '-q', 'filesrc', 'location=still.bin',
-                    f'blocksize={w * h * 3 // 2}', '!', 'rawvideoparse', 'format=nv12', f'width={w}',
-                    f'height={h}', '!', *enlarge(w, h, zoom, to), 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
-                   cwd=folder, timeout=25, check=True, stdout=subprocess.DEVNULL,
-                   pass_fds=() if image_fd is None else (image_fd,))
+    # Quality 95 with 4:2:0 colour, as the stock camera
+    change, jpeg = enlarge(w, h, zoom, to), None
+    if not change:
+        sys.path.append(str(RUNTIME.parent / 'a52-photo-ui'))
+        try:
+            from jpeg_encoder import encode
+            with (folder / 'still.bin').open('rb') as picture:
+                jpeg = encode(picture, w, h)
+        except (ImportError, OSError) as error:
+            print(f'JPEG on the processor: {error}', file=sys.stderr)
+    if jpeg is None:
+        subprocess.run(['/usr/bin/gst-launch-1.0', '-q', 'filesrc', 'location=still.bin',
+                        f'blocksize={w * h * 3 // 2}', '!', 'rawvideoparse', 'format=nv12', f'width={w}',
+                        f'height={h}', '!', *change, 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
+                       cwd=folder, timeout=25, check=True, stdout=subprocess.DEVNULL,
+                       pass_fds=() if image_fd is None else (image_fd,))
+        jpeg = (folder / 'frame.jpg').read_bytes()
     if timings is not None:
         timings['encoded'] = time.monotonic_ns()
-    with (folder / 'frame.jpg').open('rb') as src, dest.open('xb') as out:
-        if src.read(2) != b'\xff\xd8':
-            raise ValueError('invalid JPEG header')
-        src.seek(-2, 2)
-        if src.read(2) != b'\xff\xd9':
-            raise ValueError('incomplete JPEG')
-        src.seek(2)
+    if jpeg[:2] != b'\xff\xd8':
+        raise ValueError('invalid JPEG header')
+    if jpeg[-2:] != b'\xff\xd9':
+        raise ValueError('incomplete JPEG')
+    with dest.open('xb') as out:
         out.write(b'\xff\xd8' + header)
-        shutil.copyfileobj(src, out)
+        out.write(memoryview(jpeg)[2:])
         out.flush()
         os.fchmod(out.fileno(), 0o600)
         os.fsync(out.fileno())
