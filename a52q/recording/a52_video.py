@@ -12,6 +12,7 @@ gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, GLib, Gtk
 
 import camera_view
+import filters
 import finder
 from frame_picker import FramePicker, pictures
 from media_review import Review, shutter_keys
@@ -47,6 +48,7 @@ class Video(Gtk.Application):
         self.shots = None
         self.photo_note = ''
         self.finder = self.direct = None
+        self.film = filters.Film()
         self.next_zoom = 1
 
     def do_activate(self):
@@ -83,9 +85,13 @@ class Video(Gtk.Application):
         self.balance.set_tooltip_text('White balance for preview and video')
         self.balance.connect('notify::selected', self.reconfigure)
         self.balance_row = row = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
-        row.append(Gtk.Label(label='White balance'))
+        self.balance_label = Gtk.Label(label='White balance')
+        row.append(self.balance_label)
         row.append(self.balance)
-        row.set_visible(len(self.presets) > 1)
+        self.filter = Gtk.DropDown.new_from_strings(['No filter', *filters.names()])
+        self.filter.connect('notify::selected', self.adjust)
+        self.filter.set_visible(len(self.filter.get_model()) > 1)
+        row.append(self.filter)
         body.append(row)
         self.take = Gtk.CheckButton(label='Single Take · 10 seconds', halign=Gtk.Align.CENTER)
         self.take.set_size_request(-1, 44)
@@ -153,7 +159,15 @@ class Video(Gtk.Application):
         controls = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
         controls.append(self.button)
         controls.append(self.shutter)
-        for widget in (self.picture, self.zoom_bar, self.panel, self.status, controls):
+        self.strength = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, filters.STRONGEST, 1)
+        self.strength.update_property([Gtk.AccessibleProperty.LABEL], ['Filter strength'])
+        self.strength.set_value(filters.STRONGEST)
+        self.strength.set_draw_value(True)
+        self.strength.set_value_pos(Gtk.PositionType.RIGHT)
+        self.strength.set_size_request(240, 42)
+        self.strength.set_halign(Gtk.Align.CENTER)
+        self.strength.connect('value-changed', self.adjust)
+        for widget in (self.picture, self.zoom_bar, self.strength, self.panel, self.status, controls):
             body.append(widget)
         self.library = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
         self.review = Review('Play last clip', 'Livi', 'org.sigxcpu.Livi.desktop')
@@ -348,7 +362,10 @@ class Video(Gtk.Application):
         self.resolution.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active())
         self.hevc.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active()
                                 and not self.gyro)
-        self.balance_row.set_visible(main and len(self.presets) > 1)
+        for widget in (self.balance_label, self.balance):
+            widget.set_visible(main and len(self.presets) > 1)
+        self.filter.set_sensitive(self.filterable)
+        self.strength.set_visible(self.look() is not None)
         self.pro.set_visible(bool(PRO) and main)
         self.pro.set_sensitive(enabled and not (self.take.get_active() or self.gyro or self.fps))
         self.balance.set_sensitive((enabled or self.manual) and main and not self.gyro and not self.fps)
@@ -400,9 +417,20 @@ class Video(Gtk.Application):
             chosen['colour-gains'] = '<(float)%.8f,(float)%.8f>' % tuple(point[1:])
         return chosen
 
+    @property
+    def filterable(self):
+        """Not in 4K, at high speeds and in Pro, as on the stock camera"""
+        return not (self.manual or self.take.get_active() or self.gyro or self.fps
+                    or self.normal_modes.get(self.resolution.get_selected()) == 2160)
+
+    def look(self):
+        name = self.filter.get_selected()
+        return filters.Filter(filters.names()[name - 1], self.strength.get_value()) if name and self.filterable else None
+
     def adjust(self, *_):
-        """Pro settings work at once, also in a recording."""
+        """Pro settings and filters work at once, also in a recording."""
         self.choices(self.mode in ('idle', 'preview'))
+        self.film.look = self.look()
         if self.mode in ('preview', 'recording') and self.direct:
             self.direct.set(self.settings())
 
@@ -541,7 +569,7 @@ class Video(Gtk.Application):
         return True
 
     def take_photo(self, *_):
-        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request(self.zoom_bar.zoom):
+        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request(self.zoom_bar.zoom, self.look()):
             self.shutter.set_sensitive(False)
             self.photo_note = 'Saving photo…'
 
@@ -682,6 +710,9 @@ class Video(Gtk.Application):
             def frame(data):
                 self.frame = data
 
+            if direct and self.filter.get_visible():
+                self.film.open()
+                direct.work = self.film
             if recording:
                 output = self.destination()
                 saved = recorder.record(output, height, 10 if take else 60, on_frame=direct or frame, stop=self.stop,
@@ -702,6 +733,8 @@ class Video(Gtk.Application):
         finally:
             if self.shots:
                 self.shots.finish()
+            if direct and direct.work:
+                self.film.clear()
             GLib.idle_add(self.finished, output, error, take)
 
     def select_photos(self, output):

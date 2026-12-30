@@ -360,6 +360,12 @@ Tick **Pro** with the Main camera at 1080p, 4K, 720p, Square or Full. Shutter, I
 
 This needs the private `pro.json` of [Pro photos](#jpeg-photos) beside the app in `~/.local/lib/a52-video`. On 30 December the [window test](tests/test-video-pro.py) changed every setting during one recording. The camera reported each requested value, the clip’s brightness followed within half a second, and all 425 pictures arrived at 30 per second. There is no manual ISO with an automatic shutter yet, and no Pro for 60 pictures per second.
 
+### Colour filters in video
+
+Choose one of the stock camera’s filters beside the white balance and its strength under the viewfinder. Both work at once, also while recording, and photos taken during the clip have the filter too. As on the stock camera, filters are for ordinary video up to 1080p, 720p, Square and Full. They are off in 4K, at high speeds, in Gyro, Hyperlapse, Single Take and Pro. They need the same private tables in `/var/lib/a52q-camera/filters` as [the photo filters](#jpeg-photos).
+
+[filters.py](photos/filters.py) changes each picture in the camera’s own buffer on the graphics chip before the encoder and the window get it. On 30 December this took 10 ms per picture. In the [window test](tests/test-video-filter.py) on Main and Front, all 517 and 515 pictures arrived at 30 per second while the filter changed four times.
+
 ### Take a photo while recording
 
 During ordinary 1080p or 4K recording, tap the camera button next to **Stop and save**. Wait for **Photo saved** before taking another. Photos go to **Pictures → A52 Video**. After stopping, choose **View photo** to open the last successful shot. The app reports how many photos it saved, even when the video needs recovery. Gyro, Hyperlapse and Single Take use separate recording modes without this button.

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The colour filters and the Food mode of the stock camera, on the graphics chip: in the viewfinder and in the photo.
+The colour filters and the Food mode of the stock camera, on the graphics chip: in the viewfinder, the photo and the video.
 
 A filter is a table of 64 x 64 x 64 colours, kept as a PNG picture of 8 x 8 tiles: red goes right and green goes down in a
 tile, blue counts the tiles. These files belong to the stock camera and are not part of this package.
@@ -119,7 +119,10 @@ class Chip:
         for name in ('eglGetPlatformDisplay', 'eglCreateContext', 'eglCreateImage', 'eglGetProcAddress'):
             getattr(egl, name).restype = ctypes.c_void_p
         self.functions, self.programs, self.tables, self.free, self.size = {}, {}, {}, [], None
-        self.display = ctypes.c_void_p(egl.eglGetPlatformDisplay(0x31dd, None, None))       # no window system
+        # The first device is the graphics chip. libcamera closes the usual display without a window system.
+        device, count = ctypes.c_void_p(), ctypes.c_int()
+        ctypes.CFUNCTYPE(ctypes.c_int)(egl.eglGetProcAddress(b'eglQueryDevicesEXT'))(1, ctypes.byref(device), ctypes.byref(count))
+        self.display = ctypes.c_void_p(egl.eglGetPlatformDisplay(0x313f, device, None))
         egl.eglInitialize(self.display, None, None)
         egl.eglBindAPI(0x30a2)
         version = (ctypes.c_int * 5)(0x3098, 3, 0x30fb, 3, 0x3038)
@@ -135,8 +138,9 @@ class Chip:
         self.egl.eglDestroyContext(self.display, self.context)
 
     def enter(self):
+        self.egl.eglBindAPI(0x30a2)     # each thread has its own, leave() needs it too
         if not self.context or not self.egl.eglMakeCurrent(self.display, None, None, self.context):
-            raise OSError('the graphics chip is not available')
+            raise OSError(f'the graphics chip is not available: {self.egl.eglGetError():#x}')
 
     def gl(self, name, *values):
         if name not in self.functions:
@@ -222,6 +226,23 @@ class Chip:
         self.gl('Viewport', 0, 0, width, height)
         self.gl('DrawArrays', 4, 0, 3)
 
+    def share(self, file, width, height, code, offset, row):
+        """A texture that is one plane of a dma-buf, to read and to write"""
+        settings = (0x3057, width, 0x3056, height, 0x3271, code, 0x3272, file, 0x3273, offset, 0x3274, row, 0x3443, 0, 0x3444, 0, 0x3038)
+        image = ctypes.c_void_p(self.egl.eglCreateImage(self.display, None, 0x3270, None, (ctypes.c_ssize_t * len(settings))(*settings)))
+        if not image:
+            raise OSError('the graphics chip does not take the picture')
+        texture = self.new('Textures')
+        self.gl('BindTexture', TEXTURE, texture)
+        self.gl('EGLImageTargetTexture2DOES', TEXTURE, image)
+        self.egl.eglDestroyImage(self.display, image)
+        for option, value in ((0x2800, 0x2601), (0x2801, 0x2601), (0x2802, 0x812f), (0x2803, 0x812f)):
+            self.gl('TexParameteri', TEXTURE, option, value)
+        return texture
+
+    def leave(self):
+        self.egl.eglMakeCurrent(self.display, None, None, None)
+
     def delete(self, *textures):
         self.gl('DeleteTextures', len(textures), (ctypes.c_uint * len(textures))(*textures))
 
@@ -262,7 +283,7 @@ def chip():
     try:
         yield own
     finally:
-        own.egl.eglMakeCurrent(own.display, None, None, None)
+        own.leave()
     idle.append(own)
 
 
@@ -348,3 +369,47 @@ class Food(Look):
             own.draw(target, w, h, FOOD, halves[0], part=part, **final)
         if self.blur:
             own.delete(*halves)
+
+
+class Film:
+    """
+    Changes the pictures of a running camera in its own buffers, for the recorder and the window alike. 'look' may be
+    set at any time. The rows of the camera's pictures need a multiple of 64 bytes, all video sizes have that.
+    """
+    look = chip = targets = None
+
+    def open(self):
+        """Before the camera starts, this takes longer than a picture."""
+        self.buffers = {}
+        if not self.chip:
+            self.chip = Chip()
+            self.chip.program(FILTER)
+            self.chip.leave()
+
+    def __call__(self, file, width, height, luma, luma_row, chroma, chroma_row):
+        look, own = self.look, self.chip
+        if not look:
+            return
+        own.enter()
+        try:
+            key = file, width, height, luma, chroma
+            if key not in self.buffers:
+                self.buffers[key] = (own.share(file, width, height, 0x20203852, luma, luma_row),                  # R8
+                                     own.share(file, width // 2, height // 2, 0x38385247, chroma, chroma_row))    # GR88
+            sizes = (width, height), (width // 2, height // 2)
+            if not self.targets:
+                self.targets = [own.texture(*size, kind) for size, kind in zip(sizes, (R8, RG8))]
+            own.inputs = self.buffers[key]
+            look.paint(own, [(part, target, *size) for part, target, size in zip((1, 2), self.targets, sizes)], width, height)
+            for source, target, size in zip(self.targets, own.inputs, sizes):
+                own.gl('CopyImageSubData', source, TEXTURE, 0, 0, 0, 0, target, TEXTURE, 0, 0, 0, 0, *size, 1)
+            own.gl('Finish')
+        finally:
+            own.leave()
+
+    def clear(self):
+        """After the camera has stopped"""
+        self.chip.enter()
+        self.chip.delete(*(self.targets or ()), *(texture for pair in self.buffers.values() for texture in pair))
+        self.buffers, self.targets = {}, None
+        self.chip.leave()

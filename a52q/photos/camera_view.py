@@ -30,6 +30,14 @@ class Meta(c.Structure):
                 ('planes', c.c_uint), ('offset', c.c_size_t * 4), ('stride', c.c_int * 4)]
 
 
+class Probe(c.Structure):
+    """GstPadProbeInfo"""
+    _fields_ = [('type', c.c_int), ('id', c.c_ulong), ('data', c.c_void_p)]
+
+
+PROBE = c.CFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(Probe), c.c_void_p)
+
+
 def window(whole, zoom=1, spot=None):
     """The centred part of the picture that a zoom shows, or the focus field around a point of it."""
     x, y, w, h = whole
@@ -70,6 +78,8 @@ class View:
         self.text = bind('value_serialize', ptr, ptr)
         self.array_type = bind('value_array_get_type', c.c_size_t)
         self.release = bind('object_unref', None, ptr)
+        self.pad = bind('element_get_static_pad', ptr, ptr, c.c_char_p)
+        self.probe = bind('pad_add_probe', c.c_ulong, ptr, c.c_int, PROBE, ptr, ptr)
         self.gobject.g_value_init.argtypes = [ptr, c.c_size_t]
         self.gobject.g_object_get_property.argtypes = [ptr, c.c_char_p, ptr]
         self.glib.g_free.argtypes = [ptr]
@@ -77,6 +87,20 @@ class View:
         self.camera, self.sink = named(pipe, name.encode()), named(pipe, b'view')
         # The part of the sensor in use without a zoom. The camera tells it with the first picture.
         self.whole, self.zoom = whole, 1
+
+    def change(self, work):
+        """work(dmabuf and layout) gets each picture before anyone else has it."""
+        def each(_pad, info, _):
+            try:
+                work(*self.places(info.contents.data))
+            except (OSError, RuntimeError) as problem:
+                work.look = None
+                print('No filter:', problem)
+            return 1        # GST_PAD_PROBE_OK
+        self.each = PROBE(each)
+        pad = self.pad(self.camera, b'src')
+        self.probe(pad, 16, self.each, None, None)      # buffers
+        self.release(pad)
 
     def close(self):
         for thing in (self.camera, self.sink):
@@ -127,7 +151,9 @@ class View:
 
     def layout(self, sample):
         """Its dmabuf, then width, height, offset and stride of Y, offset and stride of CbCr"""
-        buffer = self.buffer(sample)
+        return self.places(self.buffer(sample))
+
+    def places(self, buffer):
         meta, places, part = self.meta(buffer), [], None
         for plane in (0, 1):
             index, length, skip, start = c.c_uint(), c.c_uint(), c.c_size_t(), c.c_size_t()
@@ -156,7 +182,7 @@ class Direct:
     def __init__(self, show, name='camera', whole=None, zoom=1):
         self.show, self.name, self.whole, self.zoom = show, name, whole, zoom
         self.orders, self.lent, self.view, self.skip = queue.SimpleQueue(), [], None, 0
-        self.settings = {}
+        self.settings, self.work = {}, None
 
     @property
     def crop(self):
@@ -185,6 +211,8 @@ class Direct:
         self.view.zoom = self.zoom
         if not self.view.camera or not self.view.sink:
             raise RuntimeError('Preview sink unavailable')
+        if self.work:
+            self.view.change(self.work)
 
     def refresh(self):
         """Waits for the next picture, at most 45 ms."""

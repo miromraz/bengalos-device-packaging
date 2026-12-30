@@ -126,11 +126,11 @@ class VideoPhotos:
         self.failed = 0
         self.snap = None
 
-    def request(self, zoom=1):
+    def request(self, zoom=1, look=None):
         with self.lock:
             if self.closed or self.busy:
                 return False
-            self.zoom = zoom
+            self.zoom, self.look = zoom, look
             self.busy = True
             if self.snap:
                 self.snap.request()
@@ -160,7 +160,7 @@ class VideoPhotos:
         path = None
         if self.snap:
             try:
-                jpeg = self.snap.photo(self.zoom)
+                jpeg = self.snap.photo(self.zoom, self.look)
                 if jpeg:
                     name = datetime.now().strftime('A52-%Y%m%d-%H%M%S-%f')
                     path = save_jpeg(self.folder, name, jpeg)

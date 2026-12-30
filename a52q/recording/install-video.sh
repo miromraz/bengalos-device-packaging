@@ -16,9 +16,9 @@ if [[ -e $desktop || -L $desktop ]]; then
     exit 1
 fi
 mkdir "$dest"
-trap 'rm -f "$dest"/{camera_view.py,finder.py,pro.py,a52_video.py,recorder.py,video_snap.py,frames.py,single_take.py,frame_picker.py,gst_run.py,hfr.py,a52-record,media_review.py,gyro_record.py,white_balance.py,entry}; rmdir "$dest"' ERR
+trap 'rm -f "$dest"/{camera_view.py,filters.py,finder.py,pro.py,a52_video.py,recorder.py,video_snap.py,frames.py,single_take.py,frame_picker.py,gst_run.py,hfr.py,a52-record,media_review.py,gyro_record.py,white_balance.py,entry}; rmdir "$dest"' ERR
 install -m 700 a52_video.py a52-record "$dest"
-install -m 600 ../photos/{camera_view,finder,pro}.py recorder.py video_snap.py frames.py single_take.py frame_picker.py hfr.py gst_run.py media_review.py gyro_record.py white_balance.py "$dest"
+install -m 600 ../photos/{camera_view,filters,finder,pro}.py recorder.py video_snap.py frames.py single_take.py frame_picker.py hfr.py gst_run.py media_review.py gyro_record.py white_balance.py "$dest"
 sed "s|^Exec=.*|Exec=$dest/a52_video.py|" org.a52q.Video.desktop >"$dest/entry"
 ln "$dest/entry" "$desktop"
 trap - ERR

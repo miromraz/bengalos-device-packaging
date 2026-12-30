@@ -147,7 +147,7 @@ class Channel:
         except OSError:
             pass
 
-    def photo(self, zoom=1):
+    def photo(self, zoom=1, look=None):
         if self.press is None:
             return None
         deadline = time.monotonic() + REPLY_TIMEOUT
@@ -197,6 +197,8 @@ class Channel:
                             with mmap.mmap(fds[0], luma*3//2, access=mmap.ACCESS_READ) as src:
                                 for pos in range(left, len(src), width):
                                     out.write(src[pos:pos+columns])
+                    if look:
+                        look.apply_nv12(folder / 'still.bin', columns, visible)
                     cropped = time.monotonic_ns()
                     dest = folder / 'still.jpg'
                     photo['develop'](folder, columns, visible, dest, header, zoom=zoom)
