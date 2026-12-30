@@ -308,6 +308,7 @@ class Live:
 class Portrait(photo_session.Session):
     """A Main photo with a blurred background. Without a usable depth picture it stays the plain photo, as on stock."""
     missing = 'depth'
+    direct = False
     LATE = .135     # seconds from the middle of a preview picture to its arrival here
 
     def __init__(self, complete):
@@ -404,6 +405,7 @@ class Portrait(photo_session.Session):
 class Front(photo_session.Session):
     """A Front photo with a blurred background. Without a face it stays the plain photo."""
     missing = 'face'
+    direct = False
     restart = False
 
     def __init__(self, complete):

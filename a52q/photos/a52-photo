@@ -50,7 +50,7 @@ def directory(offset, entries):
     return head + bytes(4) + data
 
 
-def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None):
+def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1):
     """APP1 with what the stock camera records of a photo and we know."""
     if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_000:
         raise ValueError('invalid orientation or shutter time')
@@ -67,6 +67,8 @@ def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None):
         shot.append((34855, 3, min(iso, 65535)))
     if ev is not None:
         shot.append((37380, 10, (round(ev * 2), 2)))
+    if zoom > 1:
+        shot.append((41988, 5, (round(zoom * 100), 100)))
     body = (b'Exif\0\0II' + struct.pack('<HI', 42, 8) + directory(8, first + [(34665, 4, start)])
             + directory(start, shot))
     return b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body
@@ -258,13 +260,22 @@ def confirm(shot, camera, mode, w, h, settings):
     return exposure, frames, sensitivity(camera, shot.stdout, shot.stderr)
 
 
-def develop(folder, w, h, dest, header, timings=None, image_fd=None):
+def enlarge(w, h, zoom):
+    """GStreamer elements that cut out the middle and scale it to the full size, as the stock camera saves a zoomed photo."""
+    if zoom <= 1:
+        return []
+    x, y = (round(size * (1 - 1 / zoom) / 4) * 2 for size in (w, h))
+    return ['videocrop', f'left={x}', f'right={x}', f'top={y}', f'bottom={y}', '!', 'videoscale', 'method=lanczos',
+            'add-borders=false', 'n-threads=4', '!', f'video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1', '!']
+
+
+def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1):
     if (folder / 'still.bin').stat().st_size != w * h * 3 // 2:
         raise ValueError('incomplete NV12 picture')
     # libjpeg at quality 95 with 4:2:0 colour, as the stock camera
     subprocess.run(['/usr/bin/gst-launch-1.0', '-q', 'filesrc', 'location=still.bin',
                     f'blocksize={w * h * 3 // 2}', '!', 'rawvideoparse', 'format=nv12', f'width={w}',
-                    f'height={h}', '!', 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
+                    f'height={h}', '!', *enlarge(w, h, zoom), 'jpegenc', 'quality=95', '!', 'filesink', 'location=frame.jpg'],
                    cwd=folder, timeout=25, check=True, stdout=subprocess.DEVNULL,
                    pass_fds=() if image_fd is None else (image_fd,))
     if timings is not None:
@@ -283,14 +294,15 @@ def develop(folder, w, h, dest, header, timings=None, image_fd=None):
         os.fsync(out.fileno())
 
 
-def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone, timings=None, image_fd=None):
+def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone, timings=None, image_fd=None,
+            zoom=1):
     dest = Path(stage) / 'new.jpg'
     if tone is not None:
         tone.apply_nv12(folder / 'still.bin', w, h)
     if timings is not None:
         timings['toned'] = time.monotonic_ns()
     extra = {} if timings is None else dict(timings=timings, image_fd=image_fd)
-    develop(folder, w, h, dest, exif(orientation, exposure, iso, ev, camera, when), **extra)
+    develop(folder, w, h, dest, exif(orientation, exposure, iso, ev, camera, when, zoom), **extra, zoom=zoom)
     os.link(dest, output)
 
 

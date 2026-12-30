@@ -3,6 +3,9 @@
 main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
 other: Front, Ultra-wide and Macro.
 portrait: Portrait in the middle, at a touched point, then Photo.
+zoom: Main at 1×, 2× and 10×, Ultra-wide from its button, then twice as near with two fingers, back to Main at 4×. The preview
+must run at 30 per second, half of it in the dark, and show the middle of the 1× picture, and the JPEG hold it. Compared as 24 x 32 grey fields in memory.
+Then a touch on the brightest and on the darkest part, which the exposure must follow, and a second one there to end it.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
@@ -14,8 +17,8 @@ import sys
 import tempfile
 import time
 
-if sys.argv[1:] not in (['main'], ['other'], ['portrait'], ['front']):
-    raise SystemExit('usage: test-photo-window.py main|other|portrait|front')
+if sys.argv[1:] not in (['main'], ['other'], ['portrait'], ['front'], ['zoom']):
+    raise SystemExit('usage: test-photo-window.py main|other|portrait|front|zoom')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -33,16 +36,68 @@ if sys.argv[1] == 'portrait':
     plan = [('main', 'portrait'), ('main', 'portrait'), ('main', 'photo')]
 if sys.argv[1] == 'front':
     plan = [('front', 'portrait'), ('front', 'photo')]
+# Zoom of the lens, button, None: two fingers
+zooms = [(1, 1), (2, 2), (10, 10), (1, .5), (2, None), (4, 4)] if sys.argv[1] == 'zoom' else []
+if zooms:
+    plan = [('main', 'photo')] * 3 + [('wide', None)] * 2 + [('main', 'photo')]
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 app = photo.Photo()
-results, frames, started = [], [], time.monotonic()
+results, frames, started = [], [], [time.monotonic(), False]
 shot = None
 opened = 0
+hold = [0]
+
+
+shown, base, settled = [None], {}, [None]
 
 
 def update(pixels, real=app.update):
     frames.append(time.monotonic())
     real(pixels)
+
+
+def grey(texture):
+    """24 x 32 fields of the upright picture, from 1440 x 1080 NV12"""
+    load = photo.Gdk.TextureDownloader.new(texture)
+    load.set_format(photo.Gdk.MemoryFormat.G8)
+    data, stride = load.download_bytes()
+    data = data.get_data()
+    return [sum(data[(1057 - 45 * x + 11 * k) * stride + 45 * y + 22] for k in (0, 1, -1)) for y in range(32) for x in range(24)]
+
+
+def upright():
+    """Main is the sensor's picture turned clockwise, Front also a mirror: where its bright top left corner goes."""
+    corner = bytes(255 * (x < 20 and y < 15) for y in range(30) for x in range(40))
+    texture = photo.Gdk.MemoryTexture.new(40, 30, photo.Gdk.MemoryFormat.G8, photo.GLib.Bytes.new(corner), 40)
+    for mirror, place in ((False, 7 * 30 + 22), (True, 32 * 30 + 22)):
+        view, snapshot = photo.finder.Finder(mirror), photo.Gtk.Snapshot()
+        view.show(texture)
+        view.snapshot(snapshot, 30, 40)
+        load = photo.Gdk.TextureDownloader.new(app.window.get_renderer().render_texture(snapshot.to_node(), None))
+        load.set_format(photo.Gdk.MemoryFormat.G8)
+        data, stride = load.download_bytes()
+        data = data.get_data()
+        bright = [(x, y) for y in (7, 32) for x in (7, 22) if data[y * stride + x] > 128]
+        assert bright == [(place % 30, place // 30)], (mirror, bright)
+
+
+def saved(path):
+    return list(subprocess.check_output(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'scale=24:32:flags=area', '-pix_fmt', 'gray',
+                                         '-f', 'rawvideo', '-'], timeout=20))
+
+
+def alike(whole, part, zoom):
+    """Correlation of a zoomed picture with the middle of the whole one"""
+    want = []
+    for y in range(32):
+        for x in range(24):
+            u, v = (x - 11.5) / zoom + 11.5, (y - 15.5) / zoom + 15.5
+            i, j = min(int(u), 22), min(int(v), 30)
+            f, g = u - i, v - j
+            want.append((whole[24*j+i] * (1-f) + whole[24*j+i+1] * f) * (1-g) + (whole[24*j+24+i] * (1-f) + whole[24*j+25+i] * f) * g)
+    a, b = sum(want) / 768, sum(part) / 768
+    spread = (sum((p - a)**2 for p in want) * sum((q - b)**2 for q in part))**.5
+    return sum((p - a) * (q - b) for p, q in zip(want, part)) / spread if spread else 0
 
 
 app.update = update
@@ -84,6 +139,16 @@ def finish(new):
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                         '-of', 'csv=p=0', output], text=True, timeout=12).strip()
         good = size == (SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+    if zooms:
+        of_lens = zooms[len(results)][0]
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        view, still = shown[0], saved(output) if good else None
+        if of_lens == 1:
+            base[lens] = view, still
+        same = [alike(a, b, of_lens) for a, b in zip(base[lens], (view, still or view))]
+        far = [alike(a, b, 1) for a, b in zip(base[lens], (view, still or view))]
+        good = good and app.zoom == of_lens and rate >= 14 and (of_lens in (1, 10) or same[0] > far[0] and same[1] > far[1])
+        size += f' at {of_lens}x, {rate} per s, like the middle {same[0]:.2f} and {same[1]:.2f}, like the whole {far[0]:.2f} and {far[1]:.2f}'
     if mode == 'portrait' and lens == 'front':
         size += ' plain, ' + app.notice if app.session.plain else ' blurred'
     elif mode == 'portrait':
@@ -106,22 +171,71 @@ def finish(new):
     shot = None
 
 
+def touch(step):
+    """Touch the brightest, then the darkest part, then that one again. Seconds of rest after each."""
+    fields = grey(app.frame[1])
+    if step:
+        levels.append(sum(fields) / len(fields) / 3)
+    if step < 2:
+        inner = [24 * y + x for y in range(4, 28) for x in range(3, 21)]
+        field[0] = (max if step == 0 else min)(inner, key=fields.__getitem__)
+    if step < 3:
+        w, h = app.preview.get_width(), app.preview.get_height()
+        scale = min(w / 360, h / 480)
+        app.aim(None, 1, w / 2 + (field[0] % 24 - 11.5) * 15 * scale, h / 2 + (field[0] // 24 - 15.5) * 15 * scale)
+        assert bool(app.spot) == (step < 2)
+        return True
+    dark = levels[2] < 40
+    good = dark or levels[1] > levels[0] * 1.03
+    print('Too dark for' if dark else 'PASS' if good else 'FAIL', f'touch: mean level {levels[0]:.1f} by the brightest part, {levels[1]:.1f} by the darkest,'
+          f' {levels[2]:.1f} without')
+    results.append(good)
+
+
+field, steps = [None], [0]
+
+
 def drive():
     global shot, opened
     try:
-        if time.monotonic() - started > 100:
+        if time.monotonic() - started[0] > 100:
             raise TimeoutError(f'{app.mode}: {app.status.get_text()}')
         if not app.window or not app.window.get_mapped():
             return True
         app.window.is_active = lambda: True
+        if not started[1]:
+            started[1] = True
+            upright()
         if shot:
             if app.mode in ('idle', 'preview') and time.monotonic() - shot[0] > .3:
                 finish(files() - shot[1])
-                if len(results) == len(plan):
+                if len(results) == len(plan) and not zooms:
+                    app.window.close()
+                    return False
+                hold[0] = time.monotonic()
+            return True
+        if len(results) == len(plan):
+            if time.monotonic() - hold[0] > 2.5:
+                hold[0] = time.monotonic()
+                steps[0] += 1
+                if not touch(steps[0] - 1):
                     app.window.close()
                     return False
             return True
         lens, mode = plan[len(results)]
+        if zooms and app.mode == 'preview' and app.fresh() and settled[0] != len(results):
+            # Press the button once, then let the picture settle.
+            settled[0] = len(results)
+            factor, key = zooms[len(results)]
+            if key:
+                app.zoom_keys[photo.ZOOMS.index(key)].emit('clicked')
+            else:
+                app.set_zoom(factor)
+            hold[0] = time.monotonic()
+            return True
+        # 1.5 s of unbroken preview since the button
+        if zooms and time.monotonic() - max([hold[0]] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < 1.5:
+            return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             app.lens.set_selected(index[lens, mode])
         elif app.mode == 'idle' and app.shutter.get_sensitive():
@@ -137,6 +251,7 @@ def drive():
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
             if mode == 'portrait':
                 app.blur.set_value(7)
+            shown[0] = grey(app.frame[1]) if zooms else None
             shot = time.monotonic(), files()
             app.shutter.emit('clicked')
             if main and len(results) == len(plan) - 1:
@@ -159,6 +274,6 @@ with tempfile.TemporaryDirectory(dir=tmp) as work:
     if shot:
         finish(files() - shot[1])
         print('closed right after the shutter')
-if len(results) != len(plan) or not all(results):
+if len(results) != len(plan) + bool(zooms) or not all(results):
     raise SystemExit('FAIL A52 Photo window')
 print('PASS A52 Photo window', sys.argv[1])

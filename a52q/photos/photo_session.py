@@ -21,6 +21,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 LIB = HERE / 'session'
 RUNTIME = Path.home() / '.local/lib/a52-photo-8bd7283'
+CACHE = Path.home() / '.cache/a52-photo'
 SIZE = 360 * 480 * 3
 
 
@@ -65,6 +66,9 @@ def receive(channel, press):
 class Session:
     restart = True      # without a RAW stream, a tap may restart the camera for a plain photo
     note = None         # what to say about a photo whose merge failed
+    direct = True       # the preview comes as the camera's own picture, not as small RGB ones
+    view = tables = None
+    zoom = 1
 
     def __init__(self, camera, mode, settings, complete):
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
@@ -77,13 +81,29 @@ class Session:
         self.core = runpy.run_path(str(HERE / 'a52-photo'))
         self.pending = None
 
+    def command(self, text):
+        """Zoom and focus, see camera_view.py. The picture may be gone already."""
+        if self.view:
+            try:
+                self.view.send(text.encode(), socket.MSG_DONTWAIT)
+            except OSError:
+                pass
+
+    def magnify(self, zoom):
+        self.zoom = zoom
+        self.command(f'zoom {zoom:.3f}')
+
+    def focus(self, spot):
+        """Samsung's focus and exposure follow this point of the sensor's picture, None: they choose."""
+        self.command('focus' + ''.join(f' {v:.4f}' for v in spot or ()))
+
     def press(self, output, tone=None):
         with self.lock:
             if self.closed or self.busy or not self.ready:
                 return False
             stamp = time.monotonic_ns()
             self.channel.sendall(struct.pack('=Q', stamp))
-            self.details = dict(press=stamp)
+            self.details = dict(press=stamp, zoom=self.zoom)
             self.request = stamp, datetime.now(), output, tone
             self.busy = True
             return True
@@ -124,7 +144,8 @@ class Session:
                 self.details['validated'] = time.monotonic_ns()
                 self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, getattr(settings, 'iso', None) or measured,
-                                     getattr(settings, 'ev', None), when, tone, self.details, raw.fileno())
+                                     getattr(settings, 'ev', None), when, tone, self.details, raw.fileno(),
+                                     self.details['zoom'])
                 self.details['saved'] = time.monotonic_ns()
         return output
 
@@ -135,8 +156,9 @@ class Session:
                     tempfile.TemporaryFile(dir=tmp) as log:
                 self.folder = Path(tmp)
                 parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
-                with parent, child, ThreadPoolExecutor(1) as worker:
-                    self.channel = parent
+                view, lender = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                with parent, child, view, lender, ThreadPoolExecutor(1) as worker:
+                    self.channel, self.view = parent, view
                     env, _ = self.core['environment'](self.folder, self.camera, self.mode, self.settings, RUNTIME)
                     # The 1440x1080 PIX route leaves the ICP free for the still.
                     env.pop('LIBCAMERA_CAMSS_SENSOR_DELAYS', None)
@@ -144,11 +166,16 @@ class Session:
                                LIBCAMERA_CAMSS_PHOTO_SESSION=self.mode, LIBCAMERA_CAMSS_IPE_PREVIEW='0',
                                LIBCAMERA_CAMSS_SNAPSHOT_FD=str(child.fileno()), LIBCAMERA_LOG_NO_COLOR='1',
                                LIBCAMERA_CAMSS_FRAME_DURATION='1', GST_REGISTRY_FORK='no')
+                    if (LIB / 'libgstlibcamera.so').is_file():
+                        # Ours before the system's. Kept between starts, as listing all plugins takes 0.6 s.
+                        CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        env.update(GST_PLUGIN_PATH_1_0=str(LIB), GST_REGISTRY=str(CACHE / 'gstreamer.bin'))
                     with converter(env, log) as fds, subprocess.Popen(
-                            [sys.executable, '-B', __file__, pipeline],
+                            [sys.executable, '-B', __file__, pipeline, str(lender.fileno())],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
-                            pass_fds=(child.fileno(), *fds), cwd=tmp, env=env) as process:
+                            pass_fds=(child.fileno(), lender.fileno(), *fds), cwd=tmp, env=env) as process:
                         child.close()
+                        lender.close()
                         try:
                             self.loop(process.stdout, log, update, stop, worker)
                         finally:
@@ -170,6 +197,7 @@ class Session:
         pixels = bytearray()
         hello = False
         first_rgb = None
+        unzoomed = 0
         position = 0
         future = None
         last = time.monotonic()
@@ -186,28 +214,44 @@ class Session:
                 raise TimeoutError('preview stalled')
             if self.busy and time.monotonic_ns() - self.request[0] > 60_000_000_000:
                 raise TimeoutError('photo stalled')
-            readable = select.select([pipe, self.channel], [], [], .025)[0]
+            readable = select.select([pipe, self.channel] + ([self.view] if self.view else []), [], [], .025)[0]
+            shown = None
+            if self.view in readable:
+                data, fds, *_ = socket.recv_fds(self.view, 64, 1)
+                if not data:
+                    raise RuntimeError('camera stopped')
+                import finder
+                shown = finder.picture(self.view, data, *fds, self.tables)
             if pipe in readable:
                 chunk = os.read(pipe.fileno(), SIZE - len(pixels))
                 if not chunk:
                     raise RuntimeError('camera stopped')
                 pixels.extend(chunk)
                 if len(pixels) == SIZE:
-                    update(bytes(pixels))
+                    shown = bytes(pixels)
                     pixels.clear()
-                    last = time.monotonic()
-                    if first_rgb is None:
-                        first_rgb = last
-                    if hello and not self.fallback:
-                        self.ready = True
-                    elif not self.fallback and last - first_rgb >= 1:
-                        if self.camera == 'main' or not self.restart:
-                            raise RuntimeError(f'no {self.camera} RAW stream')
-                        # Keep using PIX. Only a future tap may request a cold
-                        # shot. Never retry a shot after accepting its press.
-                        self.fallback = True
-                        print(f'{self.camera}: no RAW ready after 1 s of preview, restart on shutter',
-                              file=sys.stderr, flush=True)
+            if shown:
+                last = time.monotonic()
+                if first_rgb is None:
+                    first_rgb = last
+                    if self.zoom > 1:
+                        # The camera has eight pictures under way without it.
+                        unzoomed = 10
+                        self.magnify(self.zoom)
+                if unzoomed:
+                    unzoomed -= 1
+                    continue
+                update(shown)
+                if hello and not self.fallback:
+                    self.ready = True
+                elif not self.fallback and last - first_rgb >= 1:
+                    if self.camera == 'main' or not self.restart:
+                        raise RuntimeError(f'no {self.camera} RAW stream')
+                    # Keep using PIX. Only a future tap may request a cold
+                    # shot. Never retry a shot after accepting its press.
+                    self.fallback = True
+                    print(f'{self.camera}: no RAW ready after 1 s of preview, restart on shutter',
+                          file=sys.stderr, flush=True)
             if self.channel not in readable:
                 continue
             if not hello:
@@ -237,15 +281,5 @@ class Session:
 
 
 if __name__ == '__main__':
-    import gst_run
-
-    class Stop:
-        @staticmethod
-        def is_set():
-            return bool(select.select([0], [], [], 0)[0])
-
-    def frame(pixels):
-        sys.stdout.buffer.write(pixels)
-        sys.stdout.buffer.flush()
-
-    gst_run.run(sys.argv[1], 86400, stop=Stop(), on_frame=frame, frame_bytes=SIZE)
+    import camera_view
+    camera_view.serve(sys.argv[1], socket.socket(fileno=int(sys.argv[2])), 0, sys.stdout.buffer)

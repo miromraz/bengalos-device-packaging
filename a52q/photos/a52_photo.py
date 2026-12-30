@@ -19,6 +19,7 @@ from media_review import Review
 
 SESSION = Path(__file__).with_name('session').is_dir()
 if SESSION:
+    import finder
     import photo_session
     import portrait
 
@@ -56,6 +57,7 @@ except ValueError:
 else:
     CHOICES += (('Main Pro · 16 MP', 'main', 'pro'),)
 WIDTH, HEIGHT = 360, 480
+ZOOMS = (.5, 1, 2, 4, 10)
 
 
 def sweep_view():
@@ -73,13 +75,20 @@ def viewfinder(lens, manual=None):
     path = '/base/soc@0/' + LENSES[lens]
     settings = manual.preview() if manual else ''
     rotate = '90r' if lens != 'front' else '90l ! videoflip video-direction=horiz'
-    return f'''libcamerasrc {settings}camera-name="{path}" !
+    return f'''libcamerasrc name=camera {settings}camera-name="{path}" !
         video/x-raw,format=NV12,width=1440,height=1080,framerate=30/1 !
         queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true !
         video/x-raw,framerate=12/1 ! videoconvertscale !
         video/x-raw,format=RGB,width={HEIGHT},height={WIDTH},pixel-aspect-ratio=1/1 !
         videoflip video-direction={rotate} ! appsink name=view sync=false drop=true
         max-buffers=1 wait-on-eos=false'''
+
+
+def direct_view(lens, manual=None):
+    settings = manual.preview() if manual else ''
+    return f'''libcamerasrc name=camera {settings}camera-name="/base/soc@0/{LENSES[lens]}" !
+        video/x-raw,format=NV12,width=1440,height=1080,framerate=30/1 !
+        appsink name=view sync=false drop=true max-buffers=1 wait-on-eos=false'''
 
 
 def pictures():
@@ -120,6 +129,8 @@ class Photo(Gtk.Application):
         self.frame = None
         self.last = None
         self.spot = None
+        self.finder = finder.Finder() if SESSION else None
+        self.zoom = self.next_zoom = 1
 
     def do_activate(self):
         if self.window:
@@ -143,8 +154,22 @@ class Photo(Gtk.Application):
         self.preview = Gtk.Picture(vexpand=True, can_shrink=True)
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         touch = Gtk.GestureClick()
-        touch.connect('pressed', self.aim)
+        touch.connect('released', self.aim)
         self.preview.add_controller(touch)
+        pinch = Gtk.GestureZoom()
+        pinch.connect('begin', lambda *_: (setattr(self, 'pinched', self.zoom),
+                                           touch.set_state(Gtk.EventSequenceState.DENIED)))
+        pinch.connect('scale-changed', lambda _, scale: self.zooms() and self.set_zoom(self.pinched * scale))
+        self.preview.add_controller(pinch)
+        self.zoom_bar = Gtk.Box(halign=Gtk.Align.CENTER, visible=False)
+        self.zoom_bar.add_css_class('linked')
+        self.zoom_keys = []
+        for factor in ZOOMS:
+            key = Gtk.ToggleButton(label=f'{factor:g}×')
+            key.set_size_request(52, 40)
+            key.connect('clicked', self.choose_zoom, factor)
+            self.zoom_keys.append(key)
+            self.zoom_bar.append(key)
         self.status = Gtk.Label(label='Hold upright · Flash off', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -212,7 +237,8 @@ class Photo(Gtk.Application):
         tone_row.append(self.level)
         self.panel.attach(tone_row, 0, 2, 3, 1)
         self.select_level()
-        for widget in (self.preview, self.panel, self.ev_bar, self.blur_bar, self.status, self.shutter, self.review):
+        self.show_zoom()
+        for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.status, self.shutter, self.review):
             box.append(widget)
         self.window.set_child(box)
         self.window.present()
@@ -250,22 +276,55 @@ class Photo(Gtk.Application):
         self.panel.set_sensitive(enabled)
         self.ev_bar.set_sensitive(enabled)
         self.blur_bar.set_sensitive(enabled)
+        self.zoom_bar.set_sensitive(enabled)
+
+    def zooms(self):
+        """Portrait has no zoom, as on stock. Panorama and the full-size modes have none here."""
+        return bool(self.session and self.session.direct and self.mode == 'preview')
+
+    def set_zoom(self, zoom):
+        """zoom: of the lens in use. The buttons count from the main camera, where Ultra-wide is 0.5."""
+        self.zoom = min(max(zoom, 1), 10)
+        if self.session:
+            self.session.magnify(self.zoom)
+            if self.spot and self.session.direct:
+                self.spot = None
+                self.session.focus(None)
+        shown = self.zoom / (2 if CHOICES[self.lens.get_selected()][1] == 'wide' else 1)
+        here = max((f for f in ZOOMS if f <= shown + .001), default=ZOOMS[0])
+        for key, factor in zip(self.zoom_keys, ZOOMS):
+            key.set_active(factor == here)
+            key.set_label(f'{shown if factor == here else factor:.1f}'.removesuffix('.0') + '×')
+
+    def choose_zoom(self, _key, factor):
+        lens = CHOICES[self.lens.get_selected()][1]
+        other = {'main': 'wide' if factor < 1 else None, 'wide': 'main' if factor >= 1 else None}.get(lens)
+        if other:
+            self.next_zoom = max(factor, 1)
+            self.lens.set_selected([c[1:] for c in CHOICES].index((other, None if other == 'wide' else 'photo')))
+        else:
+            self.set_zoom(max(factor, 1))
 
     def strength(self, *_):
         if self.session and self.capture_mode == 'portrait':
             self.session.level = round(self.blur.get_value())
 
     def aim(self, _gesture, _presses, x, y):
-        """Main Portrait keeps the touched part of the preview sharp."""
-        if self.mode != 'preview' or (self.camera, self.capture_mode) != ('main', 'portrait') or self.closing:
+        """Focus and exposure follow the touched part, until it is touched again. Main Portrait also keeps it sharp."""
+        blurs = (self.camera, self.capture_mode) == ('main', 'portrait')
+        if self.mode != 'preview' or self.closing or not self.session or not (blurs or self.session.direct):
             return
         w, h = self.preview.get_width(), self.preview.get_height()
         scale = min(w / WIDTH, h / HEIGHT)
         x, y = (x - w / 2) / scale / WIDTH + .5, (y - h / 2) / scale / HEIGHT + .5
         if 0 <= x < 1 and 0 <= y < 1:
-            self.spot = x, y
-            # The preview is the sensor picture turned clockwise.
-            self.session.spot = y, 1 - x
+            again = self.spot and max(abs(self.spot[0] - x), abs(self.spot[1] - y) * HEIGHT / WIDTH) < 1 / 16
+            self.spot = None if again and not blurs else (x, y)
+            # The preview is the sensor picture turned clockwise. Front is a mirror.
+            point = (1 - y, 1 - x) if self.camera == 'front' else (y, 1 - x)
+            if blurs:
+                self.session.spot = point
+            self.session.focus(point if self.spot else None)
 
     def auto_shutter(self):
         return self.pickers[0][0].get_selected() == len(pro.SPEEDS)
@@ -290,9 +349,15 @@ class Photo(Gtk.Application):
     def adjust_level(self, *_):
         key = pro.TONE_FIELDS[self.tone_field.get_selected()]
         self.tone = replace(self.tone, **{key: round(self.level.get_value())})
+        self.show_tone()
+
+    def show_tone(self):
+        if self.session:
+            self.session.tables = self.tone.tables if self.capture_mode == 'pro' and self.tone != pro.Tone() else None
 
     def reset_tone(self):
         self.tone = pro.Tone()
+        self.show_tone()
         self.tone_field.set_selected(0)
         self.level.set_value(0)
 
@@ -318,6 +383,7 @@ class Photo(Gtk.Application):
         _, lens, mode = CHOICES[self.lens.get_selected()]
         self.panel.set_visible(mode == 'pro')
         self.blur_bar.set_visible(mode == 'portrait')
+        self.show_zoom()
         self.show_exposure()
         if self.mode == 'preview':
             modes = (mode, self.capture_mode)
@@ -327,6 +393,14 @@ class Photo(Gtk.Application):
                 self.capture_mode = mode
             else:
                 self.halt('switch', 'Switching camera…')
+
+    def show_zoom(self):
+        """A new lens or mode starts at 1×, unless a zoom button asked for the lens."""
+        _, lens, mode = CHOICES[self.lens.get_selected()]
+        self.zoom_bar.set_visible(SESSION and (mode in ('photo', 'night', 'hdr', 'pro') or lens in ('wide', 'macro')))
+        self.zoom_keys[0].set_visible((lens, mode) in (('main', 'photo'), ('wide', None)))
+        zoom, self.next_zoom = self.next_zoom, 1
+        self.set_zoom(zoom)
 
     def halt(self, mode, text):
         self.mode = mode
@@ -403,6 +477,8 @@ class Photo(Gtk.Application):
                         self.camera in ('wide', 'macro')):
             self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
                                                  lambda output: GLib.idle_add(self.saved, output))
+            self.session.zoom = self.zoom
+            self.show_tone()
         self.stop = threading.Event()
         self.last = self.frame = None
         self.mode = 'preview'
@@ -435,8 +511,9 @@ class Photo(Gtk.Application):
                 else:
                     stream = viewfinder(self.camera, self.manual) if self.manual else viewfinder(self.camera)
                     if self.session:
+                        view = direct_view(self.camera, self.manual) if self.session.direct else stream
                         try:
-                            self.session.run(stream, self.update, self.stop)
+                            self.session.run(view, self.update, self.stop)
                         except Exception:
                             if self.camera == 'main' or self.session.ready or self.stop.is_set():
                                 raise
@@ -463,31 +540,46 @@ class Photo(Gtk.Application):
 
     def update(self, pixels):
         self.frame = (time.monotonic(), pixels)
+        if not isinstance(pixels, bytes):
+            GLib.idle_add(self.paint)
+
+    def paint(self):
+        """The camera's own picture, as soon as it is there"""
+        frame = self.frame
+        if frame and not isinstance(frame[1], bytes) and self.mode in ('preview', 'processing'):
+            self.finder.mirror = self.camera == 'front'
+            self.finder.spot = self.spot
+            self.finder.show(frame[1])
+            if self.preview.get_paintable() != self.finder:
+                self.preview.set_paintable(self.finder)
 
     def fresh(self):
         return self.last is not None and time.monotonic() - self.last < 1
+
+    def draw(self, data):
+        """A small RGB preview, from the modes that change it"""
+        width, height = (288, 512) if self.capture_mode == 'panorama' else (WIDTH, HEIGHT)
+        if self.capture_mode == 'pro':
+            data = self.tone.preview(data, width, height)
+        if self.spot:
+            data = portrait.mark(data, width, height, self.spot)
+        self.preview.set_paintable(Gdk.MemoryTexture.new(
+            width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
 
     def display(self):
         if self.mode in ('preview', 'sweep', 'processing'):
             frame = self.frame
             if frame and self.last != frame[0]:
                 self.last, data = frame
-                width, height = (288, 512) if self.capture_mode == 'panorama' else (WIDTH, HEIGHT)
-                if self.capture_mode == 'pro':
+                if isinstance(data, bytes):
                     try:
-                        data = self.tone.preview(data, width, height)
+                        self.draw(data)
                     except (OSError, AttributeError, ValueError):
                         self.reset_tone()
                         self.halt('tone-error', 'Closing preview…')
                         return True
-                if self.spot:
-                    data = portrait.mark(data, width, height, self.spot)
-                self.preview.set_paintable(Gdk.MemoryTexture.new(
-                    width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
-                self.lens.set_sensitive(self.mode == 'preview')
-                self.panel.set_sensitive(self.mode == 'preview')
-                self.ev_bar.set_sensitive(self.mode == 'preview')
-                self.blur_bar.set_sensitive(self.mode == 'preview')
+                for widget in (self.lens, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar):
+                    widget.set_sensitive(self.mode == 'preview')
             if self.mode == 'processing':
                 return True
             if self.mode == 'sweep':
@@ -523,6 +615,8 @@ class Photo(Gtk.Application):
             text = 'Tone preview unavailable. Check libyuv.'
         self.preview.set_paintable(None)
         self.last = self.frame = None
+        if self.finder:
+            self.finder.texture = None
         if not text and not self.closing and self.window.is_active():
             if self.mode == 'switch':
                 self.open_preview()

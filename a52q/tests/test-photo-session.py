@@ -173,7 +173,7 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         for error in ('library error 23 after 7 raws, taking the picture without HDR', 'library error 23'):
             with self.subTest(error):
                 self.saved.clear()
-                self.session.note = None
+                self.session.note, self.session.details = None, dict(zoom=1)
                 shot = SimpleNamespace(stdout='ExposureTime = 80001\n', stderr=f'{failed}ERROR HDR photo: {error}\n')
                 raw = tempfile.TemporaryFile(dir=self.folder)
                 raw.write(bytes([128]) * (320 * 240 * 3 // 2))
