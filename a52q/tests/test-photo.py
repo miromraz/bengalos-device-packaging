@@ -159,23 +159,31 @@ class Photo(unittest.TestCase):
             acquire = tool['acquire']
             model = {'front': 'imx616', 'wide': 's5k3l6xx', 'macro': 'gc5035_macro'}[lens]
             path = f'a52q still: {model} {size[0]}x{size[1]}, multi-pass IPE\n'
-            good = f'Stock tuning /run/a52q-3a/3a-{name}-samsung\n' + METER + path + ICP
+            tuning = f'Stock tuning /run/a52q-3a/3a-{name}-samsung\n'
+            good = tuning + METER + path + SINGLE[len(METER):]
+            # Front merges five raws, the others three. The driver's ISO is on Main's scale.
+            kind, count = ('085', 5) if lens == 'front' else ('053', 3)
+            merged = (tuning + THREE.replace('053', kind).replace('3 frames of 80.001', f'{count} frames of 50.0'))
+            iso = {'front': 562, 'wide': 835, 'macro': 759}[lens]
             for log in (good, good.replace(name + '-samsung', 'depth-samsung'),
                         good.replace(name + '-samsung', name + '-samsung-video'),
                         good.replace(ICP, ''), good + ICP, good + ' ERROR',
                         good.replace(path, ''), good.replace(model, 'other'), good + path,
                         good + 'a52q still: back to the padded frame without IPE settings',
                         good + 'a52q still: IPE node without IQ controls, passthrough',
-                        good.replace(METER, ''), good + 'using the built-in AE and AWB'):
+                        good.replace(METER, ''), good + 'using the built-in AE and AWB',
+                        merged, merged.replace(kind, '055' if count == 3 else '053'),
+                        merged.replace('finished', 'merged in'), merged + ICP):
                 shot = subprocess.CompletedProcess([], 0, 'ExposureTime = 50000\n\tAnalogueGain = 8.000000\n'
                                                    '\tDigitalGain = 1.500000\n', log)
                 with self.subTest(lens=lens, log=log), patch('subprocess.run', return_value=shot) as cam:
-                    if log != good:
+                    if log not in (good, merged):
                         with self.assertRaises(ValueError):
                             acquire(self.root, lens, mode, *size)
                         continue
                     self.assertEqual(acquire(self.root, lens, mode, *size),
-                                     (50000, 1, {'front': 444, 'wide': 660, 'macro': 600}[lens]))
+                                     (50000, 1, {'front': 444, 'wide': 660, 'macro': 600}[lens]) if log == good
+                                     else (50000, count, iso))
                     cmd, = cam.call_args.args
                     env = cam.call_args.kwargs['env']
                     self.assertIn('/base/soc@0/cci@' + route, cmd)
@@ -184,7 +192,7 @@ class Photo(unittest.TestCase):
                     self.assertEqual(env['LIBCAMERA_CAMSS_CAMERAS'], name)
                     self.assertEqual(env['A52Q_TUNING_VARIANT'], 'samsung')
                     self.assertNotIn('LIBCAMERA_CAMSS_FULL_SIZE', env)
-                    self.assertNotIn('LIBCAMERA_CAMSS_PHOTO', env)
+                    self.assertEqual(env['LIBCAMERA_CAMSS_PHOTO'], 'auto')
 
     def test_modes(self):
         runtime = self.runtime()

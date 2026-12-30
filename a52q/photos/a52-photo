@@ -75,10 +75,10 @@ def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoo
 
 
 def sensitivity(camera, text, log):
-    """ISO of a photo: the driver's own figure for a merged one, else from the sensor's gain."""
+    """ISO of a photo: the driver's own figure for a merged one (on Main's scale), else from the sensor's gain."""
     merged = re.findall(r' photo: \d+ frames of [0-9.]+ ms, ISO (\d+)', log)
     if merged:
-        return int(merged[0])
+        return round(int(merged[0]) * LENS[camera][2] / LENS['main'][2])
     gains = [re.findall(rf'^[ \t]*{name} = ([0-9.]+)$', text, re.M) for name in ('AnalogueGain', 'DigitalGain')]
     if len(gains[0]) != 1 or len(gains[1]) > 1:
         return None
@@ -141,7 +141,7 @@ def confirmed_frames(mode, log, exposure):
     if mode == 'night' and kind == 0xbc:
         # The decision precedes the memory check, which can reduce 12 to 6.
         path, allowed, done = 'Night', (6, 12), 'merged in'
-    elif (mode == 'photo' and kind in (0x53, 0x55)) or (mode == 'night' and kind == 0x53):
+    elif (mode == 'photo' and kind in (0x53, 0x55, 0x85)) or (mode == 'night' and kind == 0x53):
         path, allowed, done = 'MFNR', (kind & 15,), 'finished'
     else:
         raise ValueError(f'camera did not select {mode} mode, try a different light level')
@@ -170,7 +170,7 @@ def environment(folder, camera, mode, settings, runtime=None):
                LIBCAMERA_IPA_MODULE_PATH=str(runtime / 'ipa'),
                LIBCAMERA_IPA_PROXY_PATH=str(runtime),
                LIBCAMERA_A52Q_TOOLS=str(runtime / 'tools'),
-               LIBCAMERA_A52Q_CACHE=str(folder), LIBCAMERA_CAMSS_CAMERAS='front',
+               LIBCAMERA_A52Q_CACHE=str(runtime / 'cache'), LIBCAMERA_CAMSS_CAMERAS='front',
                LIBCAMERA_PIPELINES_MATCH_LIST='camss',
                LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung',
                LIBCAMERA_CAMSS_TINTLESS='1', LIBCAMERA_CAMSS_PD='1')
@@ -184,6 +184,7 @@ def environment(folder, camera, mode, settings, runtime=None):
     elif camera in single:
         env.update(LIBCAMERA_CAMSS_CAMERAS=single[camera], LIBCAMERA_LOG_NO_COLOR='1',
                    LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO,IPACamss:INFO')
+        env['LIBCAMERA_CAMSS_PHOTO'] = 'auto'
     elif mode == 'native':
         env['LIBCAMERA_CAMSS_FULL_SIZE'] = 'native'
     else:
@@ -243,16 +244,14 @@ def confirm(shot, camera, mode, w, h, settings):
                 or shot.stderr.count('Stock 3A daemon, pipeline delay ') != 1
                 or 'using the built-in AE' in shot.stderr):
             raise ValueError('lens metering unavailable')
+        frames = confirmed_frames('photo', shot.stderr, exposure)
         # The driver reports a successful ICP still even after retrying
         # on a padded frame with the lens processing disabled.
         model = {'wide': 's5k3l6xx', 'macro': 'gc5035_macro', 'front': 'imx616'}[camera]
-        if (shot.stderr.count('ICP still: gain ') != 1
-                or shot.stderr.count(f'a52q still: {model} {w}x{h}, multi-pass IPE') != 1
-                or 'without IPE settings' in shot.stderr
-                or 'passthrough' in shot.stderr
-                or re.search(r'\bERROR\b|\bFATAL\b|Native RAW |Photo type ', shot.stderr)):
+        if frames == 1 and (shot.stderr.count(f'a52q still: {model} {w}x{h}, multi-pass IPE') != 1
+                            or 'without IPE settings' in shot.stderr
+                            or 'passthrough' in shot.stderr):
             raise ValueError('single-frame processing was not confirmed')
-        frames = 1
     elif mode == 'native':
         if f'Native RAW {w}x{h} ' not in shot.stderr:
             raise ValueError('native capture was not confirmed')
