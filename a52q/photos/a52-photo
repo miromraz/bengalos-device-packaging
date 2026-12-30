@@ -208,9 +208,15 @@ def environment(folder, camera, mode, settings, runtime=None):
     return env, options
 
 
-def acquire(folder, camera, mode, w, h, settings=None):
+def acquire(folder, camera, mode, w, h, settings=None, touch=None):
     port, bus, addr, *_ = CAMERAS[camera]
     env, options = environment(folder, camera, mode, settings)
+    if touch:
+        # Samsung's field for a touch: an eighth of the picture. cam makes no list of a single one, the second does not count.
+        x, y = (round((min(max(t, 1 / 16), 15 / 16) - 1 / 16) * size) for t, size in zip(touch, PHOTO_SIZE))
+        (folder / 'mode.yaml').write_text('frames:\n  - 0:\n      AfMetering: 1\n      AfWindows: '
+                                          f'[[{x}, {y}, {PHOTO_SIZE[0] // 8}, {PHOTO_SIZE[1] // 8}], [0, 0, 0, 0]]\n')
+        options = ['--script=mode.yaml']
     camera_id = f'/base/soc@0/cci@{port}/i2c-bus@{bus}/camera@{addr}'
     shot = subprocess.run(['/usr/bin/cam', '-c', camera_id, '--stream',
                            f'role=still,width={w},height={h},pixelformat=NV12',
@@ -307,10 +313,12 @@ def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev,
 
 
 def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso=None,
-            focus=None, kelvin=None, ev=None, tone=None):
+            focus=None, kelvin=None, ev=None, tone=None, touch=None):
     if mode != 'native' and camera != 'main' and (camera, mode, ev) != ('front', 'photo', None):
         raise ValueError('Night, HDR, Pro and exposure compensation require the main camera')
     settings = None
+    if touch and (camera, mode) != ('main', 'native'):
+        raise ValueError('Touch focus here is for the full size of the main camera')
     if tone is not None and mode != 'pro':
         raise ValueError('Tone controls require --mode pro')
     if mode != 'pro' and any(x is not None for x in (shutter, iso, focus, kelvin)):
@@ -339,7 +347,7 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
     with tempfile.TemporaryDirectory(dir=scratch, prefix='a52-photo-') as tmp, \
             tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-') as stage:
         folder = Path(tmp)
-        extra = {'settings': settings} if settings else {}
+        extra = {k: v for k, v in (('settings', settings), ('touch', touch)) if v}
         when = datetime.now()
         exposure, frames, measured = acquire(folder, camera, mode, w, h, **extra)
         publish(folder, stage, output, camera, w, h, 1 if landscape else orientation,
@@ -363,12 +371,15 @@ if __name__ == '__main__':
     levels = ('contrast', 'highlights', 'shadows', 'saturation', 'tint')
     for key in levels:
         parser.add_argument('--' + key, type=int, help=f'Pro {key}, integer from -10 to 10')
+    parser.add_argument('--touch', type=float, nargs=2, metavar=('X', 'Y'),
+                        help="Main native: focus and expose for this point of the sensor's picture, 0 to 1")
     parser.add_argument('--landscape', action='store_true', help='leave sensor orientation unchanged')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     try:
         tone = {key: vars(args)[key] for key in levels if vars(args)[key] is not None}
         capture(args.camera, args.output, args.landscape, args.mode, shutter=args.shutter,
-                iso=args.iso, focus=args.focus, kelvin=args.kelvin, ev=args.ev, tone=tone or None)
+                iso=args.iso, focus=args.focus, kelvin=args.kelvin, ev=args.ev, tone=tone or None,
+                touch=args.touch)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Photo failed: {error}\n')

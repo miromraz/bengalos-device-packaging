@@ -101,7 +101,7 @@ def destination(lens, mode):
     return pictures() / name
 
 
-def save(lens, mode=None, manual=None, tone=None):
+def save(lens, mode=None, manual=None, tone=None, spot=None):
     output = destination(lens, mode)
     output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The helper bounds the camera and encoder separately and cleans its scratch.
@@ -112,6 +112,8 @@ def save(lens, mode=None, manual=None, tone=None):
         args.extend(manual.options())
     if mode == 'pro' and tone:
         args.extend(tone.options())
+    if spot:
+        args.extend(['--touch', *(f'{v:.4f}' for v in spot)])
     subprocess.run([*args, output], check=True, stdout=subprocess.DEVNULL)
     return output
 
@@ -127,7 +129,7 @@ class Photo(Gtk.Application):
         self.sweep = None
         self.frame = None
         self.last = None
-        self.spot = None
+        self.spot = self.point = None
         self.finder = finder.Finder() if SESSION else None
         self.next_zoom = 1
 
@@ -297,7 +299,8 @@ class Photo(Gtk.Application):
             point = (1 - y, 1 - x) if self.camera == 'front' else (y, 1 - x)
             if blurs:
                 self.session.spot = point
-            self.session.focus(point if self.spot else None)
+            self.point = point if self.spot else None
+            self.session.focus(self.point)
 
     def auto_shutter(self):
         return self.pickers[0][0].get_selected() == len(pro.SPEEDS)
@@ -444,13 +447,12 @@ class Photo(Gtk.Application):
             self.shutter.set_label('Open camera')
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
-        self.session = self.notice = self.spot = None
+        self.session = self.notice = self.spot = self.point = None
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
             self.strength()
-        elif SESSION and (self.capture_mode in ('photo', 'night', 'hdr', 'pro') or
-                        self.camera in ('wide', 'macro')):
+        elif SESSION and self.capture_mode != 'panorama':
             self.session = photo_session.Session(self.camera, self.capture_mode, self.manual,
                                                  lambda output: GLib.idle_add(self.saved, output))
             self.session.zoom = self.zoom_bar.zoom
@@ -472,7 +474,8 @@ class Photo(Gtk.Application):
                 elif self.manual:
                     output = save(self.camera, self.capture_mode, self.manual, self.capture_tone)
                 else:
-                    output = save(self.camera, self.capture_mode)
+                    full = self.session and self.session.full and self.camera == 'main'
+                    output = save(self.camera, self.capture_mode, spot=self.point if full else None)
                 text = 'Saved in ' + output.parent.name + '\n' + output.name
             else:
                 os.environ['LIBCAMERA_CAMSS_CAMERAS'] = 'front,uw,macro'

@@ -2,6 +2,7 @@
 
 main: Photo twice without reopening, Night, HDR, Pro, then close right after the shutter.
 other: Front, Ultra-wide and Macro.
+full: Main 64 MP, once more at a touched point, and Front 32 MP, with the full preview.
 portrait: Portrait in the middle, at a touched point, then Photo.
 zoom: Main at 1×, 2× and 10×, Ultra-wide from its button, then twice as near with two fingers, back to Main at 4×. The preview
 must run at 30 per second, half of it in the dark, and show the middle of the 1× picture, and the JPEG hold it. Compared as 24 x 32 grey fields in memory.
@@ -17,8 +18,8 @@ import sys
 import tempfile
 import time
 
-if sys.argv[1:] not in (['main'], ['other'], ['portrait'], ['front'], ['zoom']):
-    raise SystemExit('usage: test-photo-window.py main|other|portrait|front|zoom')
+if sys.argv[1:] not in (['main'], ['other'], ['portrait'], ['front'], ['zoom'], ['full']):
+    raise SystemExit('usage: test-photo-window.py main|other|portrait|front|zoom|full')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -28,12 +29,16 @@ import a52_photo as photo
 
 SIZE = {'photo': '4624,3468', 'night': '4624,3468', 'hdr': '4624,3468', 'pro': '4624,3468',
         'portrait': '4624,3468'}
+FULL = {'main': '9248,6936', 'front': '6528,4896'}
 OTHER = {'front': '3264,2448', 'wide': '4000,3000', 'macro': '2576,1932'}
 main = sys.argv[1] == 'main'
 plan = [('main', m) for m in ('photo', 'photo', 'night', 'hdr', 'pro', 'photo')] if main else \
     [('front', 'photo'), ('wide', None), ('macro', None)]
 if sys.argv[1] == 'portrait':
     plan = [('main', 'portrait'), ('main', 'portrait'), ('main', 'photo')]
+full = sys.argv[1] == 'full'
+if full:
+    plan = [('main', None), ('main', None), ('front', None)]
 if sys.argv[1] == 'front':
     plan = [('front', 'portrait'), ('front', 'photo')]
 # Zoom of the lens, button, None: two fingers
@@ -138,7 +143,11 @@ def finish(new):
         output, = new
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                         '-of', 'csv=p=0', output], text=True, timeout=12).strip()
-        good = size == (SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+        good = size == (FULL[lens] if full else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+    if full:
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        good = good and rate >= 14
+        size += f', {rate} per s before' + (f', focus at {app.point}' if app.point else '')
     if zooms:
         of_lens = zooms[len(results)][0]
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
@@ -234,7 +243,7 @@ def drive():
             hold[0] = time.monotonic()
             return True
         # 1.5 s of unbroken preview since the button
-        if zooms and time.monotonic() - max([hold[0]] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < 1.5:
+        if (zooms or full) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             app.lens.set_selected(index[lens, mode])
@@ -244,6 +253,10 @@ def drive():
             app.shutter.emit('clicked')
         elif app.mode == 'preview' and app.fresh() and app.shutter.get_sensitive():
             assert (app.camera, app.capture_mode) == (lens, mode)
+            if full and len(results) == 1:
+                w, h = app.preview.get_width(), app.preview.get_height()
+                app.aim(None, 1, w / 2, h / 2)
+                assert app.point == (.5, .5)
             if mode == 'portrait' and results:
                 w, h = app.preview.get_width(), app.preview.get_height()
                 scale = min(w / 360, h / 480)

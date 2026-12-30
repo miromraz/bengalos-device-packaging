@@ -74,7 +74,10 @@ class Session:
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
         self.complete = complete
         self.lock = threading.Lock()
-        self.ready = self.busy = self.closed = self.fallback = False
+        self.ready = self.busy = self.closed = False
+        # The full size of Main and Front needs another sensor mode, so a photo restarts the camera.
+        self.full = self.mode == 'native' and camera in ('main', 'front')
+        self.fallback = self.full
         self.channel = None
         self.details = {}
         self.history = ''
@@ -159,13 +162,18 @@ class Session:
                 view, lender = socket.socketpair(type=socket.SOCK_SEQPACKET)
                 with parent, child, view, lender, ThreadPoolExecutor(1) as worker:
                     self.channel, self.view = parent, view
-                    env, _ = self.core['environment'](self.folder, self.camera, self.mode, self.settings, RUNTIME)
+                    mode = 'photo' if self.full else self.mode
+                    env, _ = self.core['environment'](self.folder, self.camera, mode, self.settings, RUNTIME)
                     # The 1440x1080 PIX route leaves the ICP free for the still.
                     env.pop('LIBCAMERA_CAMSS_SENSOR_DELAYS', None)
                     env.update(LD_LIBRARY_PATH=f'{LIB}:{RUNTIME}', LIBCAMERA_IPA_MODULE_PATH=str(LIB / 'ipa'),
-                               LIBCAMERA_CAMSS_PHOTO_SESSION=self.mode, LIBCAMERA_CAMSS_IPE_PREVIEW='0',
-                               LIBCAMERA_CAMSS_SNAPSHOT_FD=str(child.fileno()), LIBCAMERA_LOG_NO_COLOR='1',
+                               LIBCAMERA_CAMSS_IPE_PREVIEW='0', LIBCAMERA_LOG_NO_COLOR='1',
                                LIBCAMERA_CAMSS_FRAME_DURATION='1', GST_REGISTRY_FORK='no')
+                    if self.full:
+                        env.pop('LIBCAMERA_A52Q_IPE', None)      # no still here
+                    else:
+                        env.update(LIBCAMERA_CAMSS_PHOTO_SESSION=self.mode,
+                                   LIBCAMERA_CAMSS_SNAPSHOT_FD=str(child.fileno()))
                     if (LIB / 'libgstlibcamera.so').is_file():
                         # Ours before the system's. Kept between starts, as listing all plugins takes 0.6 s.
                         CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
