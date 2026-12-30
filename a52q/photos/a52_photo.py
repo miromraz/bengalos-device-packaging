@@ -483,6 +483,8 @@ class Photo(Gtk.Application):
                 # The same tuning and shading correction as the photo
                 os.environ['A52Q_TUNING_VARIANT'] = 'samsung'
                 os.environ['LIBCAMERA_CAMSS_TINTLESS'] = '1'
+                # Phase detection for the focus of Main, as stock
+                os.environ['LIBCAMERA_CAMSS_PD'] = '1'
                 if self.capture_mode == 'panorama':
                     self.sweep = panorama.Sweep()
                     gst_run.run(sweep_view(), 120, on_frame=self.sweep_frame, stop=self.stop,

@@ -173,7 +173,7 @@ def environment(folder, camera, mode, settings, runtime=None):
                LIBCAMERA_A52Q_CACHE=str(folder), LIBCAMERA_CAMSS_CAMERAS='front',
                LIBCAMERA_PIPELINES_MATCH_LIST='camss',
                LIBCAMERA_LOG_LEVELS='*:ERROR,Camss:INFO', A52Q_TUNING_VARIANT='samsung',
-               LIBCAMERA_CAMSS_TINTLESS='1')
+               LIBCAMERA_CAMSS_TINTLESS='1', LIBCAMERA_CAMSS_PD='1')
     options = []
     single = dict(SINGLE, front='front') if mode == 'photo' else SINGLE
     if mode == 'pro':
