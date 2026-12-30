@@ -313,6 +313,13 @@ class Photo(unittest.TestCase):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 tool['confirmed_frames']('photo', log, 80001)
 
+    def test_faces(self):
+        self.runtime()
+        with patch.object(Path, 'is_socket', return_value=True):
+            for camera in CAMERAS:
+                for mode, found in (('photo', '1'), ('hdr', '1'), ('native', None)):
+                    env, _ = tool['environment'](self.root, camera, mode, None)
+                    self.assertEqual(env.get('LIBCAMERA_CAMSS_FACE_DETECT'), found)
 
     def test_sensitivity(self):
         iso = tool['sensitivity']
