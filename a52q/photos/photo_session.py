@@ -141,7 +141,7 @@ class Session:
     turn = 0            # of the phone to the right, in degrees
     mirror = False      # save what Front sees as the viewfinder shows it
     place = None        # a Place that tells where the phone is
-    mark = None         # with a watermark: the name, the date, and which corner
+    mark = None         # with a watermark: its text or None, whether the date, and which corner
     hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
     def __init__(self, camera, mode, settings, complete):

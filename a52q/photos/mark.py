@@ -5,14 +5,14 @@ import os
 
 import cairo
 
-NAME = 'Galaxy A52'
+NAME, LONGEST = 'Galaxy A52', 28
 FONT = 'Adwaita Sans'       # stock takes the phone's own font, too
 TEXT, LINE, EDGE, STROKE = 10.5, 15, 20, .5     # in parts of 1/360 of the short side
 WHITE, SHADE = 252 / 255, .25
 
 
 def words(name, date, when):
-    return [*([NAME] if name else []), *([f'{when.day} {when:%B %Y %H:%M}'] if date else [])]
+    return [*([name] if name else []), *([f'{when.day} {when:%B %Y %H:%M}'] if date else [])]
 
 
 def paint(data, start, stride, box, rows, place, lines, unit, side, colour):

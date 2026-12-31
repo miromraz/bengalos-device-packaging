@@ -80,7 +80,7 @@ class Buttons(unittest.TestCase):
         """Down on the shutter starts one burst, letting go ends it. Other modes, a timer and a short pull do not."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False)
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False, gif=None, options=dict(pull='burst', filter=None))
         with patch.object(ui, 'pictures', return_value=Path('folder')):
             ui.Photo.pull(app, Mock(), 90, 9)
             for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(session=Mock(spec=['press'])):
@@ -100,6 +100,27 @@ class Buttons(unittest.TestCase):
         ui.Photo.let_go(app)
         app.session.release.assert_called_once()
         app.shutter.set_label.assert_called_with('Saving…')
+        # a GIF instead, which 64 MP and filters do not have
+        app.options['pull'], app.mode = 'gif', 'preview'
+        app.session.core, app.session.turn, app.session.mirror, app.finder.size = fixtures['tool'], 90, False, (1440, 1080)
+        with tempfile.TemporaryDirectory() as folder, patch.object(ui, 'pictures', return_value=Path(folder)), \
+                patch.object(ui.GLib, 'idle_add') as later:
+            for full, look in (True, None), (False, 'Warm'):
+                app.session.full, app.options['filter'] = full, look
+                ui.Photo.pull(app, finger, 0, 90)
+                self.assertTrue(app.notice.startswith('No GIF') and not app.pulled)
+            app.options['filter'] = None
+            ui.Photo.pull(app, finger, 0, 90)
+            self.assertTrue(app.pulled and app.gif and app.mode == 'processing' and 'hflip,vflip' in app.gif.looks)
+            ui.Photo.let_go(app)
+            for _ in range(100):
+                if later.called:
+                    break
+                time.sleep(.01)
+        self.assertIsNone(app.gif)
+        self.assertEqual(later.call_args[0], (app.saved, None))         # no picture came
+        app.session.hold.assert_called_once()
+        app.session.release.assert_called_once()
 
     def test_auxiliary_tap_restarts_only_before_press(self):
         import a52_photo as ui

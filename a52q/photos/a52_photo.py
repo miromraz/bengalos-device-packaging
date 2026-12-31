@@ -25,7 +25,9 @@ if SESSION:
     import beauty
     import filters
     import finder
+    import gif
     import level
+    import mark
     import my_filter
     import photo_session
     import place
@@ -163,18 +165,19 @@ class Photo(Gtk.Application):
         self.where = place.Place(lambda text: setattr(self, 'notice', text)) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, flash=0, heif=False, filter=None, strength=10,
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, words='', pull='burst', flash=0, heif=False, filter=None, strength=10,
                             nights=0)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
             self.used = None, 0
         self.pages = scan.Reader(lambda corners: GLib.idle_add(self.show_page, corners)) if SESSION and (scan.ROOT / 'h/docscan').is_file() else None
+        self.gif = None         # one that is being made
         self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if SESSION and (scene.ROOT / 'h/hand').is_file() else None
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
         self.held = None
         self.dishes = scene.Dish(lambda *found: GLib.idle_add(self.show_dish, *found)) if SESSION and (scene.ROOT / 'h/food').is_file() else None
         if SESSION:
-            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm) if reader]
+            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm, self.gif) if reader]
         self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
         if self.beauty:
             self.options.update(beauty.STOCK)
@@ -185,7 +188,8 @@ class Photo(Gtk.Application):
                                     pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False,
                                     group=stored.get('group') is not False, hdr=stored.get('hdr') is not False,
                                     mirror=stored.get('mirror') is True, place=stored.get('place') is True, palm=stored.get('palm') is not False,
-                                    mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))), heif=stored.get('heif') is True,
+                                    mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
+                                    words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst', heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
@@ -359,7 +363,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, format, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -384,6 +388,7 @@ class Photo(Gtk.Application):
                 ('mark', 'Watermark', (0, 1, 2, 3), ['Off', 'A52', 'Date', 'Both']),
                 ('corner', 'Its place', (0, .5, 1), ['Left', 'Middle', 'Right']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
+                ('pull', 'Pull the shutter', ('burst', 'gif'), ['Burst', 'GIF']),
                 ('heif', 'Format', (False, True), ['JPEG', 'HEIF'])):
             keys = Gtk.Box(homogeneous=True)
             keys.add_css_class('linked')
@@ -396,6 +401,10 @@ class Photo(Gtk.Application):
                 keys.append(key)
                 self.option_keys[name, value] = key
             add(title, keys)
+        self.words = Gtk.Entry(text=self.options['words'], placeholder_text=mark.NAME, max_length=mark.LONGEST, width_chars=8, hexpand=True)
+        self.words.update_property([Gtk.AccessibleProperty.LABEL], ['Text of the watermark'])
+        self.words.connect('changed', lambda entry: (self.keep_options(dict(words=entry.get_text().strip())), self.pose()))
+        add('Its text', self.words)
         names = self.filter_names = [None, *filters.names()]
         if names[1:]:
             self.filter = Gtk.DropDown.new_from_strings(['None', *names[1:]])
@@ -435,7 +444,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, format, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -453,6 +462,7 @@ class Photo(Gtk.Application):
                 self.lights_up(mode) and lens in ('main', 'front'))
         for side in 0, .5, 1:
             self.option_keys['corner', side].set_sensitive(self.options['mark'])
+        self.words.set_sensitive(self.options['mark'] & 1)
 
     def lights_up(self, mode):
         """In Pro the 3A library measures the flash, so exposure has to be automatic."""
@@ -500,7 +510,8 @@ class Photo(Gtk.Application):
         """What the next photo gets besides its look: how the phone is held and where, and two of the choices"""
         if self.session:
             self.session.turn, self.session.mirror, self.session.place = self.hold.turn, self.options['mirror'], self.where
-            self.session.mark = (self.options['mark'] & 1, self.options['mark'] & 2, self.options['corner']) if self.options['mark'] else None
+            kind = self.options['mark']
+            self.session.mark = (kind & 1 and (self.options['words'] or mark.NAME), kind & 2, self.options['corner']) if kind else None
             self.session.hdr = self.options['hdr'] and self.capture_mode != 'food'      # as on stock
         for helper in filter(None, (self.beauty, self.scenes, self.palm)):
             helper.turn = self.hold.turn
@@ -847,24 +858,37 @@ class Photo(Gtk.Application):
         self.zoom_bar.set(zoom)
 
     def pull(self, gesture, _x, y):
-        """As in Samsung's app: the shutter button pulled down and held takes a burst."""
+        """As in Samsung's app: the shutter button pulled down and held takes a burst or makes a GIF."""
         if self.pulled or y < PULL or self.mode != 'preview' or self.timer or not self.fresh() or \
                 self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
             return
         path, look = destination(self.camera, self.capture_mode), self.look()
         look = getattr(look, 'then', look)              # as on stock without beauty
-        if self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
+        moving = self.options['pull'] == 'gif'
+        if moving and (self.session.full or self.options['filter']):
+            self.notice = 'No GIF with ' + ('this many megapixels' if self.session.full else 'a filter')
+            return
+        if moving:
+            word, mirrored = photo_session.upright(self.session.core['CAMERAS'][self.camera][5], self.camera,
+                                                   dict(turn=self.session.turn, mirror=self.session.mirror))
+            self.session.details, self.session.note = {}, None
+            self.gif = gif.Gif(path.with_suffix('.gif'), self.finder.size, word, mirrored)
+        if moving or self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
             self.pulled = True
             self.mode = 'processing'
             self.controls(False)
             self.shutter.set_sensitive(True)        # else the finger is lost
             self.review.set_sensitive(False)
-            self.status.set_text('Taking photos until you let go')
+            self.status.set_text('Making a GIF until you let go' if moving else 'Taking photos until you let go')
 
     def let_go(self, *_):
         if self.pulled:
-            self.session.release()
+            if self.gif:
+                moving, self.gif = self.gif, None
+                threading.Thread(target=lambda: GLib.idle_add(self.saved, moving.finish())).start()
+            else:
+                self.session.release()
             if self.mode == 'processing':
                 self.shutter.set_sensitive(False)
                 self.shutter.set_label('Saving…')
@@ -1222,7 +1246,9 @@ class Photo(Gtk.Application):
                 if self.session and 'received' in self.session.details:
                     self.light(False)
                 if self.pulled:
-                    self.shutter.set_label(str(self.session.count))
+                    self.shutter.set_label(str((self.gif or self.session).count))
+                    if self.gif and self.gif.count == gif.LIMIT:
+                        self.let_go()
                 return True
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)

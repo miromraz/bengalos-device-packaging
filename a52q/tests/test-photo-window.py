@@ -36,6 +36,7 @@ expose like the first, as far as the camera can.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
+gif: the shutter pulled down for 2 s with Main and Front, set to make a GIF, then a usual photo.
 palm: Front with an open palm in view, which has to take a selfie after 2 s, then with Show palm switched off, when nothing may happen
 for 4 s. A52_PORTRAIT is then a picture of a palm.
 ev: Main as it is, at -1 EV and as it is again, in steady light, where Auto HDR should take HDR photos.
@@ -61,8 +62,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -144,7 +145,9 @@ if heif:
 auto = sys.argv[1] == 'auto'
 if auto:
     plan = [('wide', None)] * 2 + [('main', 'photo')] * 2
-palm, biased, tagged = (sys.argv[1] == name for name in ('palm', 'ev', 'place'))
+palm, biased, tagged, moving = (sys.argv[1] == name for name in ('palm', 'ev', 'place', 'gif'))
+if moving:
+    plan, bursts = [('main', 'photo'), ('front', 'photo'), ('main', 'photo')], (0, 1)
 if palm:
     plan = [('front', 'photo')] * 2
 if biased:
@@ -443,7 +446,7 @@ def off(corners):
 
 
 def files():
-    return {*folder.glob('*.jpg'), *folder.glob('*.heic')}
+    return {*folder.glob('*.jpg'), *folder.glob('*.heic'), *folder.glob('*.gif')}
 
 
 def dark_rate():
@@ -461,7 +464,14 @@ def finish(new):
     good = len(new) == 1
     size = 'nothing saved'
     burst = len(results) in bursts and sorted(new)
-    if burst:
+    if burst and moving:
+        size = subprocess.check_output(['ffprobe', '-v', 'error', '-count_frames', '-show_entries', 'stream=width,height,nb_read_frames',
+                                        '-of', 'csv=p=0', burst[0]], text=True, timeout=12).strip()
+        width, height, pictures = map(int, size.split(','))
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        good = good and burst[0].suffix == '.gif' and (width, height) == (480, 640) and 9 <= pictures <= 12 and app.review.path == burst[0]
+        size = f'GIF {size}, {burst[0].stat().st_size >> 10} KB, mean {sum(saved(burst[0])[:768]) / 768:.0f}, {rate} per s before'
+    elif burst:
         means = [sum(saved(f)) / 768 for f in burst]
         sizes = {subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f],
                                          text=True, timeout=12).strip() for f in burst}
@@ -800,16 +810,20 @@ def drive():
             app.option_keys['hdr', not len(results) % 2].set_active(True)
             hold[0] = time.monotonic()
             return True
-        if (palm or biased or tagged) and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+        if (palm or biased or tagged or moving and not results) and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0] = len(results)
             if palm:
                 app.option_keys['palm', not results].set_active(True)
+            elif moving:
+                app.option_keys['pull', 'gif'].set_active(True)
             elif biased:
                 assert app.ev_bar.get_visible()
                 app.bias.set_selected(photo.pro.EV.index(-1 if len(results) == 1 else 0))
             else:
                 app.option_keys['place', True].set_active(True)
                 app.option_keys['mark', 3].set_active(True)
+                app.words.set_text('Linux on the A52')
+                assert app.session.mark == ('Linux on the A52', 2, 0) and app.words.get_sensitive()
             hold[0] = base['chosen'] = time.monotonic()
             return True
         if palm and not results and app.mode == 'preview' and 'chosen' in base:
@@ -933,7 +947,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':

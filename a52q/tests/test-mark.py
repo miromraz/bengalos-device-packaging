@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'photos'))
 import mark
 
 when = datetime(2026, 12, 31, 9, 5)
-lines = mark.words(True, True, when)
-assert lines[0] == 'Galaxy A52' and lines[1].startswith('31 ') and lines[1].endswith(' 2026 09:05') and not mark.words(False, False, when)
+lines = mark.words(mark.NAME, True, when)
+assert lines[0] == 'Galaxy A52' and lines[1].startswith('31 ') and lines[1].endswith(' 2026 09:05') and not mark.words(None, False, when)
 w, h = 640, 480
 with tempfile.TemporaryDirectory() as folder:
     file = Path(folder) / 'still.bin'
