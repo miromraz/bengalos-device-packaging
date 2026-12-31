@@ -12,6 +12,7 @@ import sys
 ROOT = Path.home() / '.local/lib/a52-sound/root'
 BOX = ['bwrap', '--unshare-all', '--ro-bind', ROOT, '/', '--dev', '/dev', '--proc', '/proc', '--clearenv', '/h/sound']
 LATE = 20_500_000       # ns from a sound to the same sound in the answer
+CODER = 33_333_333      # ns: voaacenc puts 1600 samples in front of the first sound and does not say so
 FRAME = 4               # bytes
 
 
@@ -25,20 +26,25 @@ class Voice:
 
     def __init__(self, pipe, bind):
         ptr = c.c_void_p
-        queue = bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'microphone') if (ROOT / 'h/sound').is_file() else None
+        queue = bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'microphone')
         if not queue:
             return
+        pad, box = bind('element_get_static_pad', ptr, ptr, c.c_char_p)(queue, b'src'), (ROOT / 'h/sound').is_file()
+        bind('pad_set_offset', None, ptr, c.c_int64)(pad, -CODER - LATE * box)
+        if box:
+            self.open(pad, bind)
+        for thing in pad, queue:
+            bind('object_unref', None, ptr)(thing)
+
+    def open(self, pad, bind):
+        ptr = c.c_void_p
         self.size = bind('buffer_get_size', c.c_size_t, ptr)
         self.extract = bind('buffer_extract', c.c_size_t, ptr, c.c_size_t, ptr, c.c_size_t)
         self.fill = bind('buffer_fill', c.c_size_t, ptr, c.c_size_t, c.c_char_p, c.c_size_t)
         self.own = bind('mini_object_make_writable', ptr, ptr)
         self.process = subprocess.Popen(BOX, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.call = c.CFUNCTYPE(c.c_int, ptr, c.POINTER(Info), ptr)(self.change)
-        pad = bind('element_get_static_pad', ptr, ptr, c.c_char_p)(queue, b'src')
         bind('pad_add_probe', c.c_ulong, ptr, c.c_int, ptr, ptr, ptr)(pad, 16, c.cast(self.call, ptr), None, None)    # every buffer
-        bind('pad_set_offset', None, ptr, c.c_int64)(pad, -LATE)
-        for thing in pad, queue:
-            bind('object_unref', None, ptr)(thing)
 
     def change(self, _pad, info, _data):
         if self.process:
