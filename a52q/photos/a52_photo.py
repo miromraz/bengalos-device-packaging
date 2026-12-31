@@ -244,6 +244,7 @@ class Photo(Gtk.Application):
         if self.window:
             self.window.present()
             return
+        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)      # as on stock: a white one colours selfies
         self.window = Gtk.ApplicationWindow(application=self, title='A52 Photo')
         self.window.set_default_size(360, 640)
         self.window.connect('close-request', self.close)

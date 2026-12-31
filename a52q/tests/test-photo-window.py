@@ -991,6 +991,7 @@ def drive():
             assert (app.camera, app.capture_mode) == (lens, mode)
             if extra:
                 assert opened == 1      # never with another lens
+                assert app.window.get_color().red > .9, 'a white window lights the face'
                 key, held = app.floating, SimpleNamespace(get_start_point=lambda: (True, 10, 20), set_state=lambda state: None)
                 corner = lambda: key.compute_point(app.window.get_child(), photo.Graphene.Point().init(0, 0))[1]
                 if 'at' not in base:
