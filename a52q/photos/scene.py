@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 The scene optimizer of the stock camera app. Its detector says what is in the viewfinder, and its tone mapping finishes the
-photo for that. It also finishes every HDR photo of the back cameras. Another detector finds the dish in Food mode. Samsung's
-own libraries do all this in a closed box.
+photo for that. It also finishes every HDR photo of the back cameras. Other detectors find the dish in Food mode and an open palm
+in front of a selfie. Samsung's own libraries do all this in a closed box.
 """
 import math
 from pathlib import Path
@@ -16,7 +16,8 @@ import beauty
 
 ROOT = Path.home() / '.local/lib/a52-scene/root'
 TEXT, FLOWER = 2, 4     # the detector's numbers for them
-UPRIGHT = 90            # the camera's pictures lie on their side
+UPRIGHT, SELFIE = 90, 270       # the pictures of the back cameras and of Front lie on their side
+OFTEN = .1              # seconds between two looks for a palm. ponytail: stock looks at every picture it has time for.
 AGAIN, CALM = 1.5, .3   # seconds from one look to the next, as on stock, and how long the picture has to stay the same
 STEP, MOVED = 9973, 8   # every so many pixels, and how much their mean change means a new picture
 FOCUS, LATE = .7, 3     # Food: how long the camera focuses on a touched point, and when the search is given up
@@ -108,6 +109,33 @@ class Dish:
             self.then(spot, *circle(box, spot, width, height))
         except (OSError, struct.error) as error:
             print('food: the circle stays:', error, file=sys.stderr, flush=True)
+            self.off = True
+        finally:
+            self.busy = False
+
+
+class Palm:
+    """look() gets every viewfinder picture of Front, and then() is called from another thread while they show an open palm."""
+    wanted = busy = off = False
+    turn = next = 0
+
+    def __init__(self, then):
+        self.then, self.box = then, beauty.Box(ROOT, '/h/hand')
+
+    def look(self, pixels, width, height, planes):
+        if self.wanted and not self.busy and not self.off and time.monotonic() >= self.next:
+            self.busy, self.next = True, time.monotonic() + OFTEN
+            threading.Thread(target=self.read, args=(pixels, width, height, planes), daemon=True).start()
+
+    def read(self, pixels, width, height, planes):
+        try:
+            with self.box.lock:
+                answer = self.box.ask(struct.pack('<3i', width, height, (SELFIE - self.turn) % 360), beauty.tight(pixels, width, height, planes))
+                palms, *_ = struct.unpack('<5i', answer(20))
+            if palms:
+                self.then()
+        except (OSError, struct.error) as error:
+            print('palm: selfies only with the button:', error, file=sys.stderr, flush=True)
             self.off = True
         finally:
             self.busy = False

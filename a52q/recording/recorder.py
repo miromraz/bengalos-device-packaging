@@ -299,7 +299,7 @@ def video_options(height, codec="h264"):
                 ':matrix_coefficients=6:transfer_characteristics=13:colour_primaries=1')
     return ['-bsf:v', metadata, '-color_range:v', 'pc', '-colorspace:v', 'smpte170m',
             '-color_trc:v', 'iec61966-2-1', '-color_primaries:v', 'bt709',
-            '-movflags', '+faststart'] + (['-tag:v', 'hvc1'] if codec == 'hevc' else [])
+            '-movflags', '+faststart', *video_snap.location()] + (['-tag:v', 'hvc1'] if codec == 'hevc' else [])
 
 
 def rotation(camera, turn):

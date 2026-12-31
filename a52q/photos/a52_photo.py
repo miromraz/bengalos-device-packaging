@@ -28,6 +28,7 @@ if SESSION:
     import level
     import my_filter
     import photo_session
+    import place
     import portrait
     import qr
     import scan
@@ -159,19 +160,21 @@ class Photo(Gtk.Application):
         if SESSION:
             self.finder.level = level.Level()
         self.hold = level.Hold(self.pose) if SESSION else None
+        self.where = place.Place(lambda text: setattr(self, 'notice', text)) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, flash=0, heif=False, filter=None, strength=10,
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, flash=0, heif=False, filter=None, strength=10,
                             nights=0)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
             self.used = None, 0
         self.pages = scan.Reader(lambda corners: GLib.idle_add(self.show_page, corners)) if SESSION and (scan.ROOT / 'h/docscan').is_file() else None
+        self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if SESSION and (scene.ROOT / 'h/hand').is_file() else None
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
         self.held = None
         self.dishes = scene.Dish(lambda *found: GLib.idle_add(self.show_dish, *found)) if SESSION and (scene.ROOT / 'h/food').is_file() else None
         if SESSION:
-            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes) if reader]
+            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm) if reader]
         self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
         if self.beauty:
             self.options.update(beauty.STOCK)
@@ -181,7 +184,8 @@ class Photo(Gtk.Application):
                 self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
                                     pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False,
                                     group=stored.get('group') is not False, hdr=stored.get('hdr') is not False,
-                                    mirror=stored.get('mirror') is True, heif=stored.get('heif') is True,
+                                    mirror=stored.get('mirror') is True, place=stored.get('place') is True, palm=stored.get('palm') is not False,
+                                    mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))), heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
@@ -219,7 +223,7 @@ class Photo(Gtk.Application):
         touch.connect('released', self.aim)
         self.preview.add_controller(touch)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens) if SESSION else Gtk.Box(visible=False)
-        self.status = Gtk.Label(label='Hold upright', wrap=True,
+        self.status = Gtk.Label(label='', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
         self.shutter.set_size_request(192, 56)
@@ -287,7 +291,11 @@ class Photo(Gtk.Application):
             drag.connect('drag-update', self.drag)
             drag.connect('drag-end', self.drop)
             self.preview.add_controller(drag)
-            self.zoom_bar.pinch(self.preview, touch, drag)
+            swipe = Gtk.GestureSwipe()
+            swipe.connect('begin', lambda gesture, finger: setattr(self, 'landed', gesture.get_point(finger)[1:]))
+            swipe.connect('swipe', self.swipe)
+            self.preview.add_controller(swipe)
+            self.zoom_bar.pinch(self.preview, touch, drag, swipe)
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
         self.panel.attach(reset, 2, 0, 1, 2)
@@ -309,6 +317,7 @@ class Photo(Gtk.Application):
         self.panel.attach(tone_row, 0, 2, 3, 1)
         self.select_level()
         self.show_zoom()
+        self.show_exposure()
         for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar, self.status, self.shutter, self.review):
             box.append(widget)
         self.white = Gtk.Box(visible=False)     # the flash of Front
@@ -350,7 +359,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, mirrored selfies, HDR, flash, format, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, format, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -368,8 +377,12 @@ class Photo(Gtk.Application):
                 *([('pages', 'Documents', (False, True, 'auto'), ['Off', 'On', 'Auto'])] if self.pages else []),
                 *([('scenes', 'Scene optimizer', (False, True), ['Off', 'On'])] if self.scenes else []),
                 ('group', 'Wide group selfie', (False, True), ['Off', 'On']),
+                *([('palm', 'Show palm', (False, True), ['Off', 'On'])] if self.palm else []),
                 ('mirror', 'Mirror selfies', (False, True), ['Off', 'On']),
                 ('hdr', 'Auto HDR', (False, True), ['Off', 'On']),
+                ('place', 'Location tags', (False, True), ['Off', 'On']),
+                ('mark', 'Watermark', (0, 1, 2, 3), ['Off', 'A52', 'Date', 'Both']),
+                ('corner', 'Its place', (0, .5, 1), ['Left', 'Middle', 'Right']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
                 ('heif', 'Format', (False, True), ['JPEG', 'HEIF'])):
             keys = Gtk.Box(homogeneous=True)
@@ -422,7 +435,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, mirrored selfies, HDR, flash, format, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, format, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -438,6 +451,8 @@ class Photo(Gtk.Application):
         for value in (0, 1, 2):
             self.option_keys['flash', value].set_sensitive(
                 self.lights_up(mode) and lens in ('main', 'front'))
+        for side in 0, .5, 1:
+            self.option_keys['corner', side].set_sensitive(self.options['mark'])
 
     def lights_up(self, mode):
         """In Pro the 3A library measures the flash, so exposure has to be automatic."""
@@ -471,6 +486,10 @@ class Photo(Gtk.Application):
         self.keep_options({name: value})
         self.cancel()
         self.pose()
+        if name == 'mark':
+            self.show_options()
+        if name == 'place' and self.session:
+            self.where.run(value)
         if self.session and self.session.direct:
             if self.spot and name == 'shape':
                 self.spot = self.point = None
@@ -478,11 +497,12 @@ class Photo(Gtk.Application):
             self.shape()
 
     def pose(self):
-        """What the next photo gets besides its look: how the phone is held, and two of the choices"""
+        """What the next photo gets besides its look: how the phone is held and where, and two of the choices"""
         if self.session:
-            self.session.turn, self.session.mirror = self.hold.turn, self.options['mirror']
+            self.session.turn, self.session.mirror, self.session.place = self.hold.turn, self.options['mirror'], self.where
+            self.session.mark = (self.options['mark'] & 1, self.options['mark'] & 2, self.options['corner']) if self.options['mark'] else None
             self.session.hdr = self.options['hdr'] and self.capture_mode != 'food'      # as on stock
-        for helper in filter(None, (self.beauty, self.scenes)):
+        for helper in filter(None, (self.beauty, self.scenes, self.palm)):
             helper.turn = self.hold.turn
 
     def keep_options(self, changed):
@@ -604,6 +624,7 @@ class Photo(Gtk.Application):
             away = self.distance(place, middle) / (self.dish.size / 2)
             if away < 1.3:
                 self.held = (x, y), (middle[0] - place[0], middle[1] - place[1]) if away < .8 else None
+        self.pulls = bool(self.held)
 
     def drag(self, _gesture, x, y):
         if self.held and self.mode == 'preview':
@@ -698,6 +719,16 @@ class Photo(Gtk.Application):
         self.next_zoom = zoom
         other = ('main', 'photo') if self.zoom_bar.lens == 'wide' else ('wide', None)
         self.lens.set_selected([c[1:] for c in CHOICES].index(other))
+
+    def swipe(self, gesture, fast_x, fast_y):
+        """Up or down changes between the back and Front, with stock's limits: 40 units, and closer to straight than 50 degrees."""
+        x, y = (now - then for now, then in zip(gesture.get_point(gesture.get_last_updated_sequence())[1:], self.landed))
+        if (self.mode != 'preview' or self.pulls or not self.lens.get_sensitive() or max(abs(x), abs(y)) < 40
+                or abs(fast_y) <= max(abs(fast_x), 50) or math.degrees(math.atan2(abs(y), abs(x))) < 50):
+            return
+        choices, other = [c[1:] for c in CHOICES], 'main' if self.camera == 'front' else 'front'
+        same = other, self.capture_mode if self.camera in ('main', 'front') or self.capture_mode else 'photo'
+        self.lens.set_selected(choices.index(same if same in choices else (other, 'photo')))
 
     def strength(self, *_):
         if self.session and self.capture_mode == 'portrait':
@@ -863,11 +894,19 @@ class Photo(Gtk.Application):
         elif self.mode == 'preview' and self.timer:
             self.cancel()
         elif self.mode == 'preview' and self.fresh() and self.options['timer']:
-            self.left = self.options['timer']
-            self.shutter.set_label(f'Cancel · {self.left}')
-            self.timer = GLib.timeout_add(1000, self.tick)
+            self.count(self.options['timer'])
         elif self.mode == 'preview' and self.fresh():
             self.shoot()
+
+    def count(self, seconds):
+        self.left = seconds
+        self.shutter.set_label(f'Cancel · {self.left}')
+        self.timer = GLib.timeout_add(1000, self.tick)
+
+    def wave(self):
+        """Front sees an open palm. As on stock the photo follows after the timer, or after 2 s."""
+        if self.palm.wanted and self.mode == 'preview' and not self.timer and not self.closing and self.shutter.get_sensitive() and self.fresh():
+            self.count(self.options['timer'] or 2)
 
     def shoot(self):
         if self.mode == 'preview':
@@ -961,6 +1000,7 @@ class Photo(Gtk.Application):
             self.shape()
         if self.hold:
             self.hold.run(True)
+            self.where.run(self.options['place'])
         self.pose()
         self.stop = threading.Event()
         self.last = self.frame = None
@@ -1011,7 +1051,7 @@ class Photo(Gtk.Application):
                                 self.beauty.close()
                             if self.pages:
                                 self.pages.scanner.close()
-                            for reader in (self.scenes, self.dishes):
+                            for reader in (self.scenes, self.dishes, self.palm):
                                 if reader:
                                     reader.box.close()
                     if self.session is None:
@@ -1158,6 +1198,9 @@ class Photo(Gtk.Application):
             self.session.group = 'done'
             if self.camera == 'front' and self.zoom_bar.zoom == photo_session.NARROW:
                 self.zoom_bar.set(1)
+        if self.palm:
+            self.palm.wanted = (live and self.options['palm'] and self.mode == 'preview' and not self.timer and self.camera == 'front'
+                                and self.capture_mode in ('photo', 'hdr', 'portrait', None))
         if self.codes:
             self.codes.wanted = self.options['codes'] and searching
             if self.code_bar.get_visible() and (not self.codes.wanted or time.monotonic() > self.code_until):
@@ -1193,16 +1236,16 @@ class Photo(Gtk.Application):
                     fresh = fresh and self.session.settled()
                 self.shutter.set_sensitive(fresh)
                 light = f'Flash {("off", "auto", "on")[self.flash()]}'
-                hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · ' + light
+                hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else light
                 if self.capture_mode == 'panorama':
-                    hint = 'Hold upright · Turn slowly after Start'
+                    hint = 'Turn slowly after Start'
                 if self.capture_mode == 'pro':
                     hint = 'Focus distance is approximate · ' + light
                     if self.tone != pro.Tone():
                         hint = 'Pro tone active · ' + light
                 if self.capture_mode == 'portrait':
                     hint = ('Stay 1 to 1.5 m away · Touch what should be sharp' if self.camera == 'main' else
-                            'Hold upright · Look at the camera')
+                            'Look at the camera')
                 if self.capture_mode == 'food':
                     hint = 'Touch the food · Drag the circle or its edge' if self.finder.circle else 'Hold still · Flash off'
                 if self.camera == 'macro':
@@ -1243,6 +1286,7 @@ class Photo(Gtk.Application):
         self.sweep = None
         if self.hold:
             self.hold.run(False)
+            self.where.run(False)
         self.mode = 'idle'
         self.shutter.set_label('Open camera')
         self.controls(True)

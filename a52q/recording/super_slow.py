@@ -19,6 +19,7 @@ import camera_view
 import filters
 from filters import BYTE, FRAMEBUFFER, R8, RG8, TEXTURE
 import hfr
+import video_snap
 
 WIDTH, HEIGHT, ROWS = 1280, 720, 736      # the camera adds rows for the encoder
 SIZE = WIDTH * ROWS * 3 // 2
@@ -389,7 +390,7 @@ def make(moment, output, progress, rotation):
         '-vf', f'crop={WIDTH}:{HEIGHT}:0:0', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-g', str(PLAYED),
         '-b:v', f'{MEGABITS}M', '-maxrate', f'{MEGABITS}M', '-bufsize', f'{MEGABITS}M',
         '-color_range', 'pc', '-colorspace', 'smpte170m', '-color_trc', 'iec61966-2-1', '-color_primaries', 'bt709',
-        '-movflags', '+faststart', '-f', 'mp4', output], stdin=subprocess.PIPE)
+        '-movflags', '+faststart', *video_snap.location(), '-f', 'mp4', output], stdin=subprocess.PIPE)
     try:
         chip = Between(WIDTH, ROWS)
         done = 0

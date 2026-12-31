@@ -97,6 +97,26 @@ class Photo(unittest.TestCase):
                 self.target.unlink()
                 self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_place(self):
+        when = 1798707600       # 31 December 2026, 09:00 UTC
+        for north, east, height in ((48.8584, 2.2945, 310.25), (-33.8568, -151.2153, None), (0.5, 0, -3)):
+            header = tool['exif'](6, 10_000, 200, place=(north, east, height, when))
+            photo = BytesIO()
+            Image.new('L', (8, 8)).save(photo, 'JPEG')
+            with Image.open(BytesIO(photo.getvalue()[:2] + header + photo.getvalue()[2:])) as jpg:
+                exif = jpg.getexif()
+                self.assertEqual(exif.get_ifd(34665)[34855], 200)
+                found = exif.get_ifd(34853)
+            for value, tag, sign in (north, 1, 'NS'), (east, 3, 'EW'):
+                self.assertEqual(found[tag], sign[value < 0])
+                degrees, minutes, seconds = map(float, found[tag + 1])
+                self.assertAlmostEqual(degrees + minutes / 60 + seconds / 3600, abs(value), 7)
+                self.assertTrue(minutes < 60 and seconds < 60 and degrees == int(degrees))
+            self.assertEqual((found[29], [float(v) for v in found[7]]), ('2026:12:31', [9, 0, 0]))
+            self.assertEqual(6 in found, height is not None)
+            if height is not None:
+                self.assertEqual((float(found[6]), bytes(found[5])), (abs(height), bytes((height < 0,))))
+
     def test_refusals(self):
         with self.assertRaises(ValueError):
             capture('main', self.root / 'raw.bin')

@@ -140,6 +140,8 @@ class Session:
     flash = 0           # 1: if it is dark, 2: always. Main only, the driver measures and fires it as stock does.
     turn = 0            # of the phone to the right, in degrees
     mirror = False      # save what Front sees as the viewfinder shows it
+    place = None        # a Place that tells where the phone is
+    mark = None         # with a watermark: the name, the date, and which corner
     hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
     def __init__(self, camera, mode, settings, complete):
@@ -183,7 +185,8 @@ class Session:
             flash = self.flash if self.camera == 'main' and self.mode in ('photo', 'native', 'pro') else 0
             wish = flash | 4 * (self.hdr and not self.full and self.mode in ('photo', 'native'))
             self.channel.sendall(struct.pack('=2Q', stamp, wish) if wish else struct.pack('=Q', stamp))
-            self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror)
+            self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror,
+                                place=self.place and self.place.now(), mark=self.mark)
             self.request = stamp, datetime.now(), output, tone
             self.busy = True
             return True
@@ -195,7 +198,8 @@ class Session:
                 return False
             self.request = time.monotonic_ns(), tone
             self.note, self.count, self.burst = None, 0, Burst(name)
-            self.details = dict(zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror)
+            self.details = dict(zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror,
+                                place=self.place and self.place.now(), mark=self.mark)
             self.busy = True
             return True
 
@@ -274,9 +278,15 @@ class Session:
                 # offset zero even when the sender left its fd at EOF.
                 (Path(tmp) / 'still.bin').symlink_to(f'/proc/self/fd/{raw.fileno()}')
                 details['validated'] = time.monotonic_ns()
+                words = None
+                if details.get('mark'):
+                    import mark
+                    *what, side = details['mark']
+                    words = mark.words(*what, when), side
                 output = self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, iso, getattr(self.settings, 'ev', None), when, tone, details, raw.fileno(),
-                                     details['zoom'], shape and picture_size(camera, mode, shape, details['zoom']), flash, mirrored)
+                                     details['zoom'], shape and picture_size(camera, mode, shape, details['zoom']), flash, mirrored,
+                                     details.get('place'), words)
                 details['saved'] = time.monotonic_ns()
         return output
 

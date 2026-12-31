@@ -25,6 +25,7 @@ import gyro_record
 import hfr
 import level
 import super_slow
+import place
 import pro
 import recorder
 import single_take
@@ -64,6 +65,8 @@ class Video(Gtk.Application):
         self.finder = self.direct = None
         self.level = level.Level()
         self.hold = level.Hold(lambda: None)
+        self.place = place.Place(lambda text: self.status.set_text(text))
+        recorder.video_snap.position = self.place.now
         self.film = beauty.Film()
         self.smooth = {}        # by lens on the back or Front, as on the stock camera
         self.next_zoom = 1
@@ -701,6 +704,7 @@ class Video(Gtk.Application):
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
         self.hold.run(True)
+        self.place.run(place.wanted())
         self.preview_size = self.preview_key()
         height = self.normal_modes.get(self.resolution.get_selected(), 1080) if recording else self.preview_size
         point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
@@ -849,6 +853,7 @@ class Video(Gtk.Application):
         self.frame = None
         self.level.run(False)
         self.hold.run(False)
+        self.place.run(False)
         if self.finder:
             self.finder.show(None)
             self.finder.spot = None

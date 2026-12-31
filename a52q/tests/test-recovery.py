@@ -125,9 +125,16 @@ with tempfile.TemporaryDirectory(prefix="A52 'test' ") as tmp:
         assert recorder.lies(shown, rotation) and not recorder.lies(shown, rotation + 90), (lens, turn, shown)
         out.unlink()
     print('PASS clips of a phone on its side')
+    with (patch.object(recorder.gst_run, 'run', write),
+          patch.object(recorder.video_snap, 'position', lambda: (48.8584, -12.2945, None, 0))):
+        recorder.record(out, 1080, 1)
+    tags = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format_tags', '-of', 'json', out]))['format']['tags']
+    assert tags['location'].startswith('+48.8584-12.2945') or tags['location'].startswith('+48.8584-012.2945'), tags
+    out.unlink()
     with patch.object(recorder.gst_run, 'run', write):
         recorder.record(out, 1080, 1)
     assert set(folder.iterdir()) == {fixture, out}
+    assert b'loci' not in out.read_bytes()
     out.unlink()
     bad = folder / '.a52-main-1080-live-abcdefgh.mkv'
     bad.symlink_to(fixture)

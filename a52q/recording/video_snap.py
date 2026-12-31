@@ -16,6 +16,7 @@ import time
 RUNTIME = Path(__file__).resolve().parent / 'snap'
 PHOTO = Path.home() / '.local/lib/a52-photo-8bd7283'
 COMMAND = Path.home() / '.local/lib/a52-photo-ui/a52-photo'
+position = lambda: None         # where the phone is, see place.py. For clips and their photos.
 CACHE = Path.home() / '.cache/a52-video'
 REPLY = struct.Struct('=6Q')
 SIZE = 4624 * 3468 * 3 // 2
@@ -91,6 +92,12 @@ def copy_range(src, dest, offset, length):
             raise OSError('short still plane')
         offset += count
         length -= count
+
+
+def location():
+    """What ffmpeg needs to write the position into a clip"""
+    at = position()
+    return ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else []
 
 
 def right(camera, turn):
@@ -190,7 +197,8 @@ class Channel:
                 received = time.monotonic_ns()
                 print(f'SNAP press-to-reply {(received-press)//1000} us')
                 photo = runpy.run_path(str(COMMAND))
-                header = photo['exif']((1, 6, 3, 8)[right(self.camera, turn) // 90], exposure, iso, camera=self.camera, zoom=zoom)
+                header = photo['exif']((1, 6, 3, 8)[right(self.camera, turn) // 90], exposure, iso, camera=self.camera, zoom=zoom,
+                                       place=position())
                 # Centre cuts on even coordinates keep NV12 chroma aligned.
                 base = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
                 with tempfile.TemporaryDirectory(dir=base, prefix='a52-shot-') as tmp:

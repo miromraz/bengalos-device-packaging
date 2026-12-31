@@ -32,7 +32,9 @@ while head := into.read(16):
     if (x, y) != (16, 36): break
     out.write(struct.pack('<4i', *(v * 10 for v in data[:4]))); out.flush()
 '''
-beauty.sandbox = lambda root, program, *numbers: [sys.executable, '-c', FOOD if program == '/h/food' else PROGRAM]
+# A palm when the first pixel is the angle divided by ten.
+HAND = PROGRAM.replace('data[0] * (angle == 90)', 'data[0] == angle // 10')
+beauty.sandbox = lambda root, program, *numbers: [sys.executable, '-c', {'/h/food': FOOD, '/h/hand': HAND}.get(program, PROGRAM)]
 PLANES = 0, 64, 64 * 48, 64
 
 
@@ -63,6 +65,30 @@ def test_detector():
     looks.want(True)
     assert show(2) == 2 and len(asked) == 3, 'looks again after a break'
     assert show(99) == 0 and looks.off, 'goes on without a program'
+    looks.box.close()
+
+
+def test_palm():
+    seen = []
+    looks = scene.Palm(lambda: seen.append(1))
+
+    def show(level):
+        looks.next = 0
+        looks.look(bytes([level]) * (64 * 72) + bytes(500), 64, 48, PLANES)
+        limit = time.monotonic() + 10
+        while looks.busy and time.monotonic() < limit:
+            time.sleep(.01)
+        return len(seen)
+
+    assert show(27) == 0, 'looks without being asked'
+    looks.wanted = True
+    assert show(26) == 0 and show(27) == 1
+    looks.turn = 90             # the phone lies on its side
+    assert show(27) == 1 and show(18) == 2
+    looks.next = time.monotonic() + 100
+    looks.look(bytes(64 * 72), 64, 48, PLANES)
+    assert not looks.busy, 'every picture is too much'
+    assert show(99) == 2 and looks.off, 'only the button is left after a fault'
     looks.box.close()
 
 
@@ -140,6 +166,7 @@ def test_tone():
 
 
 test_detector()
+test_palm()
 test_dish()
 test_tone()
 print('ok')

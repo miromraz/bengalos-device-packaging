@@ -33,6 +33,7 @@ class Buttons(unittest.TestCase):
         app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scenes=None, scanning=None, options=dict(timer=2, flash=0, heif=False))
         app.shoot.side_effect = lambda: ui.Photo.shoot(app)
         app.cancel.side_effect = lambda: ui.Photo.cancel(app)
+        app.count.side_effect = lambda seconds: ui.Photo.count(app, seconds)
         app.session.fallback = False
         app.shutter.get_sensitive.return_value = True
         app.fresh.return_value = True
@@ -47,6 +48,17 @@ class Buttons(unittest.TestCase):
             removed.assert_called_once_with(7)
             self.assertEqual((app.timer, app.mode), (0, 'preview'))
             app.session.press.assert_not_called()
+            app.options['timer'] = 0
+            ui.Photo.wave(app)                      # an open palm: 2 s, and only once
+            self.assertEqual((app.left, app.timer), (2, 7))
+            app.left = 1
+            ui.Photo.wave(app)
+            self.assertEqual(app.left, 1)
+            ui.Photo.tap(app)
+            app.palm.wanted = False
+            ui.Photo.wave(app)
+            self.assertEqual(app.timer, 0)
+            app.options['timer'] = 2
             ui.Photo.tap(app)
             self.assertEqual([ui.Photo.tick(app), ui.Photo.tick(app)], [True, False])
             ui.Photo.tap(app)

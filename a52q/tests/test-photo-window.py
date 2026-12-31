@@ -36,6 +36,10 @@ expose like the first, as far as the camera can.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
+palm: Front with an open palm in view, which has to take a selfie after 2 s, then with Show palm switched off, when nothing may happen
+for 4 s. A52_PORTRAIT is then a picture of a palm.
+ev: Main as it is, at -1 EV and as it is again, in steady light, where Auto HDR should take HDR photos.
+place: Main with location tags and the watermark. Needs Location switched on in the phone's settings. Says nothing about where it is.
 group: Front with a stand-in for the face detector that sees two people: a selfie with the switch off stays narrow, with it on
 the next one has to be wide, a third one that was made narrow by hand stays narrow.
 hint: Main Photo in a dark room, which has to offer Night, then that mode through the button.
@@ -57,8 +61,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -140,6 +144,13 @@ if heif:
 auto = sys.argv[1] == 'auto'
 if auto:
     plan = [('wide', None)] * 2 + [('main', 'photo')] * 2
+palm, biased, tagged = (sys.argv[1] == name for name in ('palm', 'ev', 'place'))
+if palm:
+    plan = [('front', 'photo')] * 2
+if biased:
+    plan = [('main', 'photo')] * 3
+if tagged:
+    plan = [('main', 'photo')]
 hint = sys.argv[1] == 'hint'
 if hint:
     plan = [('main', 'photo'), ('main', 'night')]
@@ -350,6 +361,9 @@ if smooth:
 if codes or pages or scenes or flower or dish:
     code, search = sitter(1440, 1080, False), photo.finder.scan
     photo.finder.scan = lambda _pixels, width, height, _planes: search(code, width, height, (0, 1440, 1440 * 1080, 1440))
+if palm:
+    hand = sitter(1440, 1080, True)
+    photo.finder.scan = lambda _pixels, width, height, _planes: app.palm.look(hand, width, height, (0, 1440, 1440 * 1080, 1440))
 
 
 if dish:
@@ -483,6 +497,26 @@ def finish(new):
             assert struct.pack('<HHIH', 274, 3, 1, (6, 3, 8, 1)[len(results)]) in file.read(400), 'the photo lies wrong'
         good = (details['frames'] >= 6) == (kind in ('0x063', '0x0a2')) and (kind in ('0x063', '0x0a2')) in ((wanted, False) if lens == 'main' else (wanted,))
         size += f' Auto HDR {"on" if wanted else "off"}, kind {kind} of {details["frames"]} at lux {details["lux"]:.0f}, DRC {details["drc"]:.2f}, mean {sum(saved(output)) / 768:.0f}'
+    if palm and good:
+        good = bool(results) or 1.5 < shot[0] + seconds - base['waved'] and base['left'] == 2
+        size += ' by the button' if results else f' by the palm, seen {base["waved"] - base["chosen"]:.2f} s after the choice'
+    if biased and good:
+        details = app.session.details
+        shown[0] = 2.2 * math.log2(sum(saved(output)) / 768)
+        base.setdefault('ev', shown[0])
+        good = (-1.6 < shown[0] - base['ev'] < -.4 if len(results) == 1 else abs(shown[0] - base['ev']) < .3)
+        size += f' at {photo.pro.EV[app.bias.get_selected()]:+g} EV, kind {details["kind"]} of {details["frames"]} at lux {details["lux"]:.0f}, DRC {details["drc"]:.2f}, {shown[0] - base["ev"]:+.2f} EV in the photo'
+    if tagged and good:
+        with open(output, 'rb') as file:
+            head = file.read(4000)
+        good = struct.pack('<HHI', 34853, 4, 1) in head
+        size += f', location {"in" if good else "not in"} the photo, found {base["found"]:.0f} s after the choice'
+        # White letters on what is above them
+        rows = [subprocess.check_output(['ffmpeg', '-v', 'error', '-i', output, '-vf', f'crop=1000:270:200:{4624 - up},format=gray', '-f', 'rawvideo', '-'],
+                                        timeout=20) for up in (480, 800)]
+        white, above = (sum(v > 240 for v in row) / len(row) for row in rows)
+        good = good and white > above + .05
+        size += f', white {white:.0%} where the watermark is, {above:.0%} above it'
     if full:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = good and rate >= min(14, dark_rate()) and not app.session.fallback
@@ -766,6 +800,27 @@ def drive():
             app.option_keys['hdr', not len(results) % 2].set_active(True)
             hold[0] = time.monotonic()
             return True
+        if (palm or biased or tagged) and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            if palm:
+                app.option_keys['palm', not results].set_active(True)
+            elif biased:
+                assert app.ev_bar.get_visible()
+                app.bias.set_selected(photo.pro.EV.index(-1 if len(results) == 1 else 0))
+            else:
+                app.option_keys['place', True].set_active(True)
+                app.option_keys['mark', 3].set_active(True)
+            hold[0] = base['chosen'] = time.monotonic()
+            return True
+        if palm and not results and app.mode == 'preview' and 'chosen' in base:
+            if app.timer:
+                base['waved'], base['left'] = time.monotonic(), app.left
+                shot = time.monotonic(), files()
+            return True
+        if tagged and app.mode == 'preview' and 'chosen' in base:
+            if not app.where.now():
+                return True
+            base.setdefault('found', time.monotonic() - base['chosen'])
         if smooth and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0] = len(results)
             app.show_options()
@@ -878,7 +933,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':

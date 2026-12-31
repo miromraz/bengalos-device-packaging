@@ -52,7 +52,7 @@ def drive():
         elif step == 'photo' and app.shutter.get_sensitive() and time.monotonic() - app.first > 3:
             app.button.emit('clicked')
             step = 'stop'
-        elif step == 'stop' and app.mode == 'idle':
+        elif step == 'stop' and app.mode in ('idle', 'preview') and not getattr(app, 'saving', False):      # parfocal keeps the preview
             check(right)
             done, step = done + 1, 'open'
             if done == len(PLAN):
