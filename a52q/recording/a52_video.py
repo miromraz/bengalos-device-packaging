@@ -2,6 +2,7 @@
 """Portrait video recorder for the Galaxy A52 4G."""
 from datetime import datetime
 import errno
+import os
 from pathlib import Path
 import threading
 import time
@@ -33,6 +34,7 @@ except ValueError:
     PRO = None
 # The stock camera's steps. Its shutter is never open for longer than a picture of the video.
 SPEEDS = 30, 45, 50, 60, 90, 125, 180, 250, 350, 500, 750, 1000, 1500, 2000, 3000, 4000
+LAMP = Path('/sys/class/leds/white:torch/brightness')
 ISO = 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800
 
 
@@ -53,6 +55,7 @@ class Video(Gtk.Application):
         self.film = beauty.Film()
         self.smooth = {}        # by lens on the back or Front, as on the stock camera
         self.next_zoom = 1
+        self.lit = False
 
     def do_activate(self):
         if self.window:
@@ -123,6 +126,11 @@ class Video(Gtk.Application):
                                    visible=(beauty.ROOT / 'system/vendor').is_dir())
         self.face.update_property([Gtk.AccessibleProperty.LABEL], ['Smoother skin'])
         formats.append(self.face)
+        self.lamp = Gtk.ToggleButton(icon_name='display-brightness-symbolic', tooltip_text='Lamp while recording',
+                                     visible=os.access(LAMP, os.W_OK))
+        self.lamp.update_property([Gtk.AccessibleProperty.LABEL], ['Lamp while recording'])
+        self.lamp.connect('toggled', self.shine)
+        formats.append(self.lamp)
         self.reset = Gtk.Button(label='Reset')
         self.reset.connect('clicked', self.reset_pro)
         formats.append(self.reset)
@@ -396,6 +404,16 @@ class Video(Gtk.Application):
         self.pro.set_sensitive(enabled and not (self.take.get_active() or self.gyro or self.fps))
         self.balance.set_sensitive((enabled or self.manual) and main and not self.gyro and not self.fps)
         self.show_pro()
+        self.lamp.set_sensitive(self.lens in ('main', 'macro') and self.hyperlapse != 'night')
+        self.shine()
+
+    def shine(self, source=None):
+        """The lamp is on while recording, as on the stock camera, and as bright as before a flash photo."""
+        # ponytail: if the app is killed, the lamp stays on until the Torch tile switches it off
+        on = source is not False and self.mode == 'recording' and self.lamp.get_active() and self.lamp.get_sensitive()
+        if on != self.lit:
+            self.lit = on
+            LAMP.write_text('8' if on else '0')
 
     @property
     def manual(self):
@@ -762,6 +780,7 @@ class Video(Gtk.Application):
             if isinstance(direct, super_slow.Moment):
                 recorder.configure()
                 super_slow.run(recorder.MAIN, direct)
+                GLib.idle_add(self.shine, False)
                 if direct.pressed.is_set():
                     output = self.destination()
                     super_slow.save(direct, output, lambda part: GLib.idle_add(
