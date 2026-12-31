@@ -66,6 +66,11 @@ def selected_frames(data, count):
     return len(choices)
 
 
+def longest(camera='main'):
+    """Seconds. Recorders from before 31 December 2026 stop after a minute."""
+    return 8 * 3600 if (SUPER if camera == 'wide' else HELPER).with_name('long-v1').is_file() else 60
+
+
 def target_frames(seconds, on_frame, hyperlapse):
     # Only ordinary CLI video needs two extra frames for audio trimming.
     return seconds * 30 + (0 if on_frame or hyperlapse else 2)
@@ -150,7 +155,7 @@ def capture(raw, seconds, on_frame, stop, hyperlapse=False, camera='main'):
     packets = json.loads(sp.check_output([
         'ffprobe', '-v', 'error', '-f', 'matroska', '-protocol_whitelist', 'file',
         '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'json',
-        raw.name], timeout=10))['packets']
+        raw.name], timeout=10 + len(pts) // 1000))['packets']
     if len(packets) != len(pts):
         raise ValueError('Encoder dropped gyro frames')
     error = max(abs(float(p['pts_time']) - t) for p, t in zip(packets, pts))

@@ -45,7 +45,7 @@ def mock_source(height, point=None, *, camera='main'):
 
 def mock_record(output, height, seconds, *, on_frame, stop, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False):
     assert fps is None
-    assert seconds == 60 and stabilize == gyro and hyperlapse == lapse
+    assert seconds is None and stabilize == gyro and hyperlapse == lapse
     if stabilize:
         assert (height, point, camera) == (1080, None, 'main')
         on_frame(bytes(144 * 256 * 3))

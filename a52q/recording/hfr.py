@@ -200,8 +200,6 @@ def capture(raw, desc, fps, seconds, on_frame, stop, front=False):
 
 def check_times(fps, pts, packets, stamps, finished):
     playback = MODES[fps][1]
-    if len(pts) > fps * 60:
-        raise ValueError('High-speed capture too long')
     if finished:
         for i, (t, p) in enumerate(zip(pts, packets)):
             if abs(t - i/playback) > .000001 or abs(float(p['duration_time']) - 1/playback) > .000001:

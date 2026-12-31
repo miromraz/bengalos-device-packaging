@@ -564,7 +564,7 @@ class Video(Gtk.Application):
             self.status.set_text('Super slow · 720p · 0.4 seconds, 32× slower · Silent\nNeeds good light.')
             return
         if self.fps:
-            self.status.set_text(self.fast_label + ' · Up to 60 seconds\n'
+            self.status.set_text(self.fast_label + '\n'
                                  'High speeds use Auto. Photos and gyro are off.')
             return
         if self.take.get_active():
@@ -575,7 +575,7 @@ class Video(Gtk.Application):
             mode = ('Experimental 1080p gyro' if self.lens == 'main' else 'Super Steady') + ' during recording · '
         if self.hyperlapse:
             mode = f'{self.lapse_label} · 1080p · '
-        self.status.set_text(mode + 'Microphone off · Up to 60 seconds')
+        self.status.set_text(mode + 'Microphone off')
 
     def change_camera(self, *_):
         self.resolution.set_model(Gtk.StringList.new(self.modes()))
@@ -756,7 +756,7 @@ class Video(Gtk.Application):
             if self.photo_note:
                 detail += ' · ' + self.photo_note
             self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  {detail}')
-            if elapsed >= (10 if self.take.get_active() else 60):
+            if self.take.get_active() and elapsed >= 10:
                 self.halt()
         return True
 
@@ -789,7 +789,7 @@ class Video(Gtk.Application):
                         self.status.set_text, f'Making the slow motion… {part:.0%}'))
             elif recording:
                 output = self.destination()
-                saved = recorder.record(output, height, 10 if take else 60, on_frame=direct or frame, stop=self.stop,
+                saved = recorder.record(output, height, 10 if take else None, on_frame=direct or frame, stop=self.stop,
                                         point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse,
                                         shots=self.shots, fps=fps, hevc=hevc)
                 if saved is False:

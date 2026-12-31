@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Camera startup cancellation. All GStreamer pipelines use synthetic video."""
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -52,6 +53,26 @@ class Stop(unittest.TestCase):
             publish.assert_not_called()
             self.assertIs(result, False)
             self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_length(self):
+        """Without a length a clip may fill the storage, up to twice its size and a reserve."""
+        given = []
+
+        def run(_pipe, seconds, **_):
+            given.append(seconds)
+            return False
+
+        room = shutil.disk_usage(self.directory)
+        with patch.object(gst_run, 'run', run), patch.object(shutil, 'disk_usage') as disk:
+            for free, height, seconds in (10**10, 1080, 1988), (10**10, 2160, 618), (10**11, 'full', 16656):
+                disk.return_value = room._replace(free=free)
+                self.assertIs(recorder.record(self.output, height, stop=self.stop), False)
+                self.assertEqual(given.pop(), seconds + 5)
+            disk.return_value = room._replace(free=10**8)
+            with self.assertRaisesRegex(OSError, 'Insufficient space'):
+                recorder.record(self.output, 1080, stop=self.stop)
+        with self.assertRaisesRegex(ValueError, '1 to 60'):
+            recorder.record(self.output, 1080)      # nothing could end it
 
     def test_shutter_immediately_before_stop(self):
         results = []

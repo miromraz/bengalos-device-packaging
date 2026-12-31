@@ -273,8 +273,7 @@ def probe(path, *, silent=False, fps=None, stamps=None):
             raise ValueError('Non-increasing presentation times')
         if fps and stream is video:
             hfr.check_times(fps, pts, packets, stamps, path.endswith('.mp4'))
-        if silent and (not 8 <= len(pts) <= 450 or any(
-                not abs(t - i / 30) <= .0011 for i, t in enumerate(pts))):
+        if silent and (len(pts) < 8 or any(not abs(t - i / 30) <= .0011 for i, t in enumerate(pts))):
             raise ValueError('Unexpected Hyperlapse timeline')
         if path.endswith('.mp4'):
             dts = [float(p['dts_time']) for p in packets]
@@ -512,9 +511,10 @@ def recover(capture, output):
         publish(raw, output, height if height == 'full' else int(height), length, camera)
 
 
-def record(output, height, seconds, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False):
+def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False):
+    """Without a length it goes on until 'stop', or until the storage is nearly full."""
     output = check_output(output)
-    if not 1 <= seconds <= 60:
+    if not (stop if seconds is None else 1 <= seconds <= 60):
         raise ValueError('Choose 1 to 60 seconds')
     if hevc and (stabilize or hyperlapse or camera == 'macro'):
         raise ValueError('HEVC unavailable for this mode')
@@ -549,8 +549,11 @@ def record(output, height, seconds, *, on_frame=None, stop=None, point=None, cam
     budget = 16_000_000 if height == 2160 else 6_000_000 if height == 'full' else 5_000_000
     if fps:
         budget = hfr.MODES[fps][-1]
-    if shutil.disk_usage(output.parent).free < (seconds + 5) * budget + 32_000_000:
+    fits = (shutil.disk_usage(output.parent).free - 32_000_000) // budget - 5
+    if fits < (seconds or 10):
         raise OSError('Insufficient space for capture and remux')
+    if seconds is None:
+        seconds = min(fits, gyro_record.longest(camera)) if stabilize else fits
     if fps:
         desc = hfr.pipeline(sensor, fps, seconds * fps, preview(camera) if on_frame else None, AUDIO,
                             hevc)
