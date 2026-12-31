@@ -40,6 +40,7 @@ except ValueError:
 # The stock camera's steps. Its shutter is never open for longer than a picture of the video.
 SPEEDS = pro.SPEEDS[pro.SPEEDS.index('1/30'):]
 LAMP = Path('/sys/class/leds/white:torch/brightness')
+LENGTHS = [0, 10, 30, 60, 120, 180, 300]  # minutes of a Hyperlapse, 0 without an end
 
 
 def photo_option(name, usual=False):
@@ -151,6 +152,10 @@ class Video(Gtk.Application):
         self.lamp.update_property([Gtk.AccessibleProperty.LABEL], ['Lamp while recording'])
         self.lamp.connect('toggled', self.shine)
         formats.append(self.lamp)
+        self.length = Gtk.DropDown.new_from_strings(['∞'] + [f'{m} min' for m in LENGTHS[1:]])
+        self.length.set_tooltip_text('Length of the recording, which then ends by itself')
+        self.length.update_property([Gtk.AccessibleProperty.LABEL], ['Length of the recording'])
+        formats.append(self.length)
         self.reset = Gtk.Button(label='Reset')
         self.reset.connect('clicked', self.reset_pro)
         formats.append(self.reset)
@@ -430,6 +435,8 @@ class Video(Gtk.Application):
         self.balance.set_sensitive((enabled or self.manual) and main and not self.gyro and not self.fps)
         self.show_pro()
         self.lamp.set_sensitive(self.lens in ('main', 'macro') and self.hyperlapse != 'night')
+        self.length.set_visible(bool(self.hyperlapse))
+        self.length.set_sensitive(enabled)
         self.shine()
 
     def shine(self, source=None):
@@ -826,7 +833,8 @@ class Video(Gtk.Application):
             if self.photo_note:
                 detail += ' · ' + self.photo_note
             self.status.set_text(f'●  {int(elapsed)//60:02}:{int(elapsed)%60:02}  ·  {detail}')
-            if self.take.get_active() and elapsed >= 10:
+            limit = 10 if self.take.get_active() else LENGTHS[self.length.get_selected()] * 60 if self.hyperlapse else 0
+            if limit and elapsed >= limit:
                 self.halt()
         return True
 

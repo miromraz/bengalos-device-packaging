@@ -1,4 +1,4 @@
-"""test-video-lapse.py APP OUT: Hyperlapse of A52 Video on the phone's selfie and ultra-wide cameras, then a Single Take on the selfie camera."""
+"""test-video-lapse.py APP OUT: Hyperlapse of A52 Video on the phone's selfie and ultra-wide cameras, the last one with a set length, then a Single Take on the selfie camera."""
 import json
 from pathlib import Path
 import subprocess
@@ -46,17 +46,19 @@ def drive():
             app.take.set_active(speed == 'take')
             if speed != 'take':
                 app.resolution.set_selected({mode: n for n, mode in app.lapse_modes.items()}[speed])
+            app.length.set_selected(speed == 'x64')
             if app.mode == 'idle':
                 app.button.emit('clicked')
             step = 'preview'
         elif step == 'preview' and app.mode == 'preview' and ready and app.lens == lens and app.button.get_sensitive():
             assert app.hyperlapse == (speed != 'take' and speed) and app.take.get_active() == (speed == 'take') and not app.gyro
+            assert app.length.get_visible() == (speed != 'take')
             app.button.emit('clicked')
             step = 'record'
         elif step == 'record' and app.mode == 'recording' and app.first and time.monotonic() - app.first > SECONDS:
             print(app.status.get_text(), flush=True)
             taken = time.monotonic() - app.first
-            if speed != 'take':                       # which ends by itself
+            if speed not in ('x64', 'take'):          # which end by themselves
                 app.button.emit('clicked')
             step = 'stop'
         elif step == 'stop' and app.mode in ('idle', 'preview') and app.last_clip and app.last_clip.exists() and not getattr(app, 'saving', False):
@@ -75,6 +77,7 @@ def drive():
     return True
 
 
+a52_video.LENGTHS[1] = SECONDS / 60 + .01
 a52_video.pictures = lambda: out
 Video.video_folder = lambda self: out
 app = Video()
