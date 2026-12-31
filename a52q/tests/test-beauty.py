@@ -61,6 +61,12 @@ b.close()
 b.front = False
 b.show(bytes(48), W, H, (0, W, W * H, W))
 assert seen[3:5] == ['closed', (W, H, 0, 0)], seen[3:5]
+b.turn = 90       # the phone turned to the right: the engine starts again for heads at the bottom edge
+b.show(bytes(48), W, H, (0, W, W * H, W))
+assert ('closed', (W, H, 0, 3)) == tuple(seen[-4:-2]) and b.side == (0, 3), seen[5:]
+b.front = True
+assert b.side == (1, 3)
+b.front, b.turn = False, 0
 beauty.Live = live
 
 change_photo, beauty.change = beauty.change, lambda root, program, fds, *numbers: seen.append(numbers)
@@ -117,7 +123,7 @@ print('the way of a picture: ok')
 
 if Gtk.init_check():        # without a filter the window gets the picture as it is
     from gi.repository import Gdk
-    b.then, b.live = None, lambda levels, pixels: pixels
+    b.then, b.live, b.began = None, lambda levels, pixels: pixels, b.side
     y, u, v = 120, 100, 150
     texture = b.show(bytes([y] * 64 * 32 + [u, v] * 32 * 16), 64, 32, (0, 64, 64 * 32, 64))
     load = Gdk.TextureDownloader.new(texture)

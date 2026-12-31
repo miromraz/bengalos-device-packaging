@@ -122,13 +122,17 @@ class Beauty(filters.Look):
     front, levels, then = True, STOCK['front'], None
     iso = 200           # publish() of a52-photo tells the photo's
     live = None
+    turn = 0            # of the phone to the right, in degrees
 
     @property
     def side(self):
-        """Front or not, and the edge of the sensor's picture where the heads are: 0 left, 2 right"""
-        return (1, 2) if self.front else (0, 0)
+        """Front or not, and the edge of the sensor's picture where the heads are: left, top, right, bottom"""
+        return (1, (2 + self.turn // 90) % 4) if self.front else (0, -self.turn // 90 % 4)
 
     def show(self, pixels, width, height, planes):
+        if self.live and self.began != self.side:
+            self.close()
+        self.began = self.side
         self.live = self.live or Live(width, height, *self.side)
         pixels = self.live(self.levels, tight(pixels, width, height, planes))
         return (self.then or Plain()).show(pixels, width, height, (0, width, width * height, width))

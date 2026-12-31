@@ -15,6 +15,7 @@ import time
 
 RUNTIME = Path(__file__).resolve().parent / 'snap'
 PHOTO = Path.home() / '.local/lib/a52-photo-8bd7283'
+COMMAND = Path.home() / '.local/lib/a52-photo-ui/a52-photo'
 CACHE = Path.home() / '.cache/a52-video'
 REPLY = struct.Struct('=6Q')
 SIZE = 4624 * 3468 * 3 // 2
@@ -92,6 +93,14 @@ def copy_range(src, dest, offset, length):
         length -= count
 
 
+def right(camera, turn):
+    """
+    How far a camera's picture has to turn right to be upright while the phone itself is turned right by so many degrees.
+    As in Samsung's app the back cameras turn along with the phone, Front against it.
+    """
+    return (270 - turn if camera == 'front' else 90 + turn) % 360
+
+
 class Channel:
     def __init__(self, camera='main', mode=1080):
         self.camera = camera
@@ -147,7 +156,7 @@ class Channel:
         except OSError:
             pass
 
-    def photo(self, zoom=1, look=None):
+    def photo(self, zoom=1, look=None, turn=0):
         if self.press is None:
             return None
         deadline = time.monotonic() + REPLY_TIMEOUT
@@ -166,10 +175,10 @@ class Channel:
                 if press != self.press:
                     continue
                 if self.camera == 'front':
-                    width, rows, orientation = 3264, 2448, 8
+                    width, rows = 3264, 2448
                     visible = {1440: 2448, 'full': 1468}.get(self.mode, 1836)
                 else:
-                    width, rows, orientation = 4624, 3468, 6
+                    width, rows = 4624, 3468
                     visible = 2084 if self.mode == 'full' else 2604
                 columns = visible if self.mode == 1440 else width
                 luma = width * rows
@@ -180,8 +189,8 @@ class Channel:
                     break
                 received = time.monotonic_ns()
                 print(f'SNAP press-to-reply {(received-press)//1000} us')
-                photo = runpy.run_path(str(PHOTO / 'command'))
-                header = photo['exif'](orientation, exposure, iso, camera=self.camera, zoom=zoom)
+                photo = runpy.run_path(str(COMMAND))
+                header = photo['exif']((1, 6, 3, 8)[right(self.camera, turn) // 90], exposure, iso, camera=self.camera, zoom=zoom)
                 # Centre cuts on even coordinates keep NV12 chroma aligned.
                 base = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
                 with tempfile.TemporaryDirectory(dir=base, prefix='a52-shot-') as tmp:

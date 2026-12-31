@@ -46,7 +46,7 @@ def test():
         folder = Path(tmp)
         snap.PHOTO = folder
         os.environ['XDG_RUNTIME_DIR'] = tmp
-        (folder / 'command').symlink_to(root / 'photos/a52-photo')
+        snap.COMMAND = root / 'photos/a52-photo'
         for height, case in [(1080, 'ok'), (2160, 'ok'), (2160, 'slow'), (1080, 'short'), (1080, 'timeout'),
                              (1080, 'failed'), (2160, 'late'), (1080, 'missing')]:
             shots = recorder.VideoPhotos(height, 'main', folder, lambda _: None)

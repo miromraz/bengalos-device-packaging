@@ -87,6 +87,16 @@ def picture_size(camera, mode, shape=SHAPES[0], zoom=NARROW):
     return SIZES[camera, kind][SHAPES.index(shape)]
 
 
+UPRIGHT = 1, 6, 3, 8        # Exif's words for a picture that has to be turned right by 0, 90, 180 and 270 degrees
+
+
+def upright(word, camera, details):
+    """Exif's word for a photo, from the one while the phone is upright, and whether it has to be mirrored first"""
+    turn, mirrored = details.get('turn', 0) // 90, camera == 'front' and details.get('mirror', False)
+    # As in Samsung's app: the back cameras turn along with the phone, Front against it, but not in a mirror.
+    return UPRIGHT[(UPRIGHT.index(word) + (-turn if camera == 'front' and not mirrored else turn)) % 4], mirrored
+
+
 class Burst:
     """Single pictures for as long as the shutter is held, as Samsung's app takes them: from every third frame."""
     LIMIT = 30
@@ -128,6 +138,9 @@ class Session:
     burst = None
     count = 0           # pictures of this burst
     flash = 0           # 1: if it is dark, 2: always. Main only, the driver measures and fires it as stock does.
+    turn = 0            # of the phone to the right, in degrees
+    mirror = False      # save what Front sees as the viewfinder shows it
+    hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
     def __init__(self, camera, mode, settings, complete):
         self.camera, self.mode, self.settings = camera, mode or 'native', settings
@@ -168,8 +181,9 @@ class Session:
                 return False
             stamp = time.monotonic_ns()
             flash = self.flash if self.camera == 'main' and self.mode in ('photo', 'native', 'pro') else 0
-            self.channel.sendall(struct.pack('=2Q', stamp, flash) if flash else struct.pack('=Q', stamp))
-            self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape)
+            wish = flash | 4 * (self.hdr and not self.full and self.mode in ('photo', 'native'))
+            self.channel.sendall(struct.pack('=2Q', stamp, wish) if wish else struct.pack('=Q', stamp))
+            self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror)
             self.request = stamp, datetime.now(), output, tone
             self.busy = True
             return True
@@ -181,7 +195,7 @@ class Session:
                 return False
             self.request = time.monotonic_ns(), tone
             self.note, self.count, self.burst = None, 0, Burst(name)
-            self.details = dict(zoom=self.zoom, shape=self.shape)
+            self.details = dict(zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror)
             self.busy = True
             return True
 
@@ -235,7 +249,7 @@ class Session:
                 exposure, count, measured = self.core['confirm'](shot, camera, *taken, settings)
             except ValueError:
                 # After a failed merge the camera hands over a plainer picture. That beats losing the photo.
-                if not flash and not re.search(r' photo: .*taking (?:one frame|the first|the picture without HDR)', shot.stderr):
+                if not flash and not re.search(r' photo: .*taking (?:one frame|one without|the first|the picture without HDR)', shot.stderr):
                     raise
                 if not flash:
                     self.note = 'Saved without HDR' if 'HDR photo: ' in shot.stderr else 'Saved from a single frame'
@@ -248,7 +262,8 @@ class Session:
 
     def store(self, raw, output, details, exposure, iso, when, tone=None, flash=False):
         camera, mode, shape = self.camera, self.mode, details.get('shape')
-        (w, h), orientation = self.core['size'](camera, mode), self.core['CAMERAS'][camera][5]
+        w, h = self.core['size'](camera, mode)
+        orientation, mirrored = upright(self.core['CAMERAS'][camera][5], camera, details)
         with raw:
             output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if shutil.disk_usage(self.folder).free < w * h * 3:
@@ -261,7 +276,7 @@ class Session:
                 details['validated'] = time.monotonic_ns()
                 output = self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, iso, getattr(self.settings, 'ev', None), when, tone, details, raw.fileno(),
-                                     details['zoom'], shape and picture_size(camera, mode, shape, details['zoom']), flash)
+                                     details['zoom'], shape and picture_size(camera, mode, shape, details['zoom']), flash, mirrored)
                 details['saved'] = time.monotonic_ns()
         return output
 

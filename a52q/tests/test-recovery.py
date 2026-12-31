@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
 
 base = Path(__file__).resolve().parents[1] / 'recording'
@@ -112,6 +113,18 @@ with tempfile.TemporaryDirectory(prefix="A52 'test' ") as tmp:
             recorder.recover(original, out)
             check(original, 90)
         print('PASS recovery after', failure)
+    # The phone on its side: Main then lies on its head or as the sensor does, Front the other way around.
+    for lens, turn, rotation in ('main', 90, 180), ('main', 270, 0), ('front', 90, 180), ('front', 180, -90):
+        with patch.object(recorder.gst_run, 'run', write), patch.object(recorder, 'publish', side_effect=OSError):
+            raises(recorder.InterruptedCapture, recorder.record, out, 1080, None, on_frame=lambda _: None, stop=threading.Event(),
+                   camera=lens, turn=turn)
+        [(_, original, _)] = recorder.pending(folder)
+        recorder.recover(original, out)
+        shown = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream_side_data=rotation',
+                                                    '-of', 'json', out]))['streams'][0]
+        assert recorder.lies(shown, rotation) and not recorder.lies(shown, rotation + 90), (lens, turn, shown)
+        out.unlink()
+    print('PASS clips of a phone on its side')
     with patch.object(recorder.gst_run, 'run', write):
         recorder.record(out, 1080, 1)
     assert set(folder.iterdir()) == {fixture, out}

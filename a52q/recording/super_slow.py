@@ -362,11 +362,11 @@ def steps(times):
     return [MORE * min(4, max(1, round((b - a) * FPS / 1e9))) for a, b in zip(times, times[1:])]
 
 
-def save(moment, output, progress=lambda part: None):
+def save(moment, output, progress=lambda part: None, rotation=-90):
     """The clip of a Moment as an MP4. Takes about as long as the clip."""
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         clip = Path(folder) / 'clip.mp4'
-        count = make(moment, clip, progress)
+        count = make(moment, clip, progress, rotation)
         clip.chmod(0o600)
         with clip.open('rb') as file:
             os.fsync(file.fileno())
@@ -374,7 +374,7 @@ def save(moment, output, progress=lambda part: None):
     return count
 
 
-def make(moment, output, progress):
+def make(moment, output, progress, rotation):
     if not moment.complete:
         raise ValueError('Stopped before the moment was over')
     before, slow, after = list(moment.before), moment.slow, moment.after
@@ -384,7 +384,7 @@ def make(moment, output, progress):
     parts = steps([t for t, _ in slow])
     total = len(before) + sum(parts) + len(after)
     encoder = subprocess.Popen([
-        'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-y', '-noautorotate', '-display_rotation:v:0', '-90', '-f', 'rawvideo',
+        'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-y', '-noautorotate', '-display_rotation:v:0', str(rotation), '-f', 'rawvideo',
         '-pixel_format', 'nv12', '-video_size', f'{WIDTH}x{ROWS}', '-framerate', str(PLAYED), '-color_range', 'pc', '-i', 'pipe:0',
         '-vf', f'crop={WIDTH}:{HEIGHT}:0:0', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-g', str(PLAYED),
         '-b:v', f'{MEGABITS}M', '-maxrate', f'{MEGABITS}M', '-bufsize', f'{MEGABITS}M',

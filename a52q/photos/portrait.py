@@ -244,6 +244,13 @@ class Depth:
 
 
 
+def around(photo, luma):
+    """Turns an NV12 picture in its file by 180 degrees."""
+    with mmap.mmap(photo.fileno(), luma * 3 // 2) as data:
+        data[:luma] = data[:luma][::-1]
+        data[luma:] = memoryview(data[luma:]).cast('H')[::-1].tobytes()
+
+
 def mark(pixels, width, height, spot):
     """A white square around the chosen point of the preview."""
     out, half = bytearray(pixels), 22
@@ -407,16 +414,27 @@ class Front(photo_session.Session):
         super().__init__('front', 'photo', None, complete)
         self.plain = False
         self.level = LEVEL
-        self.live = Live(FRONT_ROOT, '/h/front', 360, 480, 270)     # upright pictures, head up
+        self.live = None
 
     def settled(self):
         return True
 
     def run(self, pipeline, update, stop):
         try:
-            super().run(pipeline, lambda pixels: update(self.live(bytes((self.level,)), pixels)), stop)
+            super().run(pipeline, lambda pixels: update(self.show(pixels)), stop)
         finally:
+            if self.live:
+                self.live.close()
+
+    def show(self, pixels):
+        if self.live and self.began != self.turn:
             self.live.close()
+            self.live = None
+        if not self.live:
+            # The pictures are upright and mirrored if the phone is upright: 270.
+            self.began = self.turn
+            self.live = Live(FRONT_ROOT, '/h/front', 360, 480, (270 - self.began) % 360)
+        return self.live(bytes((self.level,)), pixels)
 
     def press(self, output, tone=None):
         self.tone = tone
@@ -428,8 +446,15 @@ class Front(photo_session.Session):
             self.tone.iso = self.iso
             self.tone.apply_nv12(path, w, h)
         try:
+            turn = self.details.get('turn', 0)
             with open(path, 'r+b') as photo:
-                blur(FRONT_ROOT, '/h/front', (photo.fileno(),), w, h, self.level, 0)     # 0: the phone is held upright
+                if turn == 90:      # the one direction that the program refuses: the picture stands on its head
+                    around(photo, w * h)
+                try:
+                    blur(FRONT_ROOT, '/h/front', (photo.fileno(),), w, h, self.level, 270 if turn == 90 else turn)
+                finally:
+                    if turn == 90:
+                        around(photo, w * h)
             self.plain = False
         except (OSError, subprocess.SubprocessError) as error:
             print('portrait: plain photo:', error, file=sys.stderr, flush=True)

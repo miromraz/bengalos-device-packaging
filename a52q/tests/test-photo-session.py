@@ -283,7 +283,8 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
     def test_failed_merge_keeps_the_photo(self):
         self.session.mode = 'hdr'
         failed = fixtures['HDR'].split('HDR photo: merged in')[0]
-        for error in ('library error 23 after 7 raws, taking the picture without HDR', 'library error 23'):
+        for error in ('library error 23 after 7 raws, taking the picture without HDR', 'library error 23',
+                      'too little free memory, taking one without'):
             with self.subTest(error):
                 self.saved.clear()
                 self.session.note, self.session.details = None, dict(zoom=1)
@@ -402,13 +403,36 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
             with Image.open(path) as image:
                 self.assertEqual(image.size, (640, 480))
 
+    def test_turned(self):
+        """Exif's word for each way to hold the phone, as Samsung's app writes it, and Front in a mirror"""
+        shot = SimpleNamespace(stdout='ExposureTime = 40000\nAnalogueGain = 2.0\nFlash = 1\n', stderr=fixtures['METER'])
+        for camera, mirror, words in ('main', True, (6, 3, 8, 1)), ('front', False, (8, 3, 6, 1)), ('front', True, (8, 1, 6, 3)):
+            for turn, word in enumerate(words):
+                output = self.folder / f'{camera}-{mirror}-{turn}.jpg'
+                self.session.camera, self.session.details = camera, dict(zoom=1, turn=90 * turn, mirror=mirror)
+                raw = tempfile.TemporaryFile(dir=self.folder)
+                raw.write(bytes([200]) * (320 * 60) + bytes([50]) * (320 * 180) + bytes([128]) * (320 * 120))
+                raw.flush()
+                self.session.publish(raw, shot, (time.monotonic_ns(), datetime.now(), output, None))
+                with Image.open(output) as image:
+                    self.assertEqual(image.getexif()[274], word)
+                    # The light rows are the first ones, in a mirror the last ones.
+                    self.assertEqual(image.convert('L').getpixel((160, 20)) > 150, not (mirror and camera == 'front'))
+
     def test_flash(self):
         """Another message for the driver, and one picture without a merge comes back."""
         self.session.ready, self.session.channel = True, Mock()
-        for flash, camera, size in (1, 'main', 16), (2, 'front', 8), (0, 'main', 8):
-            self.session.flash, self.session.camera, self.session.busy = flash, camera, False
+        for flash, hdr, camera, wish in ((1, False, 'main', 1), (2, False, 'front', 0), (0, False, 'main', 0),
+                                         (0, True, 'main', 4), (1, True, 'main', 5), (2, True, 'front', 4)):
+            self.session.flash, self.session.hdr, self.session.camera, self.session.busy = flash, hdr, camera, False
             self.assertTrue(self.session.press(self.output))
-            self.assertEqual(len(self.session.channel.sendall.call_args[0][0]), size)
+            _, *rest = struct.unpack('=2Q' if wish else '=Q', self.session.channel.sendall.call_args[0][0])
+            self.assertEqual(rest, [wish] if wish else [])
+        self.session.mode = 'night'
+        self.session.flash = self.session.busy = 0
+        self.assertTrue(self.session.press(self.output))
+        self.assertEqual(len(self.session.channel.sendall.call_args[0][0]), 8)
+        self.session.mode = 'photo'
         raw = tempfile.TemporaryFile(dir=self.folder)
         raw.write(bytes([128]) * (320 * 240 * 3 // 2))
         raw.flush()

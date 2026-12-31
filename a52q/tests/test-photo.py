@@ -282,8 +282,7 @@ class Photo(unittest.TestCase):
                 tool['confirmed_frames']('hdr', log, 20023)
         with self.assertRaises(ValueError):
             tool['confirmed_frames']('night', HDR.replace('3, gain 3', '2, gain 2'), 20023)
-        with self.assertRaises(ValueError):
-            tool['confirmed_frames']('photo', HDR, 20023)
+        self.assertEqual(tool['confirmed_frames']('photo', HDR, 20023), 6)      # Auto HDR
         for camera, log in (('front', HDR), ('front', LOW_HDR), ('main', FRONT_HDR), ('wide', FRONT_HDR)):
             with self.subTest(camera=camera), self.assertRaises(ValueError):
                 tool['confirmed_frames']('hdr', log, 20023, camera)

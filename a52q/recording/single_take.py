@@ -66,8 +66,8 @@ def rank_photos(rows):
 
 
 def samples_for(video):
-    if (video.width, video.height) != (1080, 1920) or not 1 <= len(video.pts) <= LIMIT:
-        raise ValueError('Expected a short portrait A52 clip')
+    if (video.width, video.height) not in ((1080, 1920), (1920, 1080)) or not 1 <= len(video.pts) <= LIMIT:
+        raise ValueError('Expected a short A52 clip')
     # One sequential decode, without rotation. Rotation is applied when writing
     # the full-size JPEG. Preserve the frame numbers through variable cadence.
     result = subprocess.run([
@@ -121,7 +121,7 @@ def check_replay(path):
     info = json.loads(result.stdout)
     stream, = info['streams']
     packets = info['packets']
-    if ((stream['codec_name'], stream['width'], stream['height']) != ('h264', 1080, 1920)
+    if ((stream['codec_name'], *sorted((stream['width'], stream['height']))) != ('h264', 1080, 1920)
             or any(d.get('rotation', 0) for d in stream.get('side_data_list', []))
             or len(packets) != 135):
         raise ValueError('Unexpected replay format')

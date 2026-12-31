@@ -287,6 +287,13 @@ class Editor(Gtk.Box):
         self.done(output)
 
 
+def turned(corners, turn):
+    """The corners in the picture turned right by so many degrees, from the new top left one on"""
+    for _ in range(turn // 90):
+        corners = [(1 - y, x) for x, y in (*corners[3:], *corners[:3])]
+    return corners
+
+
 def cut(scanner, photo, corners):
     """The page between these corners, straightened, as large as in the photo"""
     whole = GdkPixbuf.Pixbuf.new_from_file(str(photo)).apply_embedded_orientation()

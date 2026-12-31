@@ -8,7 +8,7 @@ import os
 import re
 import subprocess
 
-from gi.repository import Gdk, GLib, Graphene, Gsk
+from gi.repository import Gdk, Gio, GLib, Graphene, Gsk
 
 SENSOR = '/usr/bin/ssccli', '--sensor', 'accelerometer', '--timeout', '86400'
 VALUES = re.compile(rb'X=(\S+) Y=(\S+) Z=(\S+) ')
@@ -37,6 +37,43 @@ def colour(text):
     value = Gdk.RGBA()
     value.parse(text)
     return value
+
+
+class Hold:
+    """How far the phone is turned to the right, in degrees. The desktop's sensor service knows, also while the screen stays upright."""
+    NAME, PATH = 'net.hadess.SensorProxy', '/net/hadess/SensorProxy'
+    TURNS = {'normal': 0, 'left-up': 90, 'bottom-up': 180, 'right-up': 270}
+    turn, service = 0, None
+
+    def __init__(self, changed):
+        self.changed = changed
+
+    def run(self, wanted):
+        if self.service:
+            self.service.call(('Claim' if wanted else 'Release') + 'Accelerometer', None, Gio.DBusCallFlags.NONE, 3000, None, self.asked)
+        elif wanted:
+            Gio.DBusProxy.new_for_bus(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.NONE, None, self.NAME, self.PATH, self.NAME, None, self.found)
+
+    def found(self, _source, result):
+        try:
+            self.service = Gio.DBusProxy.new_for_bus_finish(result)
+        except GLib.Error as error:
+            print(f'Photos stay upright: {error.message}', flush=True)
+            return
+        self.service.connect('g-properties-changed', self.look)
+        self.look()
+        self.run(True)
+
+    def asked(self, service, result):
+        try:
+            service.call_finish(result)
+        except GLib.Error as error:
+            print(f'Photos stay upright: {error.message}', flush=True)
+
+    def look(self, *_):
+        value = self.service.get_cached_property('AccelerometerOrientation')
+        self.turn = self.TURNS.get(value and value.get_string(), self.turn)     # flat on a table it says nothing new
+        self.changed()
 
 
 class Level:

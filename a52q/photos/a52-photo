@@ -3,6 +3,7 @@
 """Take one A52 JPEG. Hold the phone upright and still."""
 import argparse
 from datetime import datetime
+import mmap
 import os
 from pathlib import Path
 import re
@@ -66,7 +67,7 @@ def directory(offset, entries):
 
 def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1, flash=False):
     """APP1 with what the stock camera records of a photo and we know."""
-    if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_100:       # 10 s in the sensor's steps
+    if orientation not in (1, 3, 6, 8) or not 1 <= exposure <= 10_000_100:       # 10 s in the sensor's steps
         raise ValueError('invalid orientation or shutter time')
     when = when or datetime.now()
     date = when.strftime('%Y:%m:%d %H:%M:%S')
@@ -146,7 +147,8 @@ def confirmed_frames(mode, log, exposure, camera='main'):
         raise ValueError('expected one photo decision')
     kind = int(choices[0], 16)
     # In brighter scenes Night can select a single, MFNR or ordinary HDR, in the dark HDR an ordinary photo.
-    if (mode == 'hdr' and kind in (0x63, 0xa2)) or (mode == 'night' and kind == 0x63):
+    # Photo has HDR just in the app, with Auto HDR.
+    if (mode in ('hdr', 'photo') and kind in (0x63, 0xa2)) or (mode == 'night' and kind == 0x63):
         return confirmed_hdr(kind, log, exposure, camera)
     icp = log.count('ICP still: gain ')
     if kind == 0:
@@ -337,14 +339,27 @@ def develop(folder, w, h, dest, header, timings=None, image_fd=None, zoom=1, to=
         os.fsync(out.fileno())
 
 
+def mirror(path, w, h):
+    """Turns the order of the rows around. Pictures lie on their side, so that is left for right once they are upright."""
+    if os.path.getsize(path) == w * h * 3 // 8:
+        w, h = w // 2, h // 2
+    with open(path, 'r+b') as picture, mmap.mmap(picture.fileno(), 0) as data:
+        for start, rows in (0, h), (w * h, h // 2):
+            for row in range(rows // 2):
+                one, other = start + row * w, start + (rows - 1 - row) * w
+                data[one:one + w], data[other:other + w] = data[other:other + w], data[one:one + w]
+
+
 def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev, when, tone, timings=None, image_fd=None,
-            zoom=1, to=None, flash=False):
+            zoom=1, to=None, flash=False, mirrored=False):
     if tone is not None:
         if hasattr(tone, 'iso'):
             tone.iso = iso
         if hasattr(tone, 'shot'):
             tone.shot = dict(timings or {}, camera=camera, exposure=exposure, gain=(iso or 0) / LENS[camera][2], flash=flash)
         tone.apply_nv12(folder / 'still.bin', w, h)
+    if mirrored:
+        mirror(folder / 'still.bin', w, h)
     if timings is not None:
         timings['toned'] = time.monotonic_ns()
     extra = {} if timings is None else dict(timings=timings, image_fd=image_fd)

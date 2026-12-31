@@ -124,6 +124,8 @@ def test_photo():
         editor.scanner.close()
 
 
+page = [(.1, .2), (.9, .2), (.9, .7), (.1, .7)]
+assert scan.turned(page, 0) == page and scan.turned(page, 90)[:2] == [(1 - .7, .1), (1 - .2, .1)]
 scan.Gtk.init()
 test_viewfinder()
 test_steady()

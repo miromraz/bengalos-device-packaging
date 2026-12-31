@@ -158,9 +158,10 @@ class Photo(Gtk.Application):
         self.finder = finder.Finder() if SESSION else None
         if SESSION:
             self.finder.level = level.Level()
+        self.hold = level.Hold(self.pose) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, flash=0, heif=False, filter=None, strength=10,
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, flash=0, heif=False, filter=None, strength=10,
                             nights=0)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
@@ -179,7 +180,8 @@ class Photo(Gtk.Application):
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
                 self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
                                     pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False,
-                                    group=stored.get('group') is not False, heif=stored.get('heif') is True,
+                                    group=stored.get('group') is not False, hdr=stored.get('hdr') is not False,
+                                    mirror=stored.get('mirror') is True, heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
@@ -348,7 +350,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, flash, format, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, mirrored selfies, HDR, flash, format, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -366,6 +368,8 @@ class Photo(Gtk.Application):
                 *([('pages', 'Documents', (False, True, 'auto'), ['Off', 'On', 'Auto'])] if self.pages else []),
                 *([('scenes', 'Scene optimizer', (False, True), ['Off', 'On'])] if self.scenes else []),
                 ('group', 'Wide group selfie', (False, True), ['Off', 'On']),
+                ('mirror', 'Mirror selfies', (False, True), ['Off', 'On']),
+                ('hdr', 'Auto HDR', (False, True), ['Off', 'On']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
                 ('heif', 'Format', (False, True), ['JPEG', 'HEIF'])):
             keys = Gtk.Box(homogeneous=True)
@@ -418,7 +422,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, flash, format, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, mirrored selfies, HDR, flash, format, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -466,11 +470,20 @@ class Photo(Gtk.Application):
             return
         self.keep_options({name: value})
         self.cancel()
+        self.pose()
         if self.session and self.session.direct:
             if self.spot and name == 'shape':
                 self.spot = self.point = None
                 self.session.focus(None)
             self.shape()
+
+    def pose(self):
+        """What the next photo gets besides its look: how the phone is held, and two of the choices"""
+        if self.session:
+            self.session.turn, self.session.mirror = self.hold.turn, self.options['mirror']
+            self.session.hdr = self.options['hdr'] and self.capture_mode != 'food'      # as on stock
+        for helper in filter(None, (self.beauty, self.scenes)):
+            helper.turn = self.hold.turn
 
     def keep_options(self, changed):
         self.options.update(changed)
@@ -905,7 +918,7 @@ class Photo(Gtk.Application):
         self.review.set_sensitive(True)
         corners, self.scanning = self.scanning, None
         if output and corners:
-            self.editor.open(output, corners)
+            self.editor.open(output, scan.turned(corners, self.session.details['turn']))
         elif output:
             self.review.saved(output)
         self.notice = ('Saved in ' + output.parent.name if output else
@@ -946,6 +959,9 @@ class Photo(Gtk.Application):
             self.session.zoom = self.zoom_bar.zoom
             self.dish.middle, self.dish.size = (.5, .5), self.dish.SIZES[1]
             self.shape()
+        if self.hold:
+            self.hold.run(True)
+        self.pose()
         self.stop = threading.Event()
         self.last = self.frame = None
         self.mode = 'preview'
@@ -1225,6 +1241,8 @@ class Photo(Gtk.Application):
                 threading.Thread(target=self.worker, args=(True,)).start()
                 return
         self.sweep = None
+        if self.hold:
+            self.hold.run(False)
         self.mode = 'idle'
         self.shutter.set_label('Open camera')
         self.controls(True)

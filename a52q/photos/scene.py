@@ -35,7 +35,7 @@ def moved(points, before):
 class Detector:
     """look() gets every viewfinder picture. 'scene' is the number of what it shows, 0 for nothing special."""
     wanted = busy = off = False
-    scene = next = 0
+    turn = scene = next = 0
     before = seen = b''
 
     def __init__(self):
@@ -60,7 +60,7 @@ class Detector:
     def read(self, pixels, width, height, planes):
         try:
             with self.box.lock:
-                answer = self.box.ask(struct.pack('<3i', width, height, UPRIGHT), beauty.tight(pixels, width, height, planes))
+                answer = self.box.ask(struct.pack('<3i', width, height, (UPRIGHT + self.turn) % 360), beauty.tight(pixels, width, height, planes))
                 scene, *_ = struct.unpack('<5i', answer(20))
             if self.wanted:
                 self.scene = scene

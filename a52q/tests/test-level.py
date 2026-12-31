@@ -4,6 +4,7 @@
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'photos'))
 import gi
@@ -66,4 +67,11 @@ def yellow(**state):
 assert yellow(line=(1, 0, 1)) and not yellow(line=(3, 0, 1)) and node(front=True, line=(1, 0, 1)) is None
 assert round(box(line=(0, 0, 1)).size.width) == 120 and round(box(line=(90, 90, 1)).size.height) == 160
 assert round(box(disc=(0, 0, 1, True)).size.width) == 26 and round(box(disc=(50, 0, .3, False)).size.width) == 73
+
+heard = []
+hold = level.Hold(lambda: heard.append(hold.turn))
+for word in ('left-up', 'undefined', 'right-up', None, 'normal'):
+    hold.service = SimpleNamespace(get_cached_property=lambda name: word and GLib.Variant('s', word))
+    hold.look()
+assert heard == [90, 90, 270, 270, 0]
 print('ok')

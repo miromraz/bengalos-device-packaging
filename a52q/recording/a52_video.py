@@ -63,6 +63,7 @@ class Video(Gtk.Application):
         self.photo_note = ''
         self.finder = self.direct = None
         self.level = level.Level()
+        self.hold = level.Hold(lambda: None)
         self.film = beauty.Film()
         self.smooth = {}        # by lens on the back or Front, as on the stock camera
         self.next_zoom = 1
@@ -636,7 +637,7 @@ class Video(Gtk.Application):
         return True
 
     def take_photo(self, *_):
-        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request(self.zoom_bar.zoom, self.film.photo()):
+        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request(self.zoom_bar.zoom, self.film.photo(), self.hold.turn):
             self.shutter.set_sensitive(False)
             self.photo_note = 'Saving photo…'
 
@@ -699,6 +700,7 @@ class Video(Gtk.Application):
         if recording:
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
+        self.hold.run(True)
         self.preview_size = self.preview_key()
         height = self.normal_modes.get(self.resolution.get_selected(), 1080) if recording else self.preview_size
         point = self.presets[self.balance.get_selected()] if self.lens == 'main' else None
@@ -726,7 +728,7 @@ class Video(Gtk.Application):
         threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
                                                   self.gyro, self.hyperlapse, self.take.get_active(), self.fps,
                                                   self.hevc.get_active() and self.lens != 'macro' and not self.gyro
-                                                  and not self.take.get_active(), self.direct)).start()
+                                                  and not self.take.get_active(), self.direct, self.hold.turn)).start()
 
     def lend(self, picture):
         self.frame = picture
@@ -782,7 +784,7 @@ class Video(Gtk.Application):
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
     def worker(self, recording, height, point, camera, gyro, hyperlapse=False, take=False, fps=None, hevc=False,
-               direct=None):
+               direct=None, turn=0):
         output = error = None
         try:
             def frame(data):
@@ -798,12 +800,13 @@ class Video(Gtk.Application):
                 if direct.pressed.is_set():
                     output = self.destination()
                     super_slow.save(direct, output, lambda part: GLib.idle_add(
-                        self.status.set_text, f'Making the slow motion… {part:.0%}'))
+                        self.status.set_text, f'Making the slow motion… {part:.0%}'),
+                                    recorder.rotation(camera, self.hold.turn))
             elif recording:
                 output = self.destination()
                 saved = recorder.record(output, height, 10 if take else None, on_frame=direct or frame, stop=self.stop,
                                         point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse,
-                                        shots=self.shots, fps=fps, hevc=hevc)
+                                        shots=self.shots, fps=fps, hevc=hevc, turn=turn)
                 if saved is False:
                     output = None
                     error = 'Stopped before enough frames arrived to save a clip'
@@ -845,6 +848,7 @@ class Video(Gtk.Application):
         self.picture.set_paintable(None)
         self.frame = None
         self.level.run(False)
+        self.hold.run(False)
         if self.finder:
             self.finder.show(None)
             self.finder.spot = None
