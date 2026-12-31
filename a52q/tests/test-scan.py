@@ -56,6 +56,28 @@ def test_viewfinder():
     reader.scanner.close()
 
 
+def test_steady():
+    clock, real = [0.], scan.time.monotonic
+    scan.time.monotonic = lambda: clock[0]
+    try:
+        steady, page = scan.Steady(), [(.2, .2), (.8, .2), (.8, .8), (.2, .8)]
+
+        def after(seconds, corners):
+            clock[0] += seconds
+            return steady(corners, 360, 480)
+        assert after(0, page) is None and after(1.9, page) is False and after(.1, page) is True, 'not after two seconds'
+        assert after(.1, page) is None, 'twice at once'
+        assert after(1, [(x + .03, y) for x, y in page]) is False and after(.5, [(x + .06, y) for x, y in page]) is None, 'moved'
+        assert after(1.9, [(x + .06, y) for x, y in page]) is False
+        assert after(.1, None) is None and after(.1, page) is None, 'went on after the page was gone'
+        for corners in [(x / 2 + .3, y / 2 + .3) for x, y in page], [(x + .45, y) for x, y in page]:     # small, not in the middle
+            assert after(0, corners) is None and after(5, corners) is None, corners
+        tall = [(.4, .1), (.6, .1), (.6, .7), (.4, .7)]
+        assert after(0, tall) is None and after(2, tall) is True, 'one long side is enough'
+    finally:
+        scan.time.monotonic = real
+
+
 def test_photo():
     with tempfile.TemporaryDirectory() as folder:
         photo, output = Path(folder) / '.A52-scan-1.jpg', Path(folder) / 'A52-scan-1.jpg'
@@ -87,5 +109,6 @@ def test_photo():
 
 scan.Gtk.init()
 test_viewfinder()
+test_steady()
 test_photo()
 print('ok')

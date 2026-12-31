@@ -407,8 +407,8 @@ class Session:
             if self.burst:
                 self.keep(stamp, first, metadata, raw, worker)
                 continue
-            kinds = re.findall(r'Photo type (0x[0-9a-fA-F]+) at lux ', tail)
-            self.details.update(kind=kinds[0] if kinds else 'single', first=first, last=final, received=time.monotonic_ns())
+            kind = re.search(r'Photo type (0x[0-9a-fA-F]+) at lux ([0-9.]+), DRC gain ([0-9.]+)', tail) or ('', 'single', 0, 1)
+            self.details.update(kind=kind[1], lux=float(kind[2]), drc=float(kind[3]), first=first, last=final, received=time.monotonic_ns())
             self.pending = future = worker.submit(self.publish, raw, shot, self.request)
 
 

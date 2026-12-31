@@ -3,9 +3,9 @@
 Documents, as in the stock camera app: a page in the viewfinder gets an outline and a Scan button, its corners can be
 corrected in the photo, and then it is cut out and straightened. Samsung's own libraries do both in a closed box.
 """
+import math
 from pathlib import Path
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -25,6 +25,7 @@ ROOT = Path.home() / '.local/lib/a52-docscan/root'
 VIEW, PHOTO, STRAIGHTEN = range(3)      # what docscan.c is asked for
 FOUND, MISSED = .3, 1          # seconds until the next look, which keeps a fast core busy for half a second
 SIDE = 1440                             # enough of a photo to see its page and corners
+STILL, STEADY = 2, 20           # seconds and pixels: how long the page has to stay in place to be scanned by itself
 WHOLE = [(.05, .05), (.95, .05), (.95, .95), (.05, .95)]
 
 
@@ -34,41 +35,18 @@ def rgb(picture):
     return pixels if row == width else b''.join(pixels[n * row:n * row + width] for n in range(picture.get_height()))
 
 
-class Scanner:
-    """The program in its box, started by the first question"""
-
+class Scanner(beauty.Box):
     def __init__(self):
-        self.lock, self.process = threading.Lock(), None
+        super().__init__(ROOT, '/h/docscan')
 
-    def ask(self, what, width, height, picture, corners=((0, 0),) * 4):
+    def look(self, what, width, height, picture, corners=((0, 0),) * 4):
         with self.lock:
-            if not self.process:
-                # For Linux the parent is the thread, and that one ends after its look. The program ends with its input.
-                box = [part for part in beauty.sandbox(ROOT, '/h/docscan') if part != '--die-with-parent']
-                self.process = subprocess.Popen(box, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            into, out = self.process.stdin, self.process.stdout
-
-            def read(size):
-                data = out.read(size)
-                if len(data) != size:
-                    raise OSError('the scanner ended')
-                return data
-
-            into.write(struct.pack('<3i8f', what, width, height, *(v for corner in corners for v in corner)))
-            into.write(picture)
-            into.flush()
+            read = self.ask(struct.pack('<3i8f', what, width, height, *(v for corner in corners for v in corner)), picture)
             if what == STRAIGHTEN:
                 width, height = struct.unpack('<2i', read(8))
                 return width, height, read(width * height * 3)
             found, *flat = struct.unpack('<i8f', read(36))
             return list(zip(flat[::2], flat[1::2])) if found else None
-
-    def close(self):
-        with self.lock:
-            if self.process:
-                self.process.kill()
-                self.process.communicate()
-            self.process = None
 
 
 class Reader:
@@ -90,7 +68,7 @@ class Reader:
             pixels = bytearray(beauty.tight(pixels, width, height, planes))
             size = width * height
             pixels[size::2], pixels[size + 1::2] = pixels[size + 1::2], pixels[size::2]     # Samsung's have red first
-            corners = self.scanner.ask(VIEW, width, height, pixels)
+            corners = self.scanner.look(VIEW, width, height, pixels)
             if corners:     # upright, and again from the upper left
                 corners = [(1 - y, x) for x, y in corners[3:] + corners[:3]]
         except (OSError, struct.error) as error:
@@ -101,6 +79,28 @@ class Reader:
             self.busy = False
             if self.wanted:
                 self.found(corners)
+
+
+class Steady:
+    """Samsung's rule for a scan without a touch (AutoScanConditionChecker): the page is in the middle, large, and stays there."""
+    start = None
+
+    def __call__(self, corners, width, height):
+        """None: no such page. False: it has to stay longer. True: scan it."""
+        points, now = [(x * width, y * height) for x, y in corners or ()], time.monotonic()
+        if not points:
+            self.start = None
+            return None
+        (left, *_, right), (top, *_, bottom) = map(sorted, zip(*points))
+        if not (left < width / 2 < right and top < height / 2 < bottom
+                and (right - left > width / 2 or bottom - top > min(height, width * 4 / 3) / 2)
+                and self.start and max(map(math.dist, self.start, points)) < STEADY):
+            self.start, self.since = points, now
+            return None
+        if now - self.since < STILL:
+            return False
+        self.start = None
+        return True
 
 
 class Sheet(GObject.Object, Gdk.Paintable):
@@ -197,7 +197,7 @@ class Editor(Gtk.Box):
             scale = SIDE / max(width, height, SIDE)
             small = whole.scale_simple(round(width * scale), round(height * scale), GdkPixbuf.InterpType.BILINEAR)
             try:
-                corners = self.scanner.ask(PHOTO, small.get_width(), small.get_height(), rgb(small)) or corners
+                corners = self.scanner.look(PHOTO, small.get_width(), small.get_height(), rgb(small)) or corners
             except (OSError, struct.error):
                 self.scanner.close()
             sheet = Sheet(small, corners or WHOLE)
@@ -243,7 +243,7 @@ class Editor(Gtk.Box):
 def straighten(scanner, photo, corners, output):
     """Writes the page between these corners, with the photo's details, as large as in the photo."""
     whole = GdkPixbuf.Pixbuf.new_from_file(str(photo)).apply_embedded_orientation()
-    width, height, pixels = scanner.ask(STRAIGHTEN, whole.get_width(), whole.get_height(), rgb(whole), corners)
+    width, height, pixels = scanner.look(STRAIGHTEN, whole.get_width(), whole.get_height(), rgb(whole), corners)
     if not width:
         raise ValueError('no page between these corners')
     part = output.with_name(output.name + '.part')

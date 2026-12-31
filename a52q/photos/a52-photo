@@ -338,6 +338,8 @@ def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev,
     if tone is not None:
         if hasattr(tone, 'iso'):
             tone.iso = iso
+        if hasattr(tone, 'shot'):
+            tone.shot = dict(timings or {}, camera=camera, exposure=exposure, gain=(iso or 0) / LENS[camera][2], flash=flash)
         tone.apply_nv12(folder / 'still.bin', w, h)
     if timings is not None:
         timings['toned'] = time.monotonic_ns()

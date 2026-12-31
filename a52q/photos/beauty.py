@@ -9,6 +9,7 @@ import select
 import struct
 import subprocess
 import sys
+import threading
 
 import filters
 
@@ -37,6 +38,39 @@ def tight(pixels, width, height, planes):
 def change(root, program, fds, *numbers):
     """Changes the photo in place."""
     subprocess.run(sandbox(root, program, *fds, *numbers), pass_fds=fds, stdin=subprocess.DEVNULL, check=True, timeout=20)
+
+
+class Box:
+    """A program that answers questions, started by the first one"""
+
+    def __init__(self, root, program):
+        self.root, self.program, self.lock, self.process = root, program, threading.Lock(), None
+
+    def ask(self, *parts):
+        """Called with the lock. Returns a function that reads so many bytes of the answer."""
+        if not self.process:
+            # For Linux the parent is the thread, and that one may end after its question. The program ends with its input.
+            box = [part for part in sandbox(self.root, self.program) if part != '--die-with-parent']
+            self.process = subprocess.Popen(box, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        for part in parts:
+            self.process.stdin.write(part)
+        self.process.stdin.flush()
+        out = self.process.stdout
+
+        def read(size):
+            data = out.read(size)
+            if len(data) != size:
+                raise OSError('the program ended')
+            return data
+
+        return read
+
+    def close(self):
+        with self.lock:
+            if self.process:
+                self.process.kill()
+                self.process.communicate()
+            self.process = None
 
 
 class Live:

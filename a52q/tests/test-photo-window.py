@@ -26,6 +26,8 @@ codes: Main with a QR code in view, once more with the search switched off, then
 picture of a code for https://example.org/a52. The bar must show it, copy it and stay away afterwards, at full speed.
 page: Main with a sheet of paper in view: a scan, one that is cancelled, then a photo with the search switched off. A52_PORTRAIT is
 then a picture of a sheet with its corners at PAGE. It also takes the place of the photo for the scan.
+scene: Main Photo with the scene optimizer, without it, then Main HDR. A52_PORTRAIT is then a picture of a cup and takes the place of
+the photo, too. The first has to be finished for a drink, the second only as HDR, the third as HDR.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
@@ -41,8 +43,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -102,6 +104,9 @@ pages = sys.argv[1] == 'page'
 PAGE = [(.18, .15), (.80, .18), (.88, .84), (.12, .80)]
 if pages:
     plan = [('main', 'photo')] * 3
+scenes = sys.argv[1] == 'scene'
+if scenes:
+    plan = [('main', 'photo')] * 2 + [('main', 'hdr')]
 # 0: off, 1: if it is dark, 2: always
 lights = dict(flash=[0, 2, 1, 2, 2], selfie=[0, 2]).get(sys.argv[1], [])
 selfie = sys.argv[1] == 'selfie'
@@ -268,6 +273,8 @@ if smooth:
         return out
 
     def retouch(root, program, *args, real=photo.beauty.change):
+        if root != photo.beauty.ROOT:
+            return real(root, program, *args)
         fd, w, h, front = args[0][0], *args[1:4]
         seen = sitter(w, h, front)
         os.pwrite(fd, seen, 0)
@@ -278,9 +285,29 @@ if smooth:
     photo.beauty.Live.__call__, photo.beauty.change = engine, retouch
 
 
-if codes or pages:
+if codes or pages or scenes:
     code, search = sitter(1440, 1080, False), photo.finder.scan
     photo.finder.scan = lambda _pixels, width, height, _planes: search(code, width, height, (0, 1440, 1440 * 1080, 1440))
+
+
+if scenes:
+    toned = []
+
+    def finish(root, program, *args, real=photo.beauty.change):
+        fd, w, h = args[0][0], *args[1:3]
+        seen = sitter(w, h, False)
+        os.pwrite(fd, seen, 0)
+        start = time.monotonic()
+        real(root, program, *args)
+        step = time.monotonic() - start
+        now = os.pread(fd, len(seen), 0)
+        toned.append((args[3:], step, sum(abs(a - b) for a, b in zip(now[::9973], seen[::9973])) * 9973 / len(seen)))
+
+    def lit(self, real=photo.scene.Tone.choice):
+        self.shot.update(lux=300, gain=8, drc=1.5)      # a room by day, whatever it is now
+        return real(self)
+
+    photo.beauty.change, photo.scene.Tone.choice = finish, lit
 
 
 if lights:
@@ -345,7 +372,7 @@ def finish(new):
                 sizes == {(SIZE[mode] if lens == 'main' else OTHER[lens])})
         size = f'burst of {len(new)}, {" ".join(sizes)}, level {min(means):.0f} to {max(means):.0f}'
     elif pages and len(results) == 1:
-        good, size = not new and app.notice == 'No document saved', 'cancelled'
+        good, size = not new and app.notice == 'No document saved', f'cancelled, scanned by itself after {base["opened"] - shot[0]:.1f} s'
     elif good:
         output, = new
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
@@ -391,6 +418,16 @@ def finish(new):
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = rate >= 14
         size += f' code {"shown" if not results else "not shown"}, {rate} per s' if codes else f', {rate} per s'
+    if scenes and good:
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        kind = app.session.details['kind']
+        want = kind in ('0x063', '0x0a2') or not results
+        good = rate >= 14 and bool(shown[0]) == (mode != 'hdr') and len(toned) == bool(want) and all(row[0][2] == (shown[0] if not results else 0) and row[2] > .5 for row in toned)
+        good = good and (mode != 'hdr' or bool(want))
+        size += f' kind {kind} at lux {app.session.details["lux"]:.0f}, scene {shown[0]}, seen {base["seen"]:.1f} s after the choice, {rate} per s'
+        for numbers, step, change in toned:
+            size += f', finished in {step:.2f} s for {" ".join(f"{n:.4g}" for n in numbers)}, mean change {change:.1f}'
+        toned.clear()
     if lights and good:
         want, fired = lights[len(results)], re.search('^Flash = 1$', told[-1][0], re.M) is not None
         torch, strobe = ([row for row in led if row[0] > shot[0] and row[i]] for i in (1, 2))
@@ -530,6 +567,8 @@ def drive():
                 base['done'] = time.monotonic() - base.pop('asked')
             if app.pulled and time.monotonic() - shot[0] > 2:
                 app.let_go()
+            if pages and len(results) == 1 and base['opened'] < shot[0] < time.monotonic() < shot[0] + 15:
+                return True         # the app presses by itself
             if app.mode in ('idle', 'preview') and not app.timer and time.monotonic() - shot[0] > .3:
                 finish(files() - shot[1])
                 if len(results) == len(plan) and not zooms:
@@ -602,9 +641,19 @@ def drive():
         if pages and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0] = len(results)
             app.editor.open = paper
-            app.option_keys['pages', len(results) != 2].set_active(True)
+            app.option_keys['pages', (True, 'auto', False)[len(results)]].set_active(True)
             hold[0] = base['chosen'] = time.monotonic()
             return True
+        if scenes and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            app.option_keys['scenes', not results].set_active(True)
+            hold[0] = base['chosen'] = time.monotonic()
+            base['seen'] = 0
+            return True
+        if scenes and not results and app.mode == 'preview' and not app.scenes.scene:
+            return True
+        if scenes and not results and app.mode == 'preview' and not base['seen']:
+            base['seen'] = time.monotonic() - base['chosen']
         if pages and len(results) < 2 and app.mode == 'preview' and not app.scan_key.get_visible():
             base.pop('seen', None)
             return True
@@ -634,7 +683,7 @@ def drive():
             hold[0] = time.monotonic()
             return True
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or shapes or looks or food or smooth or codes or pages or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
+        if (zooms or full or shapes or looks or food or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':
@@ -665,7 +714,10 @@ def drive():
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
             if mode == 'portrait':
                 app.blur.set_value(7)
-            shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks or food else None
+            shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks or food else app.scenes.scene if scenes else None
+            menu = app.option_keys['grid', True].get_parent().get_parent()
+            places = [tuple(menu.query_child(widget))[:2] for widget in menu]
+            assert len(set(places)) == len(places), 'two choices in one row of the menu'
             if shapes:
                 height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
                 shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)
@@ -676,7 +728,8 @@ def drive():
                 return True
             if pages:
                 assert app.scan_key.get_visible() == (len(results) < 2) == bool(app.finder.page)
-            (app.scan_key if pages and len(results) < 2 else app.shutter).emit('clicked')
+            if not pages or len(results) != 1:      # that page is scanned without a touch
+                (app.scan_key if pages and not results else app.shutter).emit('clicked')
             assert bool(app.timer) == (bool(shapes) and not results)
             if main and len(results) == len(plan) - 1:
                 assert app.mode == 'processing'

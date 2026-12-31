@@ -9,12 +9,12 @@ dest=$HOME/.local/lib/a52-photo-ui
 desktop=$HOME/.local/share/applications/org.a52q.Photo.desktop
 mkdir -p "${desktop%/*}" "${dest%/*}"
 mkdir "$dest"
-trap 'rm -f -- "$dest"/{a52_photo.py,my_filter.py,scan.py,photo_session.py,beauty.py,qr.py,camera_view.py,filters.py,finder.py,jpeg_encoder.py,portrait.py,a52-photo,pro.py,white_balance.py,panorama.py,libpanorama.so,gst_run.py,media_review.py,org.a52q.Photo.desktop}; rmdir "$dest"' EXIT
+trap 'rm -f -- "$dest"/{a52_photo.py,my_filter.py,scan.py,scene.py,photo_session.py,beauty.py,qr.py,camera_view.py,filters.py,finder.py,jpeg_encoder.py,portrait.py,a52-photo,pro.py,white_balance.py,panorama.py,libpanorama.so,gst_run.py,media_review.py,org.a52q.Photo.desktop}; rmdir "$dest"' EXIT
 if [[ -f libpanorama.so ]]; then
     install -m600 panorama.py libpanorama.so "$dest"
 fi
 install -m700 a52_photo.py "$dest"
-install -m600 photo_session.py my_filter.py scan.py beauty.py qr.py camera_view.py filters.py finder.py jpeg_encoder.py portrait.py a52-photo pro.py ../recording/{gst_run,media_review,white_balance}.py "$dest"
+install -m600 photo_session.py my_filter.py scan.py scene.py beauty.py qr.py camera_view.py filters.py finder.py jpeg_encoder.py portrait.py a52-photo pro.py ../recording/{gst_run,media_review,white_balance}.py "$dest"
 entry=$dest/org.a52q.Photo.desktop
 sed "s|^Exec=.*|Exec=$dest/a52_photo.py|" org.a52q.Photo.desktop > "$entry"
 desktop-file-validate "$entry"
