@@ -19,6 +19,7 @@ from media_review import Review, shutter_keys
 import gst_run
 import gyro_record
 import hfr
+import super_slow
 import pro
 import recorder
 import single_take
@@ -349,6 +350,11 @@ class Video(Gtk.Application):
         for fps in rates:
             self.fast_modes[len(sizes)] = fps
             sizes.append(hfr.LABELS[fps])
+        self.slowest = None
+        if super_slow.FPS in rates:
+            self.slowest = len(sizes)
+            self.fast_modes[len(sizes)] = super_slow.FPS
+            sizes.append('Super slow')
         for key in recorder.sizes(self.lens):
             if key not in self.normal_modes.values():
                 self.normal_modes[len(sizes)] = key
@@ -361,7 +367,7 @@ class Video(Gtk.Application):
         self.take.set_sensitive(enabled and not self.fps)
         self.resolution.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active())
         self.hevc.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active()
-                                and not self.gyro)
+                                and not self.gyro and not self.super_slow)
         for widget in (self.balance_label, self.balance):
             widget.set_visible(main and len(self.presets) > 1)
         self.filter.set_sensitive(self.filterable)
@@ -439,6 +445,10 @@ class Video(Gtk.Application):
         return self.fast_modes.get(self.resolution.get_selected())
 
     @property
+    def super_slow(self):
+        return self.slowest is not None and self.resolution.get_selected() == self.slowest
+
+    @property
     def fast_label(self):
         return '1080p60 · Stereo' if self.fps == 60 else f'720p · {self.fps} fps · {self.fps//30}× slower · Silent'
 
@@ -506,6 +516,9 @@ class Video(Gtk.Application):
                                  else 'Camera off · Microphone off')
 
     def preview_status(self):
+        if self.super_slow:
+            self.status.set_text('Super slow · 720p · 0.4 seconds, 32× slower · Silent\nNeeds good light.')
+            return
         if self.fps:
             self.status.set_text(self.fast_label + ' · Up to 60 seconds\n'
                                  'High speeds use Auto. Photos and gyro are off.')
@@ -592,6 +605,11 @@ class Video(Gtk.Application):
     def tap(self, *_):
         if self.mode == 'idle':
             self.start(False)
+        elif self.mode == 'preview' and self.super_slow:
+            self.direct.press()
+            self.mode = 'recording'
+            self.button.set_sensitive(False)
+            self.status.set_text('Recording 0.4 seconds…')
         elif self.mode == 'preview':
             self.halt()
             self.mode = 'switching'
@@ -602,6 +620,8 @@ class Video(Gtk.Application):
             self.halt()
 
     def preview_key(self):
+        if self.super_slow:
+            return super_slow.HEIGHT
         # Keep the existing FHD preview for all 16:9 recordings.
         key = self.normal_modes.get(self.resolution.get_selected())
         return key if key in (1440, 'full') else 1080
@@ -641,6 +661,8 @@ class Video(Gtk.Application):
             if self.manual:
                 self.direct.settings, point = self.settings(), None
             self.finder = finder.Finder(self.lens == 'front', recorder.MODES[height][:2])
+        if self.super_slow:
+            self.direct = super_slow.Moment(self.lend, self.stop)
         self.show_zoom()
         if recording and not self.fps and not self.gyro and not self.take.get_active():
             self.shots = recorder.VideoPhotos(height, self.lens, pictures(),
@@ -682,7 +704,7 @@ class Video(Gtk.Application):
             self.picture.set_paintable(Gdk.MemoryTexture.new(
                 width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(frame), width * 3))
             self.begin()
-        if self.mode == 'recording' and self.first is not None:
+        if self.mode == 'recording' and self.first is not None and not self.super_slow:
             elapsed = time.monotonic() - self.first
             detail = f'{self.lapse_label} · Silent' if self.hyperlapse else 'Microphone on'
             if self.fps:
@@ -710,10 +732,17 @@ class Video(Gtk.Application):
             def frame(data):
                 self.frame = data
 
-            if direct and self.filter.get_visible():
+            if direct and self.filter.get_visible() and not isinstance(direct, super_slow.Moment):
                 self.film.open()
                 direct.work = self.film
-            if recording:
+            if isinstance(direct, super_slow.Moment):
+                recorder.configure()
+                super_slow.run(recorder.MAIN, direct)
+                if direct.pressed.is_set():
+                    output = self.destination()
+                    super_slow.save(direct, output, lambda part: GLib.idle_add(
+                        self.status.set_text, f'Making the slow motion… {part:.0%}'))
+            elif recording:
                 output = self.destination()
                 saved = recorder.record(output, height, 10 if take else 60, on_frame=direct or frame, stop=self.stop,
                                         point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse,

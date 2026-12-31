@@ -366,6 +366,14 @@ Choose one of the stock camera’s filters beside the white balance and its stre
 
 [filters.py](photos/filters.py) changes each picture in the camera’s own buffer on the graphics chip before the encoder and the window get it. On 30 December this took 10 ms per picture. In the [window test](tests/test-video-filter.py) on Main and Front, all 517 and 515 pictures arrived at 30 per second while the filter changed four times.
 
+### Super Slow motion
+
+Choose **Super slow** in the size menu of the Main camera and open the camera. Hold the phone still and tap **Record** when something happens. The app keeps the 0.4 seconds after the tap at 240 pictures per second, with up to a second at normal speed before and after them. It then makes three pictures between any two of the slow part and saves a silent 720p clip of about 15 seconds, which shows the moment 32 times slower. This takes about as long as the clip. It needs good light, best daylight, because no picture can stay open for longer than 1/240 s.
+
+As in Samsung’s app the viewfinder already runs at full speed, so the tap loses nothing. [super_slow.py](recording/super_slow.py) keeps the pictures in memory, about 220 MB, and nothing is saved if you leave the app before they are complete. The graphics chip follows the movement of each block of 8 × 8 points between two pictures and places the new ones along it. Against a computed scene with known movement the new pictures reach 48 dB and more. Very fast or spinning objects can still break up at their edges. If the picture follows the beat of 50 or 60 Hz lamps, the app takes that out before.
+
+On 31 December the [test](tests/test-super-slow.py) recorded with the real camera in a dark room. All 96 pictures arrived without a gap, and the clip was ready 14 seconds after the tap. A moving subject, a clip in lamp light and a comparison with Samsung’s app remain open.
+
 ### Take a photo while recording
 
 During ordinary 1080p or 4K recording, tap the camera button next to **Stop and save**. Wait for **Photo saved** before taking another. Photos go to **Pictures → A52 Video**. After stopping, choose **View photo** to open the last successful shot. The app reports how many photos it saved, even when the video needs recovery. Gyro, Hyperlapse and Single Take use separate recording modes without this button.
