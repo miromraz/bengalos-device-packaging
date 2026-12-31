@@ -3,6 +3,7 @@
 """Take one A52 JPEG. Hold the phone upright and still."""
 import argparse
 from datetime import datetime, timezone
+import math
 import mmap
 import os
 from pathlib import Path
@@ -57,7 +58,7 @@ def directory(offset, entries):
         elif kind == 2:
             raw = value.encode('ascii') + b'\0'
             count = len(raw)
-        elif kind == 1:
+        elif kind in (1, 7):
             count, raw = len(value), value
         else:
             count, raw = len(value) // 2, struct.pack(f"<{len(value)}{'I' if kind == 5 else 'i'}", *value)
@@ -96,12 +97,19 @@ def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoo
             (36867, 2, date), (36868, 2, date), (37385, 3, int(flash)),
             (37386, 5, (round(focal * 100), 100)), (37521, 2, when.strftime('%f')[:3]),
             (37522, 2, when.strftime('%f')[:3])]
+    # The rest as in the stock app's JpegUtils and in photos of its driver: normal program, middle of the picture counts most, sRGB
+    light = 2 * math.log2(number)
+    shot += [(34850, 3, 2), (36864, 7, b'0220'), (37121, 7, b'\1\2\3\0'), (37378, 5, (round(light * 100), 100)),
+             (37380, 10, (round((ev or 0) * 2), 2)), (37381, 5, (round(light * 100), 100)), (37383, 3, 2), (40960, 7, b'0100'),
+             (40961, 3, 1), (41986, 3, 0), (41988, 5, (round(zoom * 100), 100)), (41990, 3, 0)]
+    shot += [(41989, 3, 26)] * (camera in ('main', 'front'))
     if iso is not None:
         shot.append((34855, 3, min(iso, 65535)))
-    if ev is not None:
-        shot.append((37380, 10, (round(ev * 2), 2)))
-    if zoom > 1:
-        shot.append((41988, 5, (round(zoom * 100), 100)))
+    if exposure is not None:
+        speed = -math.log2(exposure / 1e6)
+        shot.append((37377, 10, (round(speed * 1000), 1000)))
+        if iso:
+            shot.append((37379, 10, (round((light + speed - math.log2(iso / 3.125)) * 100), 100)))
     shot = directory(start, shot)
     links = [(34665, 4, start)] + [(34853, 4, start + len(shot))] * bool(place)
     body = (b'Exif\0\0II' + struct.pack('<HI', 42, 8) + directory(8, first + links) + shot

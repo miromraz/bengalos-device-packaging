@@ -85,6 +85,7 @@ class Photo(unittest.TestCase):
                     shot = exif.get_ifd(34665)
                     self.assertEqual(shot[34855], 835)
                     self.assertEqual((shot[33437], shot[37386]), tool['LENS'][camera][:2])
+                    self.assertEqual((shot[36864], shot[40960], shot[37121], shot[37380], shot[41988]), (b'0220', b'0100', b'\1\2\3\0', 0, 1))
                     self.assertEqual(shot[36867], exif[306])
                     taken = datetime.strptime(exif[306], '%Y:%m:%d %H:%M:%S')
                     self.assertLess(abs((datetime.now() - taken).total_seconds()), 30)
@@ -116,6 +117,17 @@ class Photo(unittest.TestCase):
             self.assertEqual(6 in found, height is not None)
             if height is not None:
                 self.assertEqual((float(found[6]), bytes(found[5])), (abs(height), bytes((height < 0,))))
+
+    def test_light(self):
+        """The numbers of a photo that the stock driver took with Main: 1/50 s, f/1.8, ISO 309"""
+        photo = BytesIO()
+        Image.new('L', (8, 8)).save(photo, 'JPEG')
+        header = tool['exif'](6, 20_000, 309)
+        with Image.open(BytesIO(photo.getvalue()[:2] + header + photo.getvalue()[2:])) as jpg:
+            shot = jpg.getexif().get_ifd(34665)
+        self.assertAlmostEqual(float(shot[37377]), 5.643, 2)
+        self.assertAlmostEqual(float(shot[37381]), 1.69, delta=.02)
+        self.assertAlmostEqual(float(shot[37379]), .77, delta=.1)
 
     def test_refusals(self):
         with self.assertRaises(ValueError):
