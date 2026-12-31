@@ -396,11 +396,15 @@ class Photo(Gtk.Application):
             scale.set_sensitive((lens, mode) in BEAUTY)
         for value in (0, 1, 2):
             self.option_keys['flash', value].set_sensitive(
-                mode in ('photo', None) and lens in ('main', 'front') and (lens == 'main' or value != 1))
+                self.lights_up(mode) and lens in ('main', 'front') and (lens == 'main' or value != 1))
+
+    def lights_up(self, mode):
+        """In Pro the 3A library measures the flash, so exposure and white balance have to be automatic."""
+        return mode in ('photo', None) or mode == 'pro' and self.auto_shutter() and not self.temps[self.pickers[3][0].get_selected()]
 
     def flash(self):
         """The flash setting where it counts: 1 if it is dark, 2 always"""
-        wanted = self.options['flash'] if self.capture_mode in ('photo', None) else 0
+        wanted = self.options['flash'] if self.lights_up(self.capture_mode) else 0
         return wanted if self.camera == 'main' or self.camera == 'front' and wanted == 2 else 0
 
     def light(self, on):
@@ -1034,13 +1038,14 @@ class Photo(Gtk.Application):
                 if self.capture_mode == 'portrait':
                     fresh = fresh and self.session.settled()
                 self.shutter.set_sensitive(fresh)
-                hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else f'Hold upright · Flash {("off", "auto", "on")[self.flash()]}'
+                light = f'Flash {("off", "auto", "on")[self.flash()]}'
+                hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else 'Hold upright · ' + light
                 if self.capture_mode == 'panorama':
                     hint = 'Hold upright · Turn slowly after Start'
                 if self.capture_mode == 'pro':
-                    hint = 'Focus distance is approximate · Flash off'
+                    hint = 'Focus distance is approximate · ' + light
                     if self.tone != pro.Tone():
-                        hint = 'Pro tone active · Flash off'
+                        hint = 'Pro tone active · ' + light
                 if self.capture_mode == 'portrait':
                     hint = ('Stay 1 to 1.5 m away · Touch what should be sharp' if self.camera == 'main' else
                             'Hold upright · Look at the camera')

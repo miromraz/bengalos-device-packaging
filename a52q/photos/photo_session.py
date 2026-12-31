@@ -165,7 +165,7 @@ class Session:
             if self.closed or self.busy or not self.ready:
                 return False
             stamp = time.monotonic_ns()
-            flash = self.flash if self.camera == 'main' and self.mode in ('photo', 'native') else 0
+            flash = self.flash if self.camera == 'main' and self.mode in ('photo', 'native', 'pro') else 0
             self.channel.sendall(struct.pack('=2Q', stamp, flash) if flash else struct.pack('=Q', stamp))
             self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape)
             self.request = stamp, datetime.now(), output, tone

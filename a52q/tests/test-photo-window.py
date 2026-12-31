@@ -97,10 +97,10 @@ codes = sys.argv[1] == 'codes'
 if codes:
     plan = [('main', 'photo')] * 2 + [('front', 'photo')]
 # 0: off, 1: if it is dark, 2: always
-lights = dict(flash=[0, 2, 1, 2], selfie=[0, 2]).get(sys.argv[1], [])
+lights = dict(flash=[0, 2, 1, 2, 2], selfie=[0, 2]).get(sys.argv[1], [])
 selfie = sys.argv[1] == 'selfie'
 if lights:
-    plan = [('front', 'photo')] * 2 if selfie else [('main', 'photo')] * 3 + [('main', None)]
+    plan = [('front', 'photo')] * 2 if selfie else [('main', 'photo')] * 3 + [('main', None), ('main', 'pro')]
     LED = Path('/sys/class/leds/white:torch')
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
@@ -285,8 +285,9 @@ if lights:
         return real(self, raw, taken, request)
 
     def spawn(*args, real=subprocess.Popen, **more):
-        if (more.get('env') or {}).get('LIBCAMERA_LOG_LEVELS'):
-            more['env']['LIBCAMERA_LOG_LEVELS'] = '*:ERROR,Camss:INFO,IPACamss:DEBUG'
+        levels = (more.get('env') or {}).get('LIBCAMERA_LOG_LEVELS')
+        if levels:
+            more['env']['LIBCAMERA_LOG_LEVELS'] = levels.replace(',IPACamss:INFO', '') + ',IPACamss:DEBUG'
         return real(*args, **more)
 
     subprocess.Popen = spawn
@@ -585,6 +586,8 @@ def drive():
         if (zooms or full or shapes or looks or food or smooth or codes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
+            if lights and mode == 'pro':
+                app.pickers[0][0].set_selected(len(photo.pro.SPEEDS))       # the flash needs automatic exposure
             app.lens.set_selected(index[lens, mode])
         elif app.mode == 'idle' and app.shutter.get_sensitive():
             assert opened < 20 and not app.status.get_text().startswith('Preview unavailable')
