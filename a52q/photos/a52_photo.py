@@ -234,9 +234,9 @@ class Photo(Gtk.Application):
         self.panel = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
         self.panel.set_visible(False)
         self.temps = (None, *(p[0] for p in pro.presets()))
-        fields = [('Shutter', [f'1/{d} s' for d in pro.SPEEDS] + ['Auto'], 1),
-                  ('ISO', [str(i) for i in pro.ISO], 2),
-                  ('Focus', ['Auto', '∞', '2 m', '1 m', '50 cm', '25 cm', '17 cm', '13 cm', '10 cm'], 0),
+        fields = [('Shutter', [f'{s} s' for s in pro.SPEEDS] + ['Auto'], len(pro.SPEEDS)),
+                  ('ISO', [str(i) for i in pro.ISO] + ['Auto'], len(pro.ISO)),
+                  ('Focus', ['Auto', '∞'] + [f'{100 / f:.3g} cm' for f in pro.FOCUS[2:]], 0),
                   ('White balance', ['Auto'] + [f'{t} K' for t in self.temps[1:]], 0)]
         self.pickers = []
         for i, (name, labels, default) in enumerate(fields):
@@ -248,10 +248,6 @@ class Photo(Gtk.Application):
             field.append(Gtk.Label(label=name))
             field.append(picker)
             self.panel.attach(field, i % 2, i // 2, 1, 1)
-            if name == 'ISO':
-                self.iso_field = field
-        self.auto_iso = Gtk.Label(label='ISO\nAuto', visible=False)
-        self.panel.attach(self.auto_iso, 1, 0, 1, 1)
         self.ev_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
         self.ev_bar.append(Gtk.Label(label='Brightness'))
         self.bias = Gtk.DropDown.new_from_strings([f'{v:+g} EV' if v else '0 EV' for v in pro.EV])
@@ -337,7 +333,7 @@ class Photo(Gtk.Application):
         self.hint_key.add_css_class('osd')
         self.hint_key.set_size_request(160, 44)
         self.hint_key.connect('clicked', self.take_hint)
-        self.hint, self.counted = None, False
+        self.hint, self.counted, self.flower = None, False, False
         for widget in (self.code_bar, self.scan_key, self.hint_key):
             found.append(widget)
         over.add_overlay(found)
@@ -435,7 +431,7 @@ class Photo(Gtk.Application):
 
     def lights_up(self, mode):
         """In Pro the 3A library measures the flash, so exposure has to be automatic."""
-        return mode in ('photo', None) or mode == 'pro' and self.auto_shutter()
+        return mode in ('photo', None) or mode == 'pro' and self.by_hand() == (None, None)
 
     def flash(self):
         """The flash setting where it counts: 1 if it is dark, 2 always"""
@@ -710,15 +706,14 @@ class Photo(Gtk.Application):
             self.point = point if self.spot else None
             self.session.focus(self.point)
 
-    def auto_shutter(self):
-        return self.pickers[0][0].get_selected() == len(pro.SPEEDS)
+    def by_hand(self):
+        """Shutter and ISO by hand in Pro, None for Auto, the last choice of each"""
+        return tuple((*values, None)[picker.get_selected()]
+                     for values, (picker, _) in zip((pro.SPEEDS, pro.ISO), self.pickers))
 
     def show_exposure(self):
         _, lens, mode = CHOICES[self.lens.get_selected()]
-        auto = self.auto_shutter()
-        self.iso_field.set_visible(not auto)
-        self.auto_iso.set_visible(auto)
-        self.ev_bar.set_visible((lens, mode) == ('main', 'photo') or (mode == 'pro' and auto))
+        self.ev_bar.set_visible((lens, mode) == ('main', 'photo') or mode == 'pro' and None in self.by_hand())
 
     def adjust(self, *_):
         self.show_exposure()
@@ -759,10 +754,9 @@ class Photo(Gtk.Application):
             return pro.AutoExposure(ev)
         if mode != 'pro':
             return None
-        speed, iso, focus, wb = [picker.get_selected() for picker, _ in self.pickers]
-        auto = self.auto_shutter()
-        return pro.Shot(None if auto else pro.SPEEDS[speed], None if auto else pro.ISO[iso],
-                        pro.FOCUS[focus], self.temps[wb], ev if auto else None)
+        focus, wb = [picker.get_selected() for picker, _ in self.pickers[2:]]
+        held = self.by_hand()
+        return pro.Shot(*held, pro.FOCUS[focus], self.temps[wb], ev if None in held else None)
 
     def switch(self, *_):
         _, lens, mode = CHOICES[self.lens.get_selected()]
@@ -926,7 +920,7 @@ class Photo(Gtk.Application):
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
         self.session = self.notice = self.spot = self.point = self.scanning = None
-        self.counted = False
+        self.counted = self.flower = False
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
@@ -1059,6 +1053,15 @@ class Photo(Gtk.Application):
         return (self.options['scenes'] and self.camera in ('main', 'wide') and not self.options['filter']
                 and not any(self.options.get('back', ())))
 
+    def expose(self, flower):
+        """The only scene in the exposure tables of Samsung's back cameras: a flower gets 0.4 EV less, on top of the user's choice."""
+        if flower != self.flower:
+            self.flower = flower
+            ev = getattr(self.manual, 'ev', None) or 0
+            if flower:
+                ev = max(-20, min(20, int(ev * (8 if ev < 0 else 12) - 4))) / 10
+            self.session.command(f'set exposure-value {ev:g}')
+
     def show_page(self, corners):
         """A page is in view, or no longer."""
         self.finder.page = corners if self.pages.wanted else None
@@ -1109,7 +1112,7 @@ class Photo(Gtk.Application):
         back = self.mode == 'preview' and self.camera != 'front' and self.capture_mode in ('photo', None)
         searching = back and not self.timer
         live = self.session and not self.session.fallback
-        if self.scenes:
+        if self.scenes and self.mode != 'processing':      # what was seen lasts through a photo
             self.scenes.want(back and live and (self.optimizes() or self.pages and self.options['pages']))
         if self.pages:      # like the stock app, only where the scene detector sees text
             self.pages.wanted = (searching and live and self.options['pages'] and not self.scanning and not self.editor.get_visible()
@@ -1117,6 +1120,8 @@ class Photo(Gtk.Application):
             if self.finder.page and not self.pages.wanted:
                 self.show_page(None)
         self.offer(self.session.advice if back and live and not self.timer else None)
+        if back and live and self.scenes:
+            self.expose(self.optimizes() and self.scenes.scene == scene.FLOWER and self.session.advice != 'Night')
         if live and self.session.group is True and self.mode == 'preview':
             # As on stock: a selfie of two or more gets wide, once. After that the angle is up to the user.
             self.session.group = 'done'

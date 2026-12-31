@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic calibration, negative evidence checks and a JPEG round trip."""
+from fractions import Fraction
 from pathlib import Path
 import runpy
 import subprocess
@@ -17,7 +18,7 @@ import pro
 
 tool = runpy.run_path(str(root / 'photos/a52-photo'))
 capture = tool['capture']
-META = '''ExposureTime = 9999
+META = '''ExposureTime = 7999
 ExposureTimeMode = 1
 AnalogueGainMode = 1
 AnalogueGain = 14.0
@@ -38,14 +39,14 @@ class Manual(unittest.TestCase):
         self.profile.write_text('{"sensor":"s5kgw1p","gain100":3.5,"far":250,"near":750}')
         self.enterContext(patch.object(pro, 'PROFILE', self.profile))
         self.enterContext(patch.object(pro, 'presets', return_value=[(6500, 1.5, 1.8)]))
-        self.shot = pro.Shot(100, 400, 1, 6500)
+        self.shot = pro.Shot('1/125', 400, 1, 6500)
 
     def test_controls(self):
         for speed in pro.SPEEDS:
             for iso in pro.ISO:
                 for pos in pro.FOCUS:
                     s = pro.Shot(speed, iso, pos)
-                    self.assertIn(f'ExposureTime: {round(1e6/speed)}\n', s.script())
+                    self.assertIn(f'ExposureTime: {round(1_000_000 * Fraction(speed))}\n', s.script())
                     self.assertIn(f'analogue-gain={iso*.035:.6f}', s.preview())
                     self.assertEqual('lens-position' in s.preview(), pos is not None)
                     self.assertEqual('AfMode: 0' in s.script(), pos is not None)
@@ -54,14 +55,14 @@ class Manual(unittest.TestCase):
         self.assertIn('awb-enable=false', self.shot.preview())
 
     def test_invalid(self):
-        for args in [(32, 100), (100, 900), (100, 100, -1), (100, 100, None, 5000)]:
+        for args in [('1/32', 100), ('1/125', 900), ('1/125', 100, -1), ('1/125', 100, None, 5000)]:
             with self.assertRaises(ValueError):
                 pro.Shot(*args)
         for data in ('{}', 'null', '[]', self.profile.read_text().replace('250', '800')):
             self.profile.write_text(data)
             with self.assertRaises(ValueError):
-                pro.Shot(100, 400)
-        for kwargs in (dict(mode='native', shutter=50), dict(mode='pro'), dict(mode='hdr', iso=50)):
+                pro.Shot('1/125', 400)
+        for kwargs in (dict(mode='native', shutter='1/50'), dict(mode='pro'), dict(mode='pro', shutter='1/50', ev=0), dict(mode='hdr', iso=50)):
             with self.assertRaises(ValueError):
                 capture('main', self.work / 'out.jpg', **kwargs)
 
@@ -70,7 +71,7 @@ class Manual(unittest.TestCase):
         log = 'Stock 3A daemon, pipeline delay 3\n' + LOG.replace('gain 14', 'gain 19')
         for ev in pro.EV:
             shot = pro.Shot(None, None, 1, 6500, ev)
-            shot.confirm(9999, meta, log)
+            shot.confirm(7999, meta, log)
             self.assertEqual(shot.options()[:2], ['--ev', f'{ev:g}'])
             self.assertIn(f'exposure-value={ev:g} ', shot.preview())
             self.assertIn(f'ExposureValue: {ev:g}\n', shot.script())
@@ -78,36 +79,62 @@ class Manual(unittest.TestCase):
             self.assertIn('LensPosition: 1', shot.script())
             self.assertNotIn('AnalogueGain:', shot.script())
             self.assertNotIn('exposure-time=', shot.preview())
-        for invalid in (-3, .2, 2.5, float('nan'), float('inf')):
+        for invalid in (-3, .25, 2.5, float('nan'), float('inf')):
             with self.assertRaises(ValueError):
                 pro.AutoExposure(invalid)
-        for args in [(50, 200), (None, 100), (40, None)]:
-            with self.assertRaises(ValueError):
-                pro.Shot(*args, ev=0)
+        with self.assertRaises(ValueError):
+            pro.Shot('1/50', 200, ev=0)
         for mode in ('hdr', 'night', 'native'):
             with self.assertRaises(ValueError):
                 capture('main', self.work / 'bad.jpg', mode=mode, ev=1)
         for bad in (meta + meta, META, meta.replace('GainMode = 0', 'GainMode = 1')):
             with self.assertRaises(ValueError):
-                shot.confirm(9999, bad, log)
+                shot.confirm(7999, bad, log)
         for bad in (LOG, log.replace('converged', 'not converged'), log + 'using the built-in AE',
                     log + 'Ignoring unsupported control ExposureValue'):
             with self.assertRaises(ValueError):
-                shot.confirm(9999, meta, bad)
+                shot.confirm(7999, meta, bad)
+
+    def test_half(self):
+        """Shutter or ISO by hand, the metering sees to the other"""
+        log = 'Stock 3A daemon, pipeline delay 3\n' + LOG
+        meta = META.replace('Mode = 1', 'Mode = 0')
+        slow, held = pro.Shot('1/125', None, 1, 6500, -1), pro.Shot(None, 400, 1, 6500)
+        self.assertEqual(slow.options(), ['--ev', '-1', '--shutter', '1/125', '--focus', '1', '--kelvin', '6500'])
+        self.assertEqual(held.options()[:4], ['--ev', '0', '--iso', '400'])
+        self.assertIn('ae-enable=true exposure-value=-1 exposure-time-mode=manual exposure-time=8000 ', slow.preview())
+        self.assertNotIn('analogue-gain', slow.preview())
+        self.assertIn('analogue-gain-mode=manual analogue-gain=14.000000 ', held.preview())
+        self.assertNotIn('exposure-time', held.preview())
+        self.assertIn('AeEnable: true\n      ExposureValue: -1\n      ExposureTimeMode: 1\n      ExposureTime: 8000\n',
+                      slow.script())
+        self.assertNotIn('Gain', slow.script().replace('ColourGains', ''))
+        slow_meta, held_meta = (meta.replace(name + ' = 0', name + ' = 1') for name in ('ExposureTimeMode', 'AnalogueGainMode'))
+        slow.confirm(7999, slow_meta.replace('14.0', '9.0'), log)
+        held.confirm(3333, held_meta.replace('14.0', '13.6'), log)
+        for shot, us, bad in ((slow, 7999, meta), (slow, 7999, META), (slow, 7999, held_meta), (slow, 7800, slow_meta),
+                              (held, 7999, slow_meta), (held, 7999, held_meta.replace('14.0', '13.0'))):
+            with self.assertRaises(ValueError):
+                shot.confirm(us, bad, log)
 
     def test_confirmation(self):
-        self.shot.confirm(9999, META, LOG)
+        self.shot.confirm(7999, META, LOG)
         for meta in (META + META, META.replace('= 1\n', '= 0\n'), META.replace('false', 'true'),
                      META.replace('14.0', '13.5'), META.replace('1.0', '1.5'), ''):
             with self.assertRaises(ValueError):
-                self.shot.confirm(9999, meta, LOG)
+                self.shot.confirm(7999, meta, LOG)
         for log in (LOG + LOG, LOG + 'Lens to 255 in frame 3', LOG.replace('300', '301'),
                     LOG.replace('14 lux', '12 lux'), LOG.replace('1.8', '1.9'),
                     LOG + 'ERROR', LOG + 'Photo type 0x055', ''):
             with self.assertRaises(ValueError):
-                self.shot.confirm(9999, META, log)
+                self.shot.confirm(7999, META, log)
         with self.assertRaises(ValueError):
-            self.shot.confirm(9800, META, LOG)
+            self.shot.confirm(7800, META, LOG)
+        # ISO 3200 needs the sensor's digital gain, too
+        meta = META.replace('14.0', '32.0').replace('DigitalGain = 1.0', 'DigitalGain = 3.5')
+        pro.Shot('0.5', 3200, 1, 6500).confirm(500000, meta, LOG.replace('gain 14', 'gain 112'))
+        with self.assertRaises(ValueError):
+            pro.Shot('0.5', 1600, 1, 6500).confirm(500000, meta, LOG.replace('gain 14', 'gain 112'))
 
     def test_capture(self):
         for name in ('libcamera.so.0.7', 'libcamera-base.so.0.7', 'ipa/ipa_camss.so',
@@ -128,7 +155,7 @@ class Manual(unittest.TestCase):
             (tmp / 'still.bin').write_bytes(bytes([128]) * 320 * 360)
             return subprocess.CompletedProcess(cmd, 0, META, log)
         out = self.work / 'out.jpg'
-        opts = dict(mode='pro', shutter=100, iso=400, focus=1, kelvin=6500)
+        opts = dict(mode='pro', shutter='1/125', iso=400, focus=1, kelvin=6500)
         with patch('subprocess.run', side_effect=camera):
             log = LOG.replace('300', '500')
             with self.assertRaises(ValueError):
@@ -139,7 +166,7 @@ class Manual(unittest.TestCase):
         with Image.open(out) as img:
             tags = img.getexif().get_ifd(34665)
             self.assertEqual(tags[34855], 400)
-            self.assertAlmostEqual(float(tags[33434]), .009999)
+            self.assertAlmostEqual(float(tags[33434]), .007999)
             self.assertEqual(img.getexif()[274], 6)
 
         def metered(cmd, **kwargs):
@@ -165,7 +192,7 @@ class Manual(unittest.TestCase):
                     tags = img.getexif().get_ifd(34665)
                     self.assertEqual(tags[34855], round(14 * 100 / 3.797))
                     self.assertEqual(float(tags[37380]), ev)
-                    self.assertAlmostEqual(float(tags[33434]), .009999)
+                    self.assertAlmostEqual(float(tags[33434]), .007999)
 
 
 if __name__ == '__main__':

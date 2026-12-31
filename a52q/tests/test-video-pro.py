@@ -9,7 +9,7 @@ import time
 app_dir, out = map(Path, sys.argv[1:3])
 sys.path.insert(0, str(app_dir))
 import a52_video
-from a52_video import GLib, Gtk, SPEEDS, ISO, PRO, Video
+from a52_video import GLib, Gtk, SPEEDS, PRO, Video, pro
 
 began, steps, times = time.monotonic(), [], []
 
@@ -39,14 +39,15 @@ def light(clip):
 
 
 def report(name):
-    values = {k: read(k) for k in ('exposure-time', 'analogue-gain', 'colour-gains', 'lens-position')}
+    values = {k: read(k) for k in ('exposure-time', 'analogue-gain', 'digital-gain', 'colour-gains', 'lens-position')}
+    values['gain'] = values['analogue-gain'][0] * values['digital-gain'][0]
     print(f'{name}: at {time.monotonic() - app.first:.1f} s', ' '.join(f'{k} {v}' for k, v in values.items()), flush=True)
     return values
 
 
 def expect(speed, iso, values):
     assert abs(values['exposure-time'][0] - 1e6 / speed) < 30, values
-    assert abs(values['analogue-gain'][0] - PRO[0] * iso / 100) < .1, values
+    assert abs(values['gain'] / (PRO[0] * iso / 100) - 1) < .02, values
 
 
 def drive():
@@ -57,7 +58,7 @@ def drive():
             return True
         if not steps:
             app.pro.set_active(True)
-            assert app.panel.get_visible() and app.bias.get_visible() and not app.iso.get_visible()
+            assert app.panel.get_visible() and app.bias.get_visible()
             steps.append('idle')
         elif steps[-1] == 'idle' and now - began > 3:
             # The window without a camera picture
@@ -73,9 +74,9 @@ def drive():
             return True
         elif steps[-1] == 'open' and now - app.first > 3:
             times.append(report('auto')['lens-position'])
-            app.speed.set_selected(1 + SPEEDS.index(60))
-            app.iso.set_selected(ISO.index(400))
-            assert app.iso.get_visible() and not app.bias.get_visible()
+            app.speed.set_selected(1 + SPEEDS.index('1/60'))
+            app.iso.set_selected(1 + pro.ISO.index(400))
+            assert not app.bias.get_visible()
             steps.append('manual')
             times.append(now)
         elif steps[-1] == 'manual' and now - times[-1] > 2:
@@ -85,13 +86,27 @@ def drive():
             steps.append('record')
         elif steps[-1] == 'record' and app.mode == 'recording' and now - app.first > 2:
             expect(60, 400, report('recording'))
-            app.speed.set_selected(1 + SPEEDS.index(250))
+            app.speed.set_selected(1 + SPEEDS.index('1/250'))
+            app.iso.set_selected(1 + pro.ISO.index(3200))
             steps.append('faster')
             times.append(now)
         elif steps[-1] == 'faster' and now - times[-1] > 2:
-            expect(250, 400, report('1/250 s ISO 400'))
+            expect(250, 3200, report('1/250 s ISO 3200'))
+            app.iso.set_selected(0)
+            steps.append('gain to the metering')
+            times.append(now)
+        elif steps[-1] == 'gain to the metering' and now - times[-1] > 2:
+            values = report('1/250 s ISO Auto')
+            assert abs(values['exposure-time'][0] - 4000) < 30 and values['gain'] > PRO[0] * 4.4, values
+            app.speed.set_selected(0)
+            app.iso.set_selected(1 + pro.ISO.index(800))
+            steps.append('time to the metering')
+            times.append(now)
+        elif steps[-1] == 'time to the metering' and now - times[-1] > 2:
+            values = report('Auto ISO 800')
+            assert -.05 < values['gain'] / PRO[0] / 8 - 1 < .15 and values['exposure-time'][0] > 4100, values
             app.speed.set_selected(1)
-            app.iso.set_selected(ISO.index(100))
+            app.iso.set_selected(1 + pro.ISO.index(100))
             app.distance.set_value(9)
             assert not app.auto_focus.get_active()
             steps.append('near')

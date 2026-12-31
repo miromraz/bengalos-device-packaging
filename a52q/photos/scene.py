@@ -14,7 +14,7 @@ import time
 import beauty
 
 ROOT = Path.home() / '.local/lib/a52-scene/root'
-TEXT = 2                # the detector's number for it
+TEXT, FLOWER = 2, 4     # the detector's numbers for them
 UPRIGHT = 90            # the camera's pictures lie on their side
 AGAIN, CALM = 1.5, .3   # seconds from one look to the next, as on stock, and how long the picture has to stay the same
 STEP, MOVED = 9973, 8   # every so many pixels, and how much their mean change means a new picture

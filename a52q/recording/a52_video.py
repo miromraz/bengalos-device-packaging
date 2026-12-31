@@ -2,6 +2,7 @@
 """Portrait video recorder for the Galaxy A52 4G."""
 from datetime import datetime
 import errno
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -35,9 +36,8 @@ try:
 except ValueError:
     PRO = None
 # The stock camera's steps. Its shutter is never open for longer than a picture of the video.
-SPEEDS = 30, 45, 50, 60, 90, 125, 180, 250, 350, 500, 750, 1000, 1500, 2000, 3000, 4000
+SPEEDS = pro.SPEEDS[pro.SPEEDS.index('1/30'):]
 LAMP = Path('/sys/class/leds/white:torch/brightness')
-ISO = 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800
 
 
 def grid_lines():
@@ -53,7 +53,7 @@ class Video(Gtk.Application):
         super().__init__(application_id='org.a52q.Video')
         self.window = None
         self.tuning, points = white_balance.prepare()
-        self.presets = [None, *points]
+        self.presets = [None, *white_balance.steps(points)]
         self.mode = 'idle'
         self.stop = None
         self.frame = None
@@ -98,7 +98,7 @@ class Video(Gtk.Application):
         body.set_margin_start(12)
         body.set_margin_end(12)
         self.balance = Gtk.DropDown.new_from_strings(
-            ['Auto'] + [f'≈ {ct} K' for ct, _, _ in self.presets[1:]])
+            ['Auto'] + [f'{ct} K' for ct, _, _ in self.presets[1:]])
         self.balance.set_tooltip_text('White balance for preview and video')
         self.balance.connect('notify::selected', self.reconfigure)
         self.balance_row = row = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
@@ -116,8 +116,8 @@ class Video(Gtk.Application):
         self.take.set_tooltip_text('Record 1080p with sound, choose photos and make a silent replay')
         self.take.connect('toggled', self.change_take)
         body.append(self.take)
-        self.hevc = Gtk.CheckButton(label='HEVC · smaller files', halign=Gtk.Align.CENTER)
-        self.hevc.set_tooltip_text('High efficiency video. Leave off for H.264 compatibility.')
+        self.hevc = Gtk.CheckButton(label='HEVC', halign=Gtk.Align.CENTER)
+        self.hevc.set_tooltip_text('Smaller files. Leave off for H.264 compatibility.')
         self.pro = Gtk.CheckButton(label='Pro', visible=False)
         self.pro.set_tooltip_text('Set shutter, ISO, focus and white balance, also while recording')
         self.pro.connect('toggled', self.adjust)
@@ -155,14 +155,12 @@ class Video(Gtk.Application):
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens)
         self.zoom_bar.pinch(self.picture, touch)
         self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
-        self.speed = Gtk.DropDown.new_from_strings(['Auto'] + [f'1/{s} s' for s in SPEEDS])
-        self.iso = Gtk.DropDown.new_from_strings([str(i) for i in ISO])
-        self.iso.set_selected(ISO.index(200))
+        self.speed = Gtk.DropDown.new_from_strings(['Auto'] + [f'{s} s' for s in SPEEDS])
+        self.iso = Gtk.DropDown.new_from_strings(['Auto'] + [str(i) for i in pro.ISO])
         self.bias = Gtk.DropDown.new_from_strings([f'{v:+g} EV' if v else '0 EV' for v in pro.EV])
         self.bias.set_selected(pro.EV.index(0))
         row = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
-        self.iso_label = Gtk.Label(label='ISO')
-        for widget in (Gtk.Label(label='Shutter'), self.speed, self.iso_label, self.iso, self.bias):
+        for widget in (Gtk.Label(label='Shutter'), self.speed, Gtk.Label(label='ISO'), self.iso, self.bias):
             row.append(widget)
         for picker in (self.speed, self.iso, self.bias):
             picker.connect('notify::selected', self.adjust)
@@ -436,13 +434,11 @@ class Video(Gtk.Application):
         for widget in (self.panel, self.reset):
             widget.set_visible(self.manual)
         self.take.set_visible(not self.manual)
-        auto = not self.speed.get_selected()
-        self.bias.set_visible(auto)
-        self.iso.set_visible(not auto)
-        self.iso_label.set_visible(not auto)
+        self.bias.set_visible(not (self.speed.get_selected() and self.iso.get_selected()))
 
     def reset_pro(self, *_):
         self.speed.set_selected(0)
+        self.iso.set_selected(0)
         self.bias.set_selected(pro.EV.index(0))
         self.auto_focus.set_active(True)
         self.balance.set_selected(0)
@@ -458,12 +454,15 @@ class Video(Gtk.Application):
         if not PRO or self.lens != 'main':
             return {}
         manual, point = self.manual, self.presets[self.balance.get_selected()]
-        speed = self.speed.get_selected()
-        if manual and speed:
-            chosen = {'ae-enable': 'false', 'exposure-time': 1_000_000 // SPEEDS[speed - 1],
-                      'analogue-gain': f'{PRO[0] * ISO[self.iso.get_selected()] / 100:.4f}'}
-        else:
-            chosen = {'ae-enable': 'true', 'exposure-value': pro.EV[self.bias.get_selected()] if manual else 0}
+        speed, iso = (picker.get_selected() if manual else 0 for picker in (self.speed, self.iso))
+        # Not ae-enable: it would let both go for a moment.
+        chosen = {'exposure-time-mode': 'manual' if speed else 'auto', 'analogue-gain-mode': 'manual' if iso else 'auto'}
+        if speed:
+            chosen['exposure-time'] = round(1_000_000 * Fraction(SPEEDS[speed - 1]))
+        if iso:
+            chosen['analogue-gain'] = f'{PRO[0] * pro.ISO[iso - 1] / 100:.4f}'
+        if not (speed and iso):
+            chosen['exposure-value'] = pro.EV[self.bias.get_selected()] if manual else 0
         if manual and not self.auto_focus.get_active():
             chosen.update({'af-mode': 'manual', 'lens-position': f'{self.distance.get_value():.1f}'})
         else:

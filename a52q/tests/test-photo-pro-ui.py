@@ -51,7 +51,7 @@ def check_image(path):
     tags = jpeg_tags.tags(path)
     us, denominator = tags[33434]
     assert tags[274] == 6 and tags[34855] == 400
-    assert abs(us - 10_000) <= 10 and denominator == 1_000_000
+    assert abs(us - 11_111) <= 10 and denominator == 1_000_000
     w, h = 4624, 3468
     dims = sp.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,width,height',
                             '-of', 'csv=p=0', path], timeout=10).strip()
@@ -87,16 +87,16 @@ assert not app.panel.get_visible()
 app.lens.set_selected(next(i for i, t in enumerate(CHOICES) if t[2] == 'pro'))
 assert app.panel.get_visible()
 speed, iso, focus, wb = (p for p, _ in app.pickers)
-speed.set_selected(pro.SPEEDS.index(1000))
+speed.set_selected(pro.SPEEDS.index('1/1000'))
 iso.set_selected(pro.ISO.index(400))
 focus.set_selected(pro.FOCUS.index(1))
 wb.set_selected(app.temps.index(6500))
 app.shutter.emit('clicked')
 
 
-def observe(denominator):
+def observe(shutter):
     wait(ready, 20)
-    assert app.manual == pro.Shot(denominator, 400, 1, 6500)
+    assert app.manual == pro.Shot(shutter, 400, 1, 6500)
     assert app.window.measure(Gtk.Orientation.HORIZONTAL, -1).minimum <= 360
     assert app.preview.get_paintable().get_width() == 360
     seen = {}
@@ -109,10 +109,10 @@ def observe(denominator):
     return sorted(list(seen.values())[-5:])[2]
 
 
-dark = observe(1000)
-speed.set_selected(pro.SPEEDS.index(100))
+dark = observe('1/1000')
+speed.set_selected(pro.SPEEDS.index('1/90'))
 assert not app.shutter.get_sensitive() and not app.panel.get_sensitive()
-light = observe(100)
+light = observe('1/90')
 print('Preview mean green', round(dark, 2), round(light, 2))
 app.shutter.emit('clicked')
 assert not app.shutter.get_sensitive() and not app.panel.get_sensitive()
@@ -125,7 +125,7 @@ if device:
     assert light > dark + 3, 'No clear shutter response in this scene'
 output.unlink()
 app.reset_pro()
-assert app.settings() == pro.Shot(50, 200)
+assert app.settings() == pro.Shot(None, None, ev=0)
 app.lens.set_selected(next(i for i, t in enumerate(CHOICES) if t[2] is None))
 assert not app.panel.get_visible()
 app.window.close()

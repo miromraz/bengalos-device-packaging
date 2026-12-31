@@ -66,7 +66,7 @@ def directory(offset, entries):
 
 def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1, flash=False):
     """APP1 with what the stock camera records of a photo and we know."""
-    if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_000:
+    if orientation not in (1, 6, 8) or not 1 <= exposure <= 10_000_100:       # 10 s in the sensor's steps
         raise ValueError('invalid orientation or shutter time')
     when = when or datetime.now()
     date = when.strftime('%Y:%m:%d %H:%M:%S')
@@ -373,6 +373,9 @@ def capture(camera, output, landscape=False, mode='native', *, shutter=None, iso
         raise ValueError('Tone controls require --mode pro')
     if mode != 'pro' and any(x is not None for x in (shutter, iso, focus, kelvin)):
         raise ValueError('Manual settings require --mode pro')
+    if (shutter is None) != (iso is None):
+        # Its camera library is older than the app's.
+        raise ValueError('Set both shutter and ISO here, only the app can leave one to the metering')
     if ev is not None and (camera != 'main' or mode not in ('photo', 'pro')):
         raise ValueError('Exposure compensation requires Main Photo or Pro')
     if mode == 'pro' or ev is not None:
@@ -411,9 +414,9 @@ if __name__ == '__main__':
                         help='native (default) uses the full resolution, on Ultra-wide and Macro for a normal photo. '
                              'Main at 16 MP and Front at 8 MP have photo (1 to 5 frames), night (up to 12) and '
                              'hdr (4 to 7). Ultra-wide has night and hdr too, Macro hdr.')
-    parser.add_argument('--ev', type=float, help='Main Photo or Pro automatic exposure, -2 to +2 in half stops')
-    parser.add_argument('--shutter', type=int, help='Pro shutter denominator, e.g. 50 for 1/50 s')
-    parser.add_argument('--iso', type=int, help='Pro sensitivity, 50, 100, 200, 400 or 800')
+    parser.add_argument('--ev', type=float, help='Main Photo or Pro automatic exposure, -2 to +2 in steps of 0.1')
+    parser.add_argument('--shutter', help='Pro shutter in seconds, 1/6000 to 1/4, 0.3 or 0.5, as in Samsung’s app')
+    parser.add_argument('--iso', type=int, help='Pro sensitivity, 50 to 3200 in Samsung’s steps')
     parser.add_argument('--focus', type=float, help='Pro focus in dioptres, default autofocus')
     parser.add_argument('--kelvin', type=int, help='Pro white balance preset, default auto')
     levels = ('contrast', 'highlights', 'shadows', 'saturation', 'tint')

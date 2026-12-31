@@ -30,6 +30,9 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_RUNTIME_
     assert points == valid
     assert (Path(directory.name) / 'camss' / base.name).read_text().count('gains:') == 2
     assert wb.prepare(profile, base) == (None, [])
+    steps = wb.steps([[2300, 1, 2], [2850, 2, 2], [4000, 2, 1]])
+    assert [p[0] for p in steps] == list(range(2300, 4001, 100)) and steps[0] == (2300, 1, 2) and steps[-1] == (4000, 2, 1)
+    assert abs(steps[1][1] - 1.1) < 1e-9 and steps[1][2] == 2 and wb.steps([]) == []
     assert wb.camera_controls(None) == ''
     assert 'awb-enable=false' in wb.camera_controls(points[0])
     directory.cleanup()

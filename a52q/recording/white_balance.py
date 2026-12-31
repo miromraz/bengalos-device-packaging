@@ -30,6 +30,16 @@ def read_profile(profile=PROFILE, base=BASE):
     return text.decode(), points
 
 
+def steps(points):
+    """Every 100 K, as Samsung's slider has it. Between two points its inverse gains are straight lines."""
+    found = []
+    for (low, *a), (high, *b) in zip(points, points[1:]):
+        for ct in range(-(-low // 100) * 100, high + (high == points[-1][0]), 100):
+            part = (ct - low) / (high - low)
+            found.append((ct, *(1 / ((1 - part) / x + part / y) for x, y in zip(a, b))))
+    return found
+
+
 def prepare(profile=PROFILE, base=BASE):
     """Populate only an empty AWB section, scoped to this process."""
     if os.environ.get('LIBCAMERA_IPA_CONFIG_PATH') or Path('/etc/libcamera/ipa/camss/s5kgw1p.yaml').exists():

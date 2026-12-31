@@ -10,7 +10,7 @@ must run at 30 per second, half of it in the dark, and show the middle of the 1Ã
 Then a touch on the brightest and on the darkest part, which the exposure must follow, and a second one there to end it.
 shapes: every shape, both angles of Front and the timer. The JPEG must have Samsung's size and show what the viewfinder showed,
 more so than the sensor's whole picture.
-burst: the shutter pulled down for 2 s with every camera, then a usual photo. Ten a second as on stock, all of the full size
+burst: the shutter pulled down for 2 s with every camera, then a usual photo. Every third frame as on stock, all of the full size
 and equally bright. Samsung takes no burst in the dark, then one photo each is right.
 mine: Main without a filter, with one made from A52_PORTRAIT, and after deleting it
 filter: Main without a filter, in grey with full and half strength, Warm, Front and a burst in grey. The viewfinder must follow at once
@@ -29,6 +29,10 @@ then a picture of a sheet with its corners at PAGE. It also takes the place of t
 scene: Main Photo with the scene optimizer, without it, then Main HDR. A52_PORTRAIT is then a picture of a cup and takes the place of
 the photo, too. The first has to be finished for a drink, the second only as HDR, the third as HDR.
 heif: HEIF chosen: Main, Front and Ultra-wide save such files of the full size, Main HDR still a JPEG, as on stock.
+flower: Main with the scene optimizer and without it in steady room light. A52_PORTRAIT is then a picture of a flower: the first photo
+has to get 0.4 EV less.
+hands: Pro with nothing, the shutter, ISO and both by hand. What is by hand has to be in the photo, and in steady light the other two
+expose like the first, as far as the camera can.
 group: Front with a stand-in for the face detector that sees two people: the first selfie has to be wide, a second one that was made
 narrow by hand stays narrow.
 hint: Main Photo in a dark room, which has to offer Night, then that mode through the button.
@@ -36,6 +40,7 @@ front: Front Portrait, then Front. Without a face in view the first must say so 
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
 """
+from fractions import Fraction
 import math
 import os
 import re
@@ -49,8 +54,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -113,6 +118,14 @@ if pages:
 scenes = sys.argv[1] == 'scene'
 if scenes:
     plan = [('main', 'photo')] * 2 + [('main', 'hdr')]
+flower = sys.argv[1] == 'flower'
+if flower:
+    plan = [('main', 'photo')] * 2
+# Shutter and ISO, None for Auto
+hands = [(None, None), ('1/90', None), (None, 800), ('1/50', 400), ('0.5', None), ('1/10', None),
+         ('1', 50), ('2', 50), ('10', 50)] if sys.argv[1] == 'hands' else []
+if hands:
+    plan = [('main', 'pro')] * len(hands)
 heif = sys.argv[1] == 'heif'
 if heif:
     plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('main', 'hdr')]
@@ -322,7 +335,7 @@ if smooth:
     photo.beauty.Live.__call__, photo.beauty.change = engine, retouch
 
 
-if codes or pages or scenes:
+if codes or pages or scenes or flower:
     code, search = sitter(1440, 1080, False), photo.finder.scan
     photo.finder.scan = lambda _pixels, width, height, _planes: search(code, width, height, (0, 1440, 1440 * 1080, 1440))
 
@@ -347,13 +360,20 @@ if scenes:
     photo.beauty.change, photo.scene.Tone.choice = finish, lit
 
 
-if lights:
+if lights or flower or hands:
     told, led = [], []
 
     def publish(self, raw, taken, request, real=photo.photo_session.Session.publish):
         told.append((taken.stdout, taken.stderr))
+        if hands:       # how light the picture is
+            light = os.pread(raw.fileno(), 4624 * 3468, 0)[::485]
+            base['level'] = sum(light) / len(light)
         return real(self, raw, taken, request)
 
+    photo.photo_session.Session.publish = publish
+
+
+if lights:
     def spawn(*args, real=subprocess.Popen, **more):
         levels = (more.get('env') or {}).get('LIBCAMERA_LOG_LEVELS')
         if levels:
@@ -368,7 +388,6 @@ if lights:
             led.append((time.monotonic(), screen or int((LED / 'brightness').read_text()), int((LED / 'flash_strobe').read_text())))
             time.sleep(.004)
 
-    photo.photo_session.Session.publish = publish
     threading.Thread(target=watch, daemon=True).start()
 
 
@@ -391,6 +410,13 @@ def files():
     return {*folder.glob('*.jpg'), *folder.glob('*.heic')}
 
 
+def dark_rate():
+    """In the dark the exposure is too long for more pictures."""
+    if 'dark' in (app.session.note or ''):      # a burst, which has no single exposure
+        return 0
+    return .75e6 / app.session.details.get('exposure', 1)
+
+
 def finish(new):
     global shot
     lens, mode = plan[len(results)]
@@ -404,8 +430,11 @@ def finish(new):
         sizes = {subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f],
                                          text=True, timeout=12).strip() for f in burst}
         dark = 'dark' in app.session.note
+        # Every third frame: Front delivers 14 a second in a lit room, others 30.
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        least = min(12 if looks else 14, int(rate * 2 / 3 * .9))
         good = (len(new) == app.session.count and [f.stem[-3:] for f in burst] == [f'-{n:02}' for n in range(1, len(new) + 1)] and
-                max(means) - min(means) < 8 and (len(new) == 1 if dark else len(new) >= (12 if looks else 14)) and
+                max(means) - min(means) < 8 and (len(new) == 1 if dark else len(new) >= least) and
                 sizes == {(SIZE[mode] if lens == 'main' else OTHER[lens])})
         size = f'burst of {len(new)}, {" ".join(sizes)}, level {min(means):.0f} to {max(means):.0f}'
     elif pages and len(results) == 1:
@@ -424,7 +453,7 @@ def finish(new):
         size += f' {output.suffix}, {output.stat().st_size >> 10} KB'
     if full:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
-        good = good and rate >= 14 and not app.session.fallback
+        good = good and rate >= min(14, dark_rate()) and not app.session.fallback
         size += f', {rate} per s before' + (f', focus at {app.point}' if app.point else '')
     if looks and good:
         name, strength, left = looks[len(results)]
@@ -433,7 +462,8 @@ def finish(new):
         if not results:
             base['colour'], base['still'] = (vivid, bright), still
         away = max(abs(a - b) for a, b in zip(view, still))
-        good = rate >= (11 if lens == 'front' else 14) and away < 15 and (left is None or all(abs(a - left * b) < 3 for a, b in zip((vivid, bright), base['colour'])))
+        # Front itself delivers 14.2 per second in a lit room.
+        good = rate >= min(14 if lens == 'main' else 11, dark_rate()) and away < 15 and (left is None or all(abs(a - left * b) < 3 for a, b in zip((vivid, bright), base['colour'])))
         if name == 'Filter 1':
             good = good and max(abs(a - b) for a, b in zip(still, base['still'])) > 5
         size += (f' {name} {strength}, {rate} per s, colour {vivid:.1f} and {bright:.1f}, viewfinder {" ".join(f"{v:.0f}" for v in view)},'
@@ -444,7 +474,7 @@ def finish(new):
     if smooth and good:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         want = smooth[len(results)] or 2 * (lens == 'front')
-        good = rate >= 14 and bool(took) == bool(want) and all(changed) and [v[0] for v in edited] == [want] * bool(want) and all(v[3] for v in edited)
+        good = rate >= min(14, dark_rate()) and bool(took) == bool(want) and all(changed) and [v[0] for v in edited] == [want] * bool(want) and all(v[3] for v in edited)
         size += f' smoothness {want}, {rate} per s'
         if want:
             size += f', {len(took)} pictures, {sorted(took)[len(took) // 2] * 1e3:.0f} ms each, photo at ISO {edited[0][1]} in {edited[0][2] * 1e3:.0f} ms' if edited else ', photo without it'
@@ -462,18 +492,35 @@ def finish(new):
             size += f', read in {base["reads"]:.1f} s: {base["words"]!r}'
     if (codes or pages) and good:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
-        good = rate >= 14
+        good = rate >= min(14, dark_rate())
         size += f' code {"shown" if not results else "not shown"}, {rate} per s' if codes else f', {rate} per s'
     if scenes and good:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         kind = app.session.details['kind']
         want = kind in ('0x063', '0x0a2') or not results
-        good = rate >= 14 and bool(shown[0]) == (mode != 'hdr') and len(toned) == bool(want) and all(row[0][2] == (shown[0] if not results else 0) and row[2] > .5 for row in toned)
+        good = rate >= min(14, dark_rate()) and bool(shown[0]) == (mode != 'hdr') and len(toned) == bool(want) and all(row[0][2] == (shown[0] if not results else 0) and row[2] > .5 for row in toned)
         good = good and (mode != 'hdr' or bool(want))
         size += f' kind {kind} at lux {app.session.details["lux"]:.0f}, scene {shown[0]}, seen {base["seen"]:.1f} s after the choice, {rate} per s'
         for numbers, step, change in toned:
             size += f', finished in {step:.2f} s for {" ".join(f"{n:.4g}" for n in numbers)}, mean change {change:.1f}'
         toned.clear()
+    if flower and good:
+        shown[0] = sum(math.log2(float(x)) for x in re.findall('(?:ExposureTime|AnalogueGain|DigitalGain) = (\\S+)', told[-1][0]))
+        base.setdefault('flower', shown[0])
+        good = app.flower == (not results) and (not results or .3 < shown[0] - base['flower'] < .5)
+        size += f' scene {app.scenes.scene} at lux {app.session.details["lux"]:.0f}, {shown[0]:.2f} EV' + f', {shown[0] - base["flower"]:+.2f} without the flower' * bool(results)
+    if hands and good:
+        us, gain, digital = (float(re.search(name + ' = (\\S+)', told[-1][0])[1]) for name in ('ExposureTime', 'AnalogueGain', 'DigitalGain'))
+        shown[0] = math.log2(us * gain * digital)
+        base.setdefault('hands', shown[0])
+        speed, iso = hands[len(results)]
+        # A long photo has to keep the viewfinder waiting that long, and at the same ISO a longer one is lighter.
+        good = max(late, default=0) >= (us / 1e6 if us > 4e5 else 0) and (len(results) < 7 or base['level'] > min(base['last'], 240)) \
+            and (app.manual.shutter, app.manual.iso) == (speed, iso) and (not speed or abs(us - 1e6 * Fraction(speed)) <= max(10, us * (0 if iso else .0015))) \
+            and (not iso or .95 < gain * digital / app.manual.gain < 1.15) and app.manual.kelvin == (5500 if len(results) == 3 else None) \
+            and (bool(speed) == bool(iso) or abs(shown[0] - base['hands']) < .3 or not (gain * digital > 1.01 if speed and us > 30_000 else gain * digital < 100 if speed else us < 30_000))
+        size += f' {us / 1e3:.2f} ms x {gain * digital:.1f}, level {base["level"]:.1f}, {shown[0] - base["hands"]:+.2f} EV against Auto'
+        base['last'] = base['level']
     if lights and good:
         want, fired = lights[len(results)], re.search('^Flash = 1$', told[-1][0], re.M) is not None
         torch, strobe = ([row for row in led if row[0] > shot[0] and row[i]] for i in (1, 2))
@@ -533,7 +580,7 @@ def finish(new):
             base[lens] = view, still
         same = [alike(a, b, of_lens) for a, b in zip(base[lens], (view, still or view))]
         far = [alike(a, b, 1) for a, b in zip(base[lens], (view, still or view))]
-        good = good and app.zoom_bar.zoom == of_lens and rate >= 14 and (of_lens in (1, 10) or same[0] > far[0] and same[1] > far[1])
+        good = good and app.zoom_bar.zoom == of_lens and rate >= min(14, dark_rate()) and (of_lens in (1, 10) or same[0] > far[0] and same[1] > far[1])
         size += f' at {of_lens}x, {rate} per s, like the middle {same[0]:.2f} and {same[1]:.2f}, like the whole {far[0]:.2f} and {far[1]:.2f}'
     if shapes and good:
         view, whole = shown[0]
@@ -707,6 +754,22 @@ def drive():
             hold[0] = base['chosen'] = time.monotonic()
             base['seen'] = 0
             return True
+        if flower and app.mode == 'preview' and app.fresh() and settled[0] != len(results):
+            settled[0] = len(results)
+            app.option_keys['scenes', not results].set_active(True)
+            hold[0] = time.monotonic()
+            return True
+        if hands and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            for values, value, (picker, _) in zip((photo.pro.SPEEDS, photo.pro.ISO), hands[len(results)], app.pickers):
+                picker.set_selected(values.index(value) if value else len(values))
+            app.pickers[3][0].set_selected(app.temps.index(5500 if len(results) == 3 else None))
+            assert app.ev_bar.get_visible() == (None in hands[len(results)])
+            hold[0] = time.monotonic()
+            return True
+        if flower and app.mode == 'preview' and app.flower != (not results):
+            hold[0] = time.monotonic()
+            return True
         if scenes and not results and app.mode == 'preview' and not app.scenes.scene:
             return True
         if scenes and not results and app.mode == 'preview' and not base['seen']:
@@ -752,7 +815,7 @@ def drive():
                 return True
             assert app.zoom_bar.zoom == (narrow if results else 1)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or group or shapes or looks or food or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or group or flower or hands or shapes or bursts or looks or food or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':

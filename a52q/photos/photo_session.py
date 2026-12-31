@@ -324,6 +324,8 @@ class Session:
         unzoomed = 0
         position = heard = 0
         future = None
+        # The preview rests while a photo is exposed.
+        longest = 2 * (getattr(self.settings, 'us', None) or 0) / 1e6
         last = time.monotonic()
         while True:
             if future and future.done():
@@ -338,7 +340,7 @@ class Session:
                 if stop.is_set() and not self.busy:
                     self.closed = True
                     return
-            if time.monotonic() - last > (5 if first_rgb is not None else 20):
+            if time.monotonic() - last > (5 + longest if first_rgb is not None else 20):
                 raise TimeoutError('preview stalled')
             if self.busy and time.monotonic_ns() - self.request[0] > 60_000_000_000:
                 raise TimeoutError('photo stalled')

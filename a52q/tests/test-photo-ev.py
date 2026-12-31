@@ -108,9 +108,11 @@ assert not app.ev_bar.get_visible()
 for mode in ([sys.argv[1]] if device else ['photo', 'pro']):
     select(mode)
     if mode == 'pro':
-        assert not app.ev_bar.get_visible() and app.iso_field.get_visible()
-        speed.set_selected(len(pro.SPEEDS))
-        assert app.auto_iso.get_visible() and not app.iso_field.get_visible()
+        speed.set_selected(0)
+        assert app.ev_bar.get_visible() and app.settings() == pro.Shot(pro.SPEEDS[0], None, ev=0)
+        app.pickers[1][0].set_selected(0)
+        assert not app.ev_bar.get_visible() and app.settings() == pro.Shot(pro.SPEEDS[0], pro.ISO[0])
+        app.reset_pro()
     assert app.ev_bar.get_visible()
     levels, saved = [], []
     for bias in (-1, 1):
@@ -145,7 +147,7 @@ for mode in ([sys.argv[1]] if device else ['photo', 'pro']):
     if mode == 'pro':
         select('pro')
         app.reset_pro()
-        assert not app.ev_bar.get_visible() and app.bias.get_selected() == pro.EV.index(0)
-        assert app.settings() == pro.Shot(50, 200)
+        assert app.ev_bar.get_visible() and app.bias.get_selected() == pro.EV.index(0)
+        assert app.settings() == pro.Shot(None, None, ev=0)
 app.window.close()
 print('PASS exposure UI', sys.argv[1])

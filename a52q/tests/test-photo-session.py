@@ -116,6 +116,17 @@ class Buttons(unittest.TestCase):
             if not lit:
                 self.assertEqual(app.session.press.call_args[0][0].suffix, '.heic')
 
+    def test_flower(self):
+        """0.4 EV less, and the user's own choice a fifth stronger towards bright and weaker towards dark"""
+        import a52_photo as ui
+
+        for own, less in (None, -.4), (0, -.4), (1, .8), (-1, -1.2), (2, 2), (-2, -2):
+            app = Mock(flower=False, manual=own if own is None else SimpleNamespace(ev=own))
+            for flower in False, True, True, False:
+                ui.Photo.expose(app, flower)
+            self.assertEqual([call.args[0] for call in app.session.command.call_args_list],
+                             [f'set exposure-value {less:g}', f'set exposure-value {own or 0:g}'])
+
     def test_hints(self):
         """Macro only from Main, Night from Main and Ultra-wide and only in three viewfinders until it is used"""
         import a52_photo as ui
