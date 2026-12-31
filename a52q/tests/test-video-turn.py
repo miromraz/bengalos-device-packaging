@@ -85,7 +85,7 @@ def drive():
 
 
 a52_video.pictures = lambda: out
-a52_video.photo_option = lambda name: name == 'mirror' and PLAN[done][2]
+a52_video.photo_option = lambda name, usual=False: name == 'mirror' and PLAN[done][2]
 a52_video.recorder.video_snap.COMMAND = app_dir / 'a52-photo'
 Video.video_folder = lambda self: out
 a52_video.level.Hold.run = lambda self, wanted: None      # the phone itself lies still
