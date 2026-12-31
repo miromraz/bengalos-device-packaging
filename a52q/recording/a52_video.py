@@ -41,10 +41,10 @@ SPEEDS = pro.SPEEDS[pro.SPEEDS.index('1/30'):]
 LAMP = Path('/sys/class/leds/white:torch/brightness')
 
 
-def grid_lines():
+def photo_option(name):
     """One choice for photos and videos, as in Samsung's camera: the one in the menu of A52 Photo"""
     try:
-        return json.loads((Path(GLib.get_user_config_dir()) / 'a52-photo.json').read_text())['grid'] is True
+        return json.loads((Path(GLib.get_user_config_dir()) / 'a52-photo.json').read_text())[name] is True
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -722,18 +722,19 @@ class Video(Gtk.Application):
             if self.manual:
                 self.direct.settings, point = self.settings(), None
             self.finder = finder.Finder(self.lens == 'front', recorder.MODES[height][:2])
-            self.finder.grid, self.finder.level = grid_lines(), self.level
+            self.finder.grid, self.finder.level = photo_option('grid'), self.level
             self.level.run(self.finder.grid)
         if self.super_slow:
             self.direct = super_slow.Moment(self.lend, self.stop)
         self.show_zoom()
+        mirror = self.lens == 'front' and photo_option('mirror')
         if recording and not self.fps and not self.gyro and not self.take.get_active():
             self.shots = recorder.VideoPhotos(height, self.lens, pictures(),
-                                              lambda path: GLib.idle_add(self.photo_saved, path))
+                                              lambda path: GLib.idle_add(self.photo_saved, path), mirror)
         threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
                                                   self.gyro, self.hyperlapse, self.take.get_active(), self.fps,
                                                   self.hevc.get_active() and self.lens != 'macro' and not self.gyro
-                                                  and not self.take.get_active(), self.direct, self.hold.turn)).start()
+                                                  and not self.take.get_active(), self.direct, self.hold.turn, mirror)).start()
 
     def lend(self, picture):
         self.frame = picture
@@ -789,7 +790,7 @@ class Video(Gtk.Application):
         return videos / datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
 
     def worker(self, recording, height, point, camera, gyro, hyperlapse=False, take=False, fps=None, hevc=False,
-               direct=None, turn=0):
+               direct=None, turn=0, mirror=False):
         output = error = None
         try:
             def frame(data):
@@ -811,7 +812,7 @@ class Video(Gtk.Application):
                 output = self.destination()
                 saved = recorder.record(output, height, 10 if take else None, on_frame=direct or frame, stop=self.stop,
                                         point=point, camera=camera, stabilize=gyro, hyperlapse=hyperlapse,
-                                        shots=self.shots, fps=fps, hevc=hevc, turn=turn)
+                                        shots=self.shots, fps=fps, hevc=hevc, turn=turn, mirror=mirror)
                 if saved is False:
                     output = None
                     error = 'Stopped before enough frames arrived to save a clip'

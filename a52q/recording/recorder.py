@@ -111,8 +111,8 @@ def source(height, point=None, *, camera='main', crop=''):
 
 class VideoPhotos:
     """One pending request or encoder job per recording. Never queue a burst."""
-    def __init__(self, height, camera, folder, notify):
-        self.height = height
+    def __init__(self, height, camera, folder, notify, mirror=False):
+        self.height, self.mirror = height, mirror
         self.camera = camera
         self.visible, self.rows, self.width, self.padded = MODES[height][:4]
         self.size = self.width * self.padded * 3 // 2
@@ -160,7 +160,7 @@ class VideoPhotos:
         path = None
         if self.snap:
             try:
-                jpeg = self.snap.photo(self.zoom, self.look, self.turn)
+                jpeg = self.snap.photo(self.zoom, self.look, self.turn, self.mirror)
                 if jpeg:
                     name = datetime.now().strftime('A52-%Y%m%d-%H%M%S-%f')
                     path = save_jpeg(self.folder, name, jpeg)
@@ -171,15 +171,14 @@ class VideoPhotos:
             self._done(path)
             return
         try:
-            # Match the MP4's bottom crop and display matrix. The front
-            # viewfinder is mirrored, but the saved clip and JPEG are not.
-            turn = ('null', 'transpose=clock', 'hflip,vflip', 'transpose=cclock')[video_snap.right(self.camera, self.turn) // 90]
+            # Match the MP4's bottom crop and display matrix.
+            turn = ('null', 'transpose=clock', 'hflip,vflip', 'transpose=cclock')[video_snap.right(self.camera, self.turn, self.mirror) // 90]
             result = subprocess.run([
                 'ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-f', 'rawvideo',
                 '-pixel_format', 'nv12', '-video_size', f'{self.width}x{self.padded}',
                 '-color_range', 'pc', '-colorspace', 'smpte170m',
                 '-i', 'pipe:0', '-filter_threads', '2',
-                '-vf', f'crop={self.visible}:{self.rows}:{(self.width-self.visible)//2}:0,{turn}',
+                '-vf', f'crop={self.visible}:{self.rows}:{(self.width-self.visible)//2}:0,{"vflip," * self.mirror}{turn}',
                 '-frames:v', '1', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p',
                 '-threads', '2', '-q:v', '2', '-f', 'image2pipe', 'pipe:1',
             ], input=data, capture_output=True, timeout=8, check=True)
@@ -208,7 +207,12 @@ class VideoPhotos:
             self._done(None)
 
 
-def pipeline(height, live=False, point=None, *, camera='main', photos=False, hevc=False, direct=None):
+# For the encoder, to save Front as the viewfinder shows it. As in Samsung's app the picture is turned over, not left to right:
+# it lies on its side.
+MIRROR = ',vertical_flip=1'
+
+
+def pipeline(height, live=False, point=None, *, camera='main', photos=False, hevc=False, direct=None, mirror=False):
     if height not in MODES or (hevc and camera == 'macro'):
         raise ValueError('Unsupported recording mode')
     mb, level = MODES[height][5 if hevc else 4]
@@ -222,7 +226,7 @@ def pipeline(height, live=False, point=None, *, camera='main', photos=False, hev
                   'appsink name=photo async=false sync=false enable-last-sample=false '
                   'max-buffers=1 drop=true wait-on-eos=false split. ! queue ! ')
     return source(height, point, camera=camera, crop=direct.crop if direct else '') + branch + f'''v4l2{codec}enc output-io-mode=dmabuf-import capture-io-mode=mmap
-        extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30" !
+        extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30{MIRROR * mirror}" !
         video/x-{codec},level=(string){level} ! {codec}parse ! queue ! mux.
         {AUDIO}
         matroskamux name=mux ! filesink location=capture.mkv'''
@@ -287,7 +291,7 @@ def probe(path, *, silent=False, fps=None, stamps=None):
 LAPSE_LABELS = {'x4': 'Hyperlapse', 'auto': 'Auto Hyperlapse', 'night': 'Night Hyperlapse'}
 
 
-def video_options(height, codec="h264"):
+def video_options(height, codec="h264", mirror=False):
     # Both direct PIX and the gyro path carry full-range Rec. 601 NV12.
     # Preserve the samples. Describe them in the codec VUI and MP4, with
     # the same sRGB approximation as Snapshot. Leaving the primaries
@@ -295,16 +299,16 @@ def video_options(height, codec="h264"):
     w, h, stride, rows, *_ = MODES[height]
     side = (stride-w)//2
     crop = f'crop_left={side}:crop_right={side}:' if side else ''
-    metadata = (f'{codec}_metadata={crop}crop_bottom={rows-h}:video_full_range_flag=1'
+    metadata = (f'{codec}_metadata={crop}crop_{"top" if mirror else "bottom"}={rows-h}:video_full_range_flag=1'
                 ':matrix_coefficients=6:transfer_characteristics=13:colour_primaries=1')
     return ['-bsf:v', metadata, '-color_range:v', 'pc', '-colorspace:v', 'smpte170m',
             '-color_trc:v', 'iec61966-2-1', '-color_primaries:v', 'bt709',
             '-movflags', '+faststart', *video_snap.location()] + (['-tag:v', 'hvc1'] if codec == 'hevc' else [])
 
 
-def rotation(camera, turn):
+def rotation(camera, turn, mirror=False):
     """The same as an MP4 has it: to the left, and to the right with a minus"""
-    right = video_snap.right(camera, turn)
+    right = video_snap.right(camera, turn, mirror)
     return 90 if right == 270 else -right
 
 
@@ -331,12 +335,12 @@ def finish_hyperlapse(src, dest, mode, turn=0):
     print(f'Hyperlapse {speed}, {video[2]} frames, {video[1]:.3f}s silent')
 
 
-def finish_hfr(src, dest, fps, live, camera='main', turn=0):
+def finish_hfr(src, dest, fps, live, camera='main', turn=0, mirror=False):
     height, playback, *_ = hfr.MODES[fps]
     source_stream, video, *sound = probe(src, fps=fps)
     count = video[2]
     duration = count / playback
-    options = video_options(height, source_stream['codec_name'])
+    options = video_options(height, source_stream['codec_name'], mirror)
     at = f'round(N/({playback}*TB))'
     if fps in hfr.SLOW:
         # AVC counts fields, HEVC counts progressive pictures.
@@ -346,7 +350,7 @@ def finish_hfr(src, dest, fps, live, camera='main', turn=0):
     # 9000 Hz is divisible by 30 and 60. Rounding through 100 µs input
     # ticks still gives the exact output tick for every packet.
     options[1] += f',setts=pts={at}:dts={at}:duration=round(1/({playback}*TB))'
-    turned = rotation(camera, turn)
+    turned = rotation(camera, turn, mirror)
     rotate = ['-display_rotation:v:0', str(turned)] if live else []
     mux = ['-c', 'copy']
     if sound:
@@ -382,7 +386,7 @@ def finish_hfr(src, dest, fps, live, camera='main', turn=0):
           f'played at {playback} fps for {duration:.3f}s')
 
 
-def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None, turn=0):
+def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None, turn=0, mirror=False):
     # The microphone starts before the sensor. Keep only the common interval,
     # preserving packet times and cropping the Venus alignment padding in the SPS.
     src, dest = str(capture or directory / 'capture.mkv'), str(directory / 'clip.mp4')
@@ -390,7 +394,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None,
         fps = int(seconds[3:].rstrip('p'))
         if fps not in hfr.RATES.get(camera, ()) or height != hfr.MODES[fps][0]:
             raise ValueError('Invalid high-speed recording')
-        return finish_hfr(src, dest, fps, seconds.endswith('p'), camera, turn)
+        return finish_hfr(src, dest, fps, seconds.endswith('p'), camera, turn, mirror=mirror)
     if seconds in LAPSE_LABELS:
         if (height, camera) != (1080, 'main'):
             raise ValueError('Invalid Hyperlapse capture')
@@ -406,7 +410,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None,
         # Keep the measured interval. Adding the start back to this float can
         # put a valid capture just beyond its own end (1.009 to 5.015 s).
         seconds = overlap
-        rotate = ['-display_rotation:v:0', str(rotation(camera, turn))]
+        rotate = ['-display_rotation:v:0', str(rotation(camera, turn, mirror))]
     elif overlap + 0.000001 < seconds:
         raise ValueError('Insufficient overlapping camera and microphone data')
     # probe() reports absolute packet PTS. Keep that time base through the
@@ -414,7 +418,7 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None,
     # Rebasing the input first would seek past the initial video keyframe.
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', *rotate, *input_options(src), '-i', src,
                     '-ss', str(v[0]), '-t', str(seconds), '-c', 'copy',
-                    *video_options(height, original['codec_name']), dest], check=True)
+                    *video_options(height, original['codec_name'], mirror), dest], check=True)
     stream, video, audio = probe(dest)
     print(f'Camera startup {v[0]:.3f}s. {video[2]} frames at {video[4]:.2f} fps, '
           f'{audio[2]} AAC packets. Video {video[0]:.3f}–{video[1]:.3f}s, '
@@ -438,7 +442,7 @@ def check_track_times(video, audio, seconds):
 # A private file survives a failed pipeline, mux, publication or app exit.
 # Keep the trim and rotation settings with it, even when no more bytes can
 # be written. No sidecar or global database is required for a retry.
-RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|1440|2160|full)-(hfr60p?|hfr120p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-(?:t(90|180|270)-)?[a-z0-9_]+\.mkv')
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|1440|2160|full)-(hfr60p?|hfr120p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-(?:t(90|180|270)-)?(mirror-)?[a-z0-9_]+\.mkv')
 
 
 class InterruptedCapture(RuntimeError):
@@ -471,14 +475,14 @@ def pending(folder):
     return sorted(clips, reverse=True)
 
 
-def publish(raw, output, height, seconds, camera, capture=None, turn=0):
+def publish(raw, output, height, seconds, camera, capture=None, turn=0, mirror=False):
     capture = capture or Path(raw.name)
     os.fsync(raw.fileno())
     # Only the derived MP4 is disposable. Keep the source until the final
     # name and its data have both reached the filesystem.
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         directory = Path(tmp)
-        finish(height, seconds, directory, camera=camera, capture=capture, turn=turn)
+        finish(height, seconds, directory, camera=camera, capture=capture, turn=turn, mirror=mirror)
         clip = directory / 'clip.mp4'
         clip.chmod(0o600)
         with clip.open('rb') as saved:
@@ -516,16 +520,16 @@ def discard(capture, expected):
 
 def recover(capture, output):
     output = check_output(output)
-    with locked_capture(capture) as (raw, (camera, height, length, turn)):
+    with locked_capture(capture) as (raw, (camera, height, length, turn, mirror)):
         if length == 'live':
             length = None
         elif length not in LAPSE_LABELS and not length.startswith('hfr'):
             length = int(length)
-        publish(raw, output, height if height == 'full' else int(height), length, camera, turn=int(turn or 0))
+        publish(raw, output, height if height == 'full' else int(height), length, camera, turn=int(turn or 0), mirror=bool(mirror))
 
 
-def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False, turn=0):
-    """Without a length it goes on until 'stop', or until the storage is nearly full. 'turn': of the phone, to the right."""
+def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False, turn=0, mirror=False):
+    """Without a length it goes on until 'stop', or until the storage is nearly full. 'turn': of the phone, to the right. mirror: Front as in the viewfinder."""
     output = check_output(output)
     if not (stop if seconds is None else 1 <= seconds <= 60):
         raise ValueError('Choose 1 to 60 seconds')
@@ -569,18 +573,18 @@ def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None
         seconds = min(fits, gyro_record.longest(camera)) if stabilize else fits
     if fps:
         desc = hfr.pipeline(sensor, fps, seconds * fps, preview(camera) if on_frame else None, AUDIO,
-                            hevc)
+                            hevc, MIRROR * mirror)
     else:
         configure()
     if not stabilize and not fps:
         desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots), hevc=hevc,
-                        direct=on_frame if hasattr(on_frame, 'attach') else None)
+                        direct=on_frame if hasattr(on_frame, 'attach') else None, mirror=mirror)
     length = 'live' if on_frame else seconds
     if hyperlapse:
         length = 'x4' if hyperlapse is True else hyperlapse
     if fps:
         length = f'hfr{fps}' + ('p' if on_frame else '')
-    prefix = f'.a52-{camera}-{height}-{length}-' + f't{turn}-' * bool(turn)
+    prefix = f'.a52-{camera}-{height}-{length}-' + f't{turn}-' * bool(turn) + 'mirror-' * mirror
     # A failed HFR session must not be recoverable as a verified movie.
     verified = not fps
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix='.checking-' if fps else prefix, suffix='.mkv',
@@ -615,7 +619,7 @@ def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None
                 if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
                     capture.unlink()
                 return False
-            publish(raw, output, height, None if length == 'live' else length, camera, capture, turn)
+            publish(raw, output, height, None if length == 'live' else length, camera, capture, turn, mirror)
         except Exception as exc:
             if not verified or not os.fstat(raw.fileno()).st_size:
                 capture.unlink(missing_ok=True)

@@ -100,12 +100,12 @@ def location():
     return ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else []
 
 
-def right(camera, turn):
+def right(camera, turn, mirror=False):
     """
     How far a camera's picture has to turn right to be upright while the phone itself is turned right by so many degrees.
-    As in Samsung's app the back cameras turn along with the phone, Front against it.
+    As in Samsung's app the back cameras turn along with the phone, Front against it, but not in a mirror.
     """
-    return (270 - turn if camera == 'front' else 90 + turn) % 360
+    return (90 + turn if camera != 'front' else 270 + turn if mirror else 270 - turn) % 360
 
 
 class Channel:
@@ -163,7 +163,7 @@ class Channel:
         except OSError:
             pass
 
-    def photo(self, zoom=1, look=None, turn=0):
+    def photo(self, zoom=1, look=None, turn=0, mirror=False):
         if self.press is None:
             return None
         deadline = time.monotonic() + REPLY_TIMEOUT
@@ -197,7 +197,7 @@ class Channel:
                 received = time.monotonic_ns()
                 print(f'SNAP press-to-reply {(received-press)//1000} us')
                 photo = runpy.run_path(str(COMMAND))
-                header = photo['exif']((1, 6, 3, 8)[right(self.camera, turn) // 90], exposure, iso, camera=self.camera, zoom=zoom,
+                header = photo['exif']((1, 6, 3, 8)[right(self.camera, turn, mirror) // 90], exposure, iso, camera=self.camera, zoom=zoom,
                                        place=position())
                 # Centre cuts on even coordinates keep NV12 chroma aligned.
                 base = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
@@ -205,15 +205,16 @@ class Channel:
                     folder = Path(tmp)
                     pad = width * ((rows-visible)//2)
                     with (folder / 'still.bin').open('xb') as out:
-                        if columns == width:
+                        if columns == width and not mirror:
                             copy_range(fds[0], out.fileno(), pad, luma-2*pad)
                             copy_range(fds[0], out.fileno(), luma+pad//2, luma//2-pad)
                         else:
-                            # Front square retains all rows of both planes.
                             left = (width-columns)//2
                             with mmap.mmap(fds[0], luma*3//2, access=mmap.ACCESS_READ) as src:
-                                for pos in range(left, len(src), width):
-                                    out.write(src[pos:pos+columns])
+                                for first, end in (pad, luma-pad), (luma+pad//2, luma*3//2-pad//2):
+                                    starts = range(first+left, end, width)
+                                    for pos in reversed(starts) if mirror else starts:
+                                        out.write(src[pos:pos+columns])
                     if look:
                         look.apply_nv12(folder / 'still.bin', columns, visible)
                     cropped = time.monotonic_ns()

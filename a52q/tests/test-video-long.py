@@ -78,7 +78,7 @@ def drive():
 
 
 a52_video.pictures = lambda: out
-a52_video.grid_lines = lambda: True
+a52_video.photo_option = lambda name: name == 'grid'
 Video.video_folder = lambda self: out
 app = Video()
 GLib.timeout_add(50, drive)

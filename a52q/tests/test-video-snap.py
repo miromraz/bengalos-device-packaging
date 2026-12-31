@@ -78,8 +78,8 @@ def test():
             else:
                 assert len(data) == height * shots.width and shots.snap.result is None
             print('PASS', height, case)
-        for case in ('ok', 'wrong-sensor'):
-            shots = recorder.VideoPhotos(1080, 'front', folder, lambda _: None)
+        for case, mirror in ('ok', False), ('ok', True), ('wrong-sensor', False), ('wrong-sensor', True):
+            shots = recorder.VideoPhotos(1080, 'front', folder, lambda _: None, mirror)
             shots.snap = snap.Channel('front')
             shots.snap.server.send(b'R')
             assert shots.request()
@@ -91,12 +91,14 @@ def test():
             data = sp.check_output(['ffmpeg', '-xerror', '-v', 'error', '-i', path,
                                     '-threads', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
             if case == 'ok':
-                assert len(data) == 3264 * 1836 and 10 < data[0] < 60 and data[1835] > 180
+                # Its first rows are dark. They are on the left, in a mirror on the right.
+                left, right = (data[1835], data[0]) if mirror else (data[0], data[1835])
+                assert len(data) == 3264 * 1836 and 10 < left < 60 and right > 180
                 info = tags(path)
                 assert (info[274], info[33434], info[34855]) == (8, (16000, 1_000_000), 200)
             else:
                 assert len(data) == 1920 * 1080 and shots.snap.result is None
-            print('PASS front', case)
+            print('PASS front', case, mirror)
         for camera, mode, size in [('front', 'full', '3264,1468'), ('front', 1440, '2448,2448'),
                                    ('main', 'full', '4624,2084')]:
             shots = recorder.VideoPhotos(mode, camera, folder, lambda _: None)

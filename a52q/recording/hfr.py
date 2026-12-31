@@ -67,7 +67,7 @@ def available(fps, camera):
         return False
 
 
-def pipeline(camera, fps, target, preview, audio, hevc=False):
+def pipeline(camera, fps, target, preview, audio, hevc=False, controls=''):
     height, _, mb, level, _ = MODES[fps]
     bitrate = mb * 1_000_000
     if hevc:
@@ -85,7 +85,7 @@ def pipeline(camera, fps, target, preview, audio, hevc=False):
         video/x-raw,format=NV12,width={width},height={padded},framerate={fps}/1 !
         identity eos-after={target + LEAD[fps] + 1} ! identity name=seq silent=false !
         {branch}v4l2{codec}enc output-io-mode=dmabuf-import capture-io-mode=mmap
-        extra-controls="controls,video_bitrate={bitrate},video_peak_bitrate={bitrate},video_gop_size=30" !
+        extra-controls="controls,video_bitrate={bitrate},video_peak_bitrate={bitrate},video_gop_size=30{controls}" !
         video/x-{codec},level=(string){level} ! {codec}parse ! queue ! mux.
         {audio if fps == 60 else ''}
         matroskamux name=mux timecodescale=100000 ! filesink location=capture.mkv'''
