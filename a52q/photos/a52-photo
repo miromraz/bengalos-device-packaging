@@ -84,7 +84,7 @@ def gps(place):
 
 def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1, flash=False, place=None):
     """APP1 with what the stock camera records of a photo and we know."""
-    if orientation not in (1, 3, 6, 8) or not 1 <= exposure <= 10_000_100:       # 10 s in the sensor's steps
+    if orientation not in (1, 3, 6, 8) or exposure is not None and not 1 <= exposure <= 10_000_100:       # 10 s in the sensor's steps
         raise ValueError('invalid orientation or shutter time')
     when = when or datetime.now()
     date = when.strftime('%Y:%m:%d %H:%M:%S')
@@ -92,7 +92,7 @@ def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoo
     first = [(271, 2, 'samsung'), (272, 2, 'SM-A525F'), (274, 3, orientation), (306, 2, date)]
     links = [(34665, 4, 0)] + [(34853, 4, 0)] * bool(place)
     start = 8 + len(directory(0, first + links))
-    shot = [(33434, 5, (exposure, 1_000_000)), (33437, 5, (round(number * 100), 100)),
+    shot = [(33434, 5, (exposure, 1_000_000))] * (exposure is not None) + [(33437, 5, (round(number * 100), 100)),
             (36867, 2, date), (36868, 2, date), (37385, 3, int(flash)),
             (37386, 5, (round(focal * 100), 100)), (37521, 2, when.strftime('%f')[:3]),
             (37522, 2, when.strftime('%f')[:3])]

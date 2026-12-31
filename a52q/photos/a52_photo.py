@@ -24,6 +24,7 @@ from media_review import Review, shutter_keys
 SESSION = Path(__file__).with_name('session').is_dir()
 if SESSION:
     import beauty
+    import camera_view
     import filters
     import finder
     import clip
@@ -65,8 +66,9 @@ if SESSION and (portrait.ROOT / 'h/portrait').is_file():
     CHOICES += (('Main Portrait · 16 MP', 'main', 'portrait'),)
 if SESSION and (portrait.FRONT_ROOT / 'h/front').is_file():
     CHOICES += (('Front Portrait · 8 MP', 'front', 'portrait'),)
-if Path(__file__).with_name('libpanorama.so').is_file():
-    import panorama
+import panorama
+STITCHER = SESSION and panorama.STOCK.is_file()
+if STITCHER or panorama.LIB.is_file():
     CHOICES += (('Main Panorama', 'main', 'panorama'),)
 if SESSION:
     CHOICES += (('Main Food · 16 MP', 'main', 'food'),)
@@ -100,6 +102,13 @@ def sweep_view():
         videoconvert ! video/x-raw,format=RGB !
         videoflip video-direction=90r ! appsink name=view sync=false drop=true
         max-buffers=1 wait-on-eos=false'''
+
+
+def wide_view():
+    # As many pixels as stock takes, 3264x2448 there. This camera has no such stream with 30 pictures a second.
+    return f'''libcamerasrc name=camera camera-name="/base/soc@0/{LENSES['main']}" !
+        video/x-raw,format=NV12,width=3840,height=2176,framerate=30/1 !
+        appsink name=view sync=false drop=true max-buffers=1 wait-on-eos=false'''
 
 
 def viewfinder(lens, manual=None):
@@ -1078,6 +1087,8 @@ class Photo(Gtk.Application):
             self.lens.set_sensitive(False)
             self.shutter.set_label('Finish')
             self.started = time.monotonic()
+            if STITCHER:
+                self.sweep.start(self.hold.turn)
             self.collecting.set()
         elif self.mode == 'preview' and self.timer:
             self.cancel()
@@ -1198,6 +1209,13 @@ class Photo(Gtk.Application):
         if self.hold:
             self.hold.run(True)
             self.where.run(self.options['place'])
+        if self.capture_mode == 'panorama':
+            self.sweep = panorama.Stitcher(camera_view.Direct(self.sweep_picture)) if STITCHER else panorama.Sweep()
+        if self.finder:
+            self.finder.guide = self.sweep if STITCHER else None
+            if self.finder.guide:
+                self.finder.size, self.finder.top, self.finder.grid, self.finder.circle = panorama.Stitcher.SIZE, 0, False, None
+                self.finder.invalidate_size()
         self.pose()
         self.stop = threading.Event()
         self.last = self.frame = None
@@ -1212,7 +1230,7 @@ class Photo(Gtk.Application):
         try:
             if capture:
                 if self.capture_mode == 'panorama':
-                    output = self.sweep.save(pictures())
+                    output = self.sweep.save(pictures(), *([self.where.now()] if STITCHER else []))
                 elif self.manual:
                     output = save(self.camera, self.capture_mode, self.manual, self.capture_tone)
                 else:
@@ -1227,8 +1245,9 @@ class Photo(Gtk.Application):
                 os.environ['LIBCAMERA_CAMSS_TINTLESS'] = '1'
                 # Phase detection for the focus of Main, as stock
                 os.environ['LIBCAMERA_CAMSS_PD'] = '1'
-                if self.capture_mode == 'panorama':
-                    self.sweep = panorama.Sweep()
+                if self.capture_mode == 'panorama' and STITCHER:
+                    gst_run.run(wide_view(), 86400, on_frame=self.sweep.camera, stop=self.stop)
+                elif self.capture_mode == 'panorama':
                     gst_run.run(sweep_view(), 120, on_frame=self.sweep_frame, stop=self.stop,
                                 frame_bytes=panorama.W * panorama.H * 3)
                 else:
@@ -1269,6 +1288,11 @@ class Photo(Gtk.Application):
             self.sweep.observe(pixels)
         self.update(panorama.preview(pixels))
 
+    def sweep_picture(self, picture):
+        if self.collecting.is_set() and not self.stop.is_set():
+            self.sweep.observe(picture)
+        self.update(picture)
+
     def update(self, pixels):
         self.frame = (time.monotonic(), pixels)
         if not isinstance(pixels, bytes):
@@ -1277,10 +1301,10 @@ class Photo(Gtk.Application):
     def paint(self):
         """The camera's own picture, as soon as it is there"""
         frame = self.frame
-        if frame and not isinstance(frame[1], bytes) and self.mode in ('preview', 'processing'):
+        if frame and not isinstance(frame[1], bytes) and self.mode in ('preview', 'processing', 'sweep'):
             self.finder.mirror = self.camera == 'front'
             self.finder.spot = self.spot
-            self.finder.show(frame[1])
+            self.finder.show(finder.direct(frame[1]) if self.finder.guide else frame[1], frame[1])
             if self.preview.get_paintable() != self.finder:
                 self.preview.set_paintable(self.finder)
 
@@ -1427,6 +1451,11 @@ class Photo(Gtk.Application):
                     if self.gif and self.gif.over:
                         self.end_hold()
                 return True
+            if self.mode == 'sweep' and STITCHER:
+                self.status.set_text(self.sweep.hint)
+                if self.sweep.over:
+                    self.halt('stitch', 'Finishing sweep…')
+                return True
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)
                 self.status.set_text(f'{count} / {panorama.LIMIT} · {self.sweep.hint}')
@@ -1441,7 +1470,7 @@ class Photo(Gtk.Application):
                 light = f'Flash {("off", "auto", "on")[self.flash()]}'
                 hint = 'HDR · Hold still in good light' if self.capture_mode == 'hdr' else light
                 if self.capture_mode == 'panorama':
-                    hint = 'Turn slowly after Start'
+                    hint = 'Touch Start, then turn slowly in one direction' if STITCHER else 'Turn slowly after Start'
                 if self.capture_mode == 'pro':
                     hint = 'Focus distance is approximate · ' + light
                     if self.tone != pro.Tone():
@@ -1474,8 +1503,8 @@ class Photo(Gtk.Application):
                 self.open_preview()
                 return
             if self.mode == 'stitch':
-                if len(self.sweep.frames) < 2:
-                    text = 'No overlap found. Turn slowly in good light.'
+                if self.sweep.problem:
+                    text = self.sweep.problem
                 else:
                     self.mode = 'saving'
                     self.status.set_text('Joining photos…')
@@ -1486,6 +1515,8 @@ class Photo(Gtk.Application):
                 self.status.set_text('Taking photo… Keep still')
                 threading.Thread(target=self.worker, args=(True,)).start()
                 return
+        if STITCHER and self.sweep:
+            self.sweep.close()
         self.sweep = None
         if self.hold:
             self.hold.run(False)

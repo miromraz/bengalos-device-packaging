@@ -219,6 +219,11 @@ class Direct:
         """Focus and exposure follow this point of the sensor's picture, None: they choose."""
         self.command('focus' + ''.join(f' {v:.4f}' for v in spot or ()))
 
+    def hold(self):
+        """Exposure and white balance stay as they are now. Returns the exposure time in us and the gain, if they are known."""
+        self.set({'exposure-time-mode': 'manual', 'analogue-gain-mode': 'manual', 'awb-enable': 'false'})
+        return None, None
+
     def attach(self, pipe):
         self.view = View(pipe, self.name, self.whole)
         self.view.zoom = self.zoom

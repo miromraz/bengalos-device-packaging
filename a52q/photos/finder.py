@@ -175,8 +175,9 @@ class Finder(GObject.Object, Gdk.Paintable):
     size: the part of the sensor's picture that counts, in the middle and from row 'top' on. grid: lines at the thirds.
     level: draws the level that comes with them.
     circle: the sharp part of Food, middle and diameter in units of the width. page: the corners of a document.
+    guide: draws where the panorama goes.
     """
-    top, grid, level, circle, page = 0, False, None, None, None
+    top, grid, level, circle, page, guide = 0, False, None, None, None, None
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
@@ -246,6 +247,8 @@ class Finder(GObject.Object, Gdk.Paintable):
             snapshot.append_border(mark, [1.5] * 4, [colour] * 4)
         if self.page:
             outline(snapshot, self.page, width, height)
+        if self.guide:
+            self.guide.draw(snapshot, width, height)
         if self.spot:
             side = width / 8
             mark = Gsk.RoundedRect()

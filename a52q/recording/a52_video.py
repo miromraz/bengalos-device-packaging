@@ -41,6 +41,7 @@ except ValueError:
 SPEEDS = pro.SPEEDS[pro.SPEEDS.index('1/30'):]
 LAMP = Path('/sys/class/leds/white:torch/brightness')
 LENGTHS = [0, 10, 30, 60, 120, 180, 300]  # minutes of a Hyperlapse, 0 without an end
+KEPT = Path(GLib.get_user_config_dir()) / 'a52-video.json'      # whether Super Steady was in use, if that is to be kept
 
 
 def photo_option(name, usual=False):
@@ -156,6 +157,9 @@ class Video(Gtk.Application):
         self.length.set_tooltip_text('Length of the recording, which then ends by itself')
         self.length.update_property([Gtk.AccessibleProperty.LABEL], ['Length of the recording'])
         formats.append(self.length)
+        self.keep = Gtk.CheckButton(label='Keep', tooltip_text='Start with Super Steady the next time too', active=KEPT.is_file())
+        self.keep.connect('toggled', self.remember)
+        formats.append(self.keep)
         self.reset = Gtk.Button(label='Reset')
         self.reset.connect('clicked', self.reset_pro)
         formats.append(self.reset)
@@ -259,7 +263,14 @@ class Video(Gtk.Application):
         self.recovery.append(actions)
         body.append(self.recovery)
         self.refresh_clips()
+        try:
+            steady = json.loads(KEPT.read_text()) is True
+        except (OSError, ValueError):
+            steady = False
         self.choices(True)
+        if steady and gyro_record.available('wide'):
+            self.camera.set_selected(tuple(recorder.CAMERAS).index('wide'))
+            self.resolution.set_selected(self.gyro_index)
         self.window.set_child(body)
         self.window.present()
         GLib.timeout_add(60, self.display)
@@ -437,6 +448,7 @@ class Video(Gtk.Application):
         self.lamp.set_sensitive(self.lens in ('main', 'macro') and self.hyperlapse != 'night')
         self.length.set_visible(bool(self.hyperlapse))
         self.length.set_sensitive(enabled)
+        self.keep.set_visible(self.steady)
         self.shine()
 
     def shine(self, source=None):
@@ -542,6 +554,21 @@ class Video(Gtk.Application):
                                  self.lens == 'main' and bool(self.hyperlapse))
 
     @property
+    def steady(self):
+        """Super Steady"""
+        return self.lens == 'wide' and self.gyro
+
+    def remember(self, *_):
+        """Super Steady is off after a restart unless it is to be kept. As on stock"""
+        try:
+            if self.keep.get_active():
+                KEPT.write_text(json.dumps(self.steady))
+            else:
+                KEPT.unlink(missing_ok=True)
+        except OSError as error:
+            print(f'Super Steady will not be kept: {error}', flush=True)
+
+    @property
     def hyperlapse(self):
         return self.lapse_modes.get(self.resolution.get_selected(), False)
 
@@ -593,6 +620,7 @@ class Video(Gtk.Application):
         self.adjust()
         if self.gyro or self.fps:
             self.zoom_bar.set(1)
+        self.remember()
         self.show_zoom()
         if self.mode == 'preview' or (self.fps and self.mode == 'idle'):
             self.preview_status()
@@ -621,6 +649,7 @@ class Video(Gtk.Application):
     def change_camera(self, *_):
         self.resolution.set_model(Gtk.StringList.new(self.modes()))
         self.resolution.set_selected(0)
+        self.remember()
         zoom, self.next_zoom = self.next_zoom, 1
         self.direct = None
         self.show_zoom()
