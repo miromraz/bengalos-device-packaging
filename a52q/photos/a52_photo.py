@@ -72,7 +72,7 @@ OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
 TIMERS = 0, 2, 5, 10        # as on the stock camera
 # Where the stock camera has beauty. Its Photo mode chooses HDR by itself.
 BEAUTY = {*(('front', mode) for mode in ('photo', 'night', 'hdr', 'portrait', None)),
-          ('main', 'photo'), ('main', 'hdr'), ('wide', None), ('wide', 'hdr')}
+          ('main', 'photo'), ('main', 'hdr'), ('main', 'portrait'), ('wide', None), ('wide', 'hdr')}
 SCREEN = Path('/sys/class/backlight/ae94000.dsi.0')
 PULL = 24                   # pixels down on the shutter until a burst starts
 SETTLE = 1000               # ms from the white screen to the photo

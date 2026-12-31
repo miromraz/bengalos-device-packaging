@@ -58,6 +58,16 @@ with tempfile.TemporaryDirectory() as tmp:
         s.apply_nv12(photo, 3264, 2448)
         assert s.plain == fail and photo.read_bytes() == b'photo'
     assert (tmp / 'bwrap.args').read_text().split()[-4:] == ['3264', '2448', '3', '0']
+    # Beauty: on Front before the blur, on Main after it, as on stock
+    main, seen = portrait.Portrait(None), []
+    main.details['first'] = 5_000_000_000
+    main.depth, main.face = SimpleNamespace(nearest=lambda first: (first, 1, 1, b'raw'), stride=3232), (.5, .5)
+    for one in (s, main):
+        (tmp / 'bwrap.args').unlink()
+        one.iso, one.tone = 800, SimpleNamespace(apply_nv12=lambda *_: seen.append((tmp / 'bwrap.args').exists()))
+        one.apply_nv12(photo, 4624, 3468)
+        assert one.tone.iso == 800 and not one.plain
+    assert seen == [False, True]
     # The live preview: a filter that answers twice and then ends, then one that is not there at all.
     size = W * H * 3
     helper.write_text(f"""#!{sys.executable}

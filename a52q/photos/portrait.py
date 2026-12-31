@@ -309,6 +309,7 @@ class Portrait(photo_session.Session):
     """A Main photo with a blurred background. Without a usable depth picture it stays the plain photo, as on stock."""
     missing = 'depth'
     direct = False
+    tone, iso = None, 200       # publish() of a52-photo tells the photo's ISO
     LATE = .135     # seconds from the middle of a preview picture to its arrival here
 
     def __init__(self, complete):
@@ -364,7 +365,7 @@ class Portrait(photo_session.Session):
                 self.depth.release()
 
     def press(self, output, tone=None):
-        stamp = time.monotonic()
+        self.tone, stamp = tone, time.monotonic()
         accepted = super().press(output, self)
         if accepted and self.depth:
             self.depth.press(stamp)
@@ -400,13 +401,16 @@ class Portrait(photo_session.Session):
             self.details.update(depth=round((middle - first) * 1e3, 1))
         except (OSError, subprocess.SubprocessError) as error:
             print('portrait: plain photo:', error, file=sys.stderr, flush=True)
+        if self.tone:       # beauty, on the back after the blur as on stock
+            self.tone.iso = self.iso
+            self.tone.apply_nv12(path, w, h)
 
 
 class Front(photo_session.Session):
     """A Front photo with a blurred background. Without a face it stays the plain photo."""
     missing = 'face'
     direct = False
-    iso = 200           # publish() of a52-photo tells the photo's
+    tone, iso = None, 200       # publish() of a52-photo tells the photo's ISO
     restart = False
 
     def __init__(self, complete):
