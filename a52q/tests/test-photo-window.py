@@ -524,11 +524,11 @@ def finish(new):
                                                                        '-of', 'csv=p=0', burst[0]], text=True, timeout=12).split()]
         loud = subprocess.run(['ffmpeg', '-i', burst[0], '-vn', '-af', 'volumedetect', '-f', 'null', '-'], capture_output=True, text=True, timeout=12).stderr
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
-        length = float(video['duration'])
+        length, begin = float(video['duration']), float(sound['start_time'])     # the microphone needs a moment to open
         good = (good and (video['width'], video['height'], video['codec_name'], sound['codec_name'], sound['channels']) == (1440, 1080, 'h264', 'aac', 2)
-                and turn == (-90 if lens == 'main' else 90) and 2 < length < 3.3 and abs(float(sound['duration']) - length) < .15
+                and turn == (-90 if lens == 'main' else 90) and 2 < length < 3.3 and begin < .4 and abs(begin + float(sound['duration']) - length) < .1
                 and len(times) >= .85 * rate * length and 'max_volume: -91' not in loud and app.review.path == burst[0])
-        size = (f'clip {length:.2f} s, sound {float(sound["duration"]):.2f} s, {len(times)} pictures, longest step {max(b - a for a, b in zip(times, times[1:])) * 1e3:.0f} ms, '
+        size = (f'clip {length:.2f} s, sound {begin:.2f} to {begin + float(sound["duration"]):.2f} s, {len(times)} pictures, longest step {max(b - a for a, b in zip(times, times[1:])) * 1e3:.0f} ms, '
                 f'turn {turn}, {int(video["bit_rate"]) / 1e6:.1f} Mbit/s, {rate} per s before, mean {sum(saved(burst[0])[:768]) / 768:.0f},{loud[loud.find("max_volume") + 11:][:9]}')
     elif burst:
         means = [sum(saved(f)) / 768 for f in burst]
