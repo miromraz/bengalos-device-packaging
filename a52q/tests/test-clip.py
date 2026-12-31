@@ -31,6 +31,9 @@ with tempfile.TemporaryDirectory() as folder:
         start = time.monotonic()
         for n in range(75):
             time.sleep(max(0, start + n / 30 - time.monotonic()))
+            # Every third one arrives late, and the file has to have the camera's time all the same.
+            clip.camera_view.moment = round((start + n / 30 - .08) * 1e9)
+            time.sleep(.02 * (n % 3 == 0))
             taking.look(picture, W, H, (0, ROW, ROW * H, ROW))
         assert taking.count == '0:02' and not taking.over
         assert taking.finish() == output and output.stat().st_mode & 0o777 == 0o600
@@ -41,6 +44,8 @@ with tempfile.TemporaryDirectory() as folder:
         assert (video['width'], video['height'], video['color_range'], video['color_space']) == (*part, 'pc', 'smpte170m')
         assert 45 <= int(video['nb_read_packets']) <= 75 and abs(float(video['duration']) - float(sound['duration'])) < .15
         assert abs(float(video['start_time'])) < .03 and '+48.8584+002.2945/' in about['format']['tags'].values()
+        times = list(map(float, subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', output], text=True).split()))
+        assert all(.031 < b - a < .036 for a, b in zip(times, times[1:])), times
         data = subprocess.check_output(['ffmpeg', '-v', 'error', '-ss', '1', '-i', output, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'])
         wide, high = part if word in (1, 3) else part[::-1]
         assert len(data) == wide * high * 3

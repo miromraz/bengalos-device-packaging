@@ -11,6 +11,7 @@ gi.require_version('Gsk', '4.0')
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk
 
+import camera_view
 from camera_view import HEAD
 
 SYNC = 0x40086200       # DMA_BUF_IOCTL_SYNC
@@ -45,7 +46,7 @@ def picture(channel, data, fd, tables=None):
     camera has 1440, so this copies once. The buffer goes back at once. tables: Pro's tone for brightness and colour, or
     a filter.
     """
-    number, width, height, *planes = HEAD.unpack(data)
+    number, width, height, *planes, camera_view.moment = HEAD.unpack(data)
     try:
         copy = read(fd, height, planes)
     finally:

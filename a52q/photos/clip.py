@@ -13,18 +13,20 @@ import tempfile
 import threading
 import time
 
+import camera_view
+
 LIMIT = 3600            # seconds, and never more than the disk has
 PROGRAM = __file__
 STEPS = 128, 32         # what the encoder wants width and height to be a multiple of
 TURNS = {1: 0, 6: -90, 3: 180, 8: 90}       # Exif's word to degrees to the left
 SOUND = 'pulsesrc ! audio/x-raw,format=S16LE,rate=48000,channels=2 ! queue name=microphone max-size-time=3000000000 ! audioconvert ! voaacenc bitrate=256000 ! aacparse ! queue name=sound ! mux.'
 ENCODER = 'v4l2h264enc extra-controls="controls,video_bitrate=13000000,video_gop_size=30"'
-# Pictures that waited for the recorder can come in the same millisecond, which MP4 does not take.
+# MP4 does not take two pictures in the same millisecond.
 APART = r'setts=ts=if(eq(N\,0)\,TS\,max(TS\,PREV_OUTDTS+1))'
 
 
 def pipeline(w, h, target):
-    return f'''appsrc name=pictures is-live=true do-timestamp=true format=time max-buffers=4 leaky-type=upstream
+    return f'''appsrc name=pictures is-live=true format=time max-buffers=4 leaky-type=upstream
         caps="video/x-raw,format=NV12,width={w},height={h},framerate=30/1,colorimetry=(string)1:4:7:1" !
         queue max-size-buffers=4 ! {ENCODER} ! video/x-h264,level=(string)4 ! h264parse ! queue ! mux.
         {SOUND}
@@ -46,7 +48,7 @@ def cut(picture, part, size, mirrored):
 
 
 class Pictures:
-    """For gst_run.run(): what comes in through the pipe"""
+    """For gst_run.run(): what comes in through the pipe, each picture after its moment"""
     def __init__(self, size, stop):
         self.size, self.stop, self.source, self.sound = size, stop, None, None
 
@@ -56,9 +58,16 @@ class Pictures:
                                  (self.g.gst_element_get_static_pad, c.c_void_p, c.c_void_p, c.c_char_p),
                                  (self.g.gst_pad_has_current_caps, c.c_int, c.c_void_p),
                                  (self.g.gst_object_unref, None, c.c_void_p),
+                                 (self.g.gst_system_clock_obtain, c.c_void_p),
+                                 (self.g.gst_pipeline_use_clock, None, c.c_void_p, c.c_void_p),
+                                 (self.g.gst_element_get_base_time, c.c_uint64, c.c_void_p),
                                  (self.g.gst_buffer_new_memdup, c.c_void_p, c.c_char_p, c.c_size_t),
                                  (app.gst_app_src_push_buffer, c.c_int, c.c_void_p, c.c_void_p)):
             f.restype, f.argtypes = result, args
+        # The clock of the moments, CLOCK_MONOTONIC. The microphone's would be used else.
+        clock, self.pipe = self.g.gst_system_clock_obtain(), pipe
+        self.g.gst_pipeline_use_clock(pipe, clock)
+        self.g.gst_object_unref(clock)
         self.push = app.gst_app_src_push_buffer
         self.source = self.g.gst_bin_get_by_name(pipe, b'pictures')
         sound = self.g.gst_bin_get_by_name(pipe, b'sound')
@@ -66,14 +75,19 @@ class Pictures:
         self.g.gst_object_unref(sound)
 
     def refresh(self):
-        picture = sys.stdin.buffer.read(self.size)
+        moment, picture = int.from_bytes(sys.stdin.buffer.read(8), 'little'), sys.stdin.buffer.read(self.size)
         if len(picture) < self.size:
             # matroskamux never ends if one of its inputs ends before it began. The microphone needs up to half a second.
             if self.g.gst_pad_has_current_caps(self.sound):
                 self.stop.set()
             time.sleep(.01)
-        elif self.push(self.source, self.g.gst_buffer_new_memdup(picture, self.size)) not in (0, -2):       # -2: not started yet
-            raise RuntimeError('the recorder takes no more pictures')
+            return
+        start = self.g.gst_element_get_base_time(self.pipe)     # 0 before it runs
+        if start and moment >= start:
+            buffer = self.g.gst_buffer_new_memdup(picture, self.size)
+            camera_view.Buffer.from_address(buffer).pts = moment - start
+            if self.push(self.source, buffer):
+                raise RuntimeError('the recorder takes no more pictures')
 
     def detach(self):
         for thing in filter(None, (self.source, self.sound)):
@@ -106,17 +120,19 @@ class Clip:
     def look(self, *picture):
         """Gets every picture of the viewfinder."""
         try:
-            self.waiting.put_nowait(picture)
+            self.waiting.put_nowait((camera_view.moment or time.monotonic_ns(), picture))
         except queue.Full:
             pass
 
     def write(self):
         try:
-            while picture := self.waiting.get():
+            while pair := self.waiting.get():
+                moment, picture = pair
                 if not self.process:
                     self.process = subprocess.Popen(
                         [sys.executable, PROGRAM, *map(str, self.size), self.folder.name + '/capture.mkv'],
                         stdin=subprocess.PIPE)
+                self.process.stdin.write(moment.to_bytes(8, 'little'))
                 self.process.stdin.write(cut(picture, self.part, self.size, self.mirrored))
         except OSError:
             self.failed = True

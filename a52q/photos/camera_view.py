@@ -14,8 +14,10 @@ import re
 import select
 import socket
 import struct
+import time
 
-HEAD = struct.Struct('=7I')     # number, width, height, offset and stride of Y, offset and stride of CbCr
+HEAD = struct.Struct('=7IQ')    # number, width, height, offset and stride of Y, offset and stride of CbCr, moment
+moment = None                   # when the camera began with the newest picture, in ns of CLOCK_MONOTONIC
 LENT = 3                        # The camera has eight buffers and needs some of them.
 
 
@@ -28,6 +30,11 @@ class Meta(c.Structure):
     _fields_ = [('flags', c.c_int), ('info', c.c_void_p), ('buffer', c.c_void_p), ('frame_flags', c.c_int),
                 ('format', c.c_int), ('id', c.c_int), ('width', c.c_uint), ('height', c.c_uint),
                 ('planes', c.c_uint), ('offset', c.c_size_t * 4), ('stride', c.c_int * 4)]
+
+
+class Buffer(c.Structure):
+    """The beginning of GstBuffer"""
+    _fields_ = [('object', c.c_uint64 * 8), ('pool', c.c_void_p), ('pts', c.c_uint64)]
 
 
 class Probe(c.Structure):
@@ -83,6 +90,7 @@ class View:
         self.gobject.g_value_init.argtypes = [ptr, c.c_size_t]
         self.gobject.g_object_get_property.argtypes = [ptr, c.c_char_p, ptr]
         self.glib.g_free.argtypes = [ptr]
+        self.base, self.pipe = bind('element_get_base_time', c.c_uint64, ptr), pipe
         named = bind('bin_get_by_name', ptr, ptr, c.c_char_p)
         self.camera, self.sink = named(pipe, name.encode()), named(pipe, b'view')
         # The part of the sensor in use without a zoom. The camera tells it with the first picture.
@@ -151,7 +159,12 @@ class View:
 
     def layout(self, sample):
         """Its dmabuf, then width, height, offset and stride of Y, offset and stride of CbCr"""
-        return self.places(self.buffer(sample))
+        global moment
+        buffer, now = self.buffer(sample), time.monotonic_ns()
+        # Some cameras count from the start of the pipeline, others give the clock itself.
+        own = Buffer.from_address(buffer).pts
+        moment = next((t for t in (own + self.base(self.pipe), own) if now - 10**9 < t <= now), now)
+        return self.places(buffer)
 
     def places(self, buffer):
         meta, places, part = self.meta(buffer), [], None
@@ -295,7 +308,7 @@ def serve(description, channel, stop, pipe_out):
             number = (number + 1) % 2**32
             lent[number] = sample
             fd, *places = view.layout(sample)
-            socket.send_fds(channel, [HEAD.pack(number, *places)], [fd])
+            socket.send_fds(channel, [HEAD.pack(number, *places, moment)], [fd])
     finally:
         if view:
             for sample in lent.values():
