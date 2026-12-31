@@ -8,8 +8,9 @@ import threading
 import beauty
 
 ROOT = Path.home() / '.local/lib/a52-voice/root'
+LOUD = ROOT.parents[1] / 'a52-sound/root'       # Samsung's sound processing: with it, words may be half as loud
 WORDS = 'Smile', 'Cheese', 'Capture', 'Shoot'
-SOUND = 'parec', '--client-name=A52 Photo', '--format=s16le', '--rate=16000', '--channels=1', '--latency-msec=50'
+SOUND = 'parec', '--client-name=A52 Photo', '--format=s16le', '--latency-msec=50'
 
 
 class Voice:
@@ -28,16 +29,22 @@ class Voice:
                 part.kill()
                 part.wait()
             return
-        sound = subprocess.Popen(SOUND, stdout=subprocess.PIPE)
-        ear = subprocess.Popen(beauty.sandbox(ROOT, '/h/voice'), stdin=sound.stdout, stdout=subprocess.PIPE, text=True)
-        sound.stdout.close()        # it ends with the detector
-        self.parts = sound, ear
+        chain = [[*SOUND, '--rate=48000', '--channels=2'], beauty.sandbox(LOUD, '/h/sound', 'voice')]
+        if not (LOUD / 'h/sound').is_file():
+            chain = [[*SOUND, '--rate=16000', '--channels=1']]
+        parts = []
+        for command in *chain, beauty.sandbox(ROOT, '/h/voice'):
+            parts.append(subprocess.Popen(command, stdin=parts[-1].stdout if parts else None, stdout=subprocess.PIPE))
+        for part in parts[:-1]:
+            part.stdout.close()     # they end with the detector
+        ear = parts[-1]
+        self.parts = tuple(parts)
         threading.Thread(target=self.listen, args=(ear,), daemon=True).start()
 
     def listen(self, ear):
         with ear.stdout as heard:
             for word in heard:
-                if word.strip() in WORDS and ear in self.parts:
+                if word.decode().strip() in WORDS and ear in self.parts:
                     self.then()
         if ear in self.parts:       # it stays silent until the camera opens again
             print('voice: the detector ended', file=sys.stderr, flush=True)

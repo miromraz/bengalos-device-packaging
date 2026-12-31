@@ -165,12 +165,14 @@ if extra:
 says = sys.argv[1] == 'voice'
 if says:
     # Nothing is played aloud: the word is mixed into what the microphone hears, once the file 'say' is there.
-    photo.voice.SOUND = 'sh', '-c', '"$@" | exec python3 -uc "$MIXER"', 'sh', *photo.voice.SOUND
+    photo.voice.SOUND = 'sh', '-c', '"$@" | exec python3 -uc "$MIXER" "$*"', 'sh', *photo.voice.SOUND
     os.environ['MIXER'] = """import array, os, sys
 word = open(os.environ['A52_PORTRAIT'], 'rb')
-while raw := sys.stdin.buffer.read(640):
+wide = 6 if '--channels=2' in sys.argv[1] else 1        # 48 kHz and two channels, or 16 kHz and one
+while raw := sys.stdin.buffer.read(640 * wide):
     said = word.read(640) if os.path.exists(os.environ['XDG_RUNTIME_DIR'] + '/say') else b''
-    sys.stdout.buffer.write(array.array('h', map(sum, zip(array.array('h', raw), array.array('h', said.ljust(640, bytes(1)))))).tobytes())"""
+    said = [v for v in array.array('h', said.ljust(640, bytes(1))) for _ in range(wide)]
+    sys.stdout.buffer.write(array.array('h', map(sum, zip(array.array('h', raw), said))).tobytes())"""
     plan = [('main', 'photo'), ('front', 'photo'), ('main', 'photo')]
 hint = sys.argv[1] == 'hint'
 if hint:
