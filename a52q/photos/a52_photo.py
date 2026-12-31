@@ -14,7 +14,7 @@ import time
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
-from gi.repository import Gdk, Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 import gst_run
 from media_review import Review, shutter_keys
@@ -26,6 +26,7 @@ if SESSION:
     import finder
     import photo_session
     import portrait
+    import qr
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
 LENSES = {
@@ -152,14 +153,17 @@ class Photo(Gtk.Application):
         self.finder = finder.Finder() if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, flash=0, filter=None, strength=10)
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, flash=0, filter=None, strength=10)
+        self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
+        if self.codes:
+            finder.scan, self.used = self.codes.look, (None, 0)
         self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
         if self.beauty:
             self.options.update(beauty.STOCK)
         try:
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
-                self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True,
+                self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
@@ -300,19 +304,31 @@ class Photo(Gtk.Application):
         css.load_from_string('.white { background: white; }')
         Gtk.StyleContext.add_provider_for_display(self.window.get_display(), css, 600)
         over = Gtk.Overlay(child=box)
+        self.code = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=22)
+        self.visit = Gtk.Button(label='Open')
+        self.visit.connect('clicked', self.use_code)
+        copy = Gtk.Button(label='Copy')
+        copy.connect('clicked', self.use_code)
+        self.code_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=8, visible=False)
+        for name in ('osd', 'toolbar'):
+            self.code_bar.add_css_class(name)
+        for widget in (self.code, self.visit, copy):
+            self.code_bar.append(widget)
+        over.add_overlay(self.code_bar)
         over.add_overlay(self.white)
         self.window.set_child(over)
         self.window.present()
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, flash and filter. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, flash, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         self.option_keys = {}
         for row, (name, title, values, labels) in enumerate((
                 ('shape', 'Shape', photo_session.SHAPES, photo_session.SHAPES),
                 ('timer', 'Timer', TIMERS, ['Off', *(f'{t} s' for t in TIMERS[1:])]),
                 ('grid', 'Grid lines', (False, True), ['Off', 'On']),
+                ('codes', 'QR codes', (False, True), ['Off', 'On']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']))):
             keys = Gtk.Box(homogeneous=True)
             keys.add_css_class('linked')
@@ -339,11 +355,11 @@ class Photo(Gtk.Application):
             self.strong.set_sensitive(self.options['filter'] is not None)
             for widget, signal in ((self.filter, 'notify::selected'), (self.strong, 'value-changed')):
                 widget.connect(signal, self.choose_filter, names)
-            for row, (title, widget) in enumerate((('Filter', self.filter), ('Strength', self.strong)), 4):
+            for row, (title, widget) in enumerate((('Filter', self.filter), ('Strength', self.strong)), 5):
                 grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
                 grid.attach(widget, 1, row, 1, 1)
         self.faces = []
-        for row, title in enumerate(beauty.LEVELS if self.beauty else (), 6):
+        for row, title in enumerate(beauty.LEVELS if self.beauty else (), 7):
             scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, beauty.STRONGEST, 1)
             scale.update_property([Gtk.AccessibleProperty.LABEL], [title])
             scale.set_round_digits(0)
@@ -354,7 +370,7 @@ class Photo(Gtk.Application):
             grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
             grid.attach(scale, 1, row, 1, 1)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, flash, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, flash, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -908,7 +924,31 @@ class Photo(Gtk.Application):
         self.preview.set_paintable(Gdk.MemoryTexture.new(
             width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
 
+    def show_code(self, text):
+        """A QR code is in view. Nothing opens by itself."""
+        if not self.codes.wanted or text == self.used[0] and time.monotonic() < self.used[1]:
+            return
+        title, self.link, self.content = qr.meaning(text)
+        self.used = text, 0
+        self.code.set_text(title)
+        self.visit.set_visible(self.link is not None)
+        self.code_bar.set_visible(True)
+        self.code_until = time.monotonic() + 10
+
+    def use_code(self, button):
+        if button is self.visit:
+            Gtk.UriLauncher.new(self.link).launch(self.window, None, None)
+        else:
+            self.window.get_clipboard().set(self.content)
+        self.code_until = 0
+        self.used = self.used[0], time.monotonic() + 10     # it is still in view
+
     def display(self):
+        if self.codes:
+            self.codes.wanted = (self.options['codes'] and self.mode == 'preview' and not self.timer
+                                 and self.camera != 'front' and self.capture_mode in ('photo', None))
+            if self.code_bar.get_visible() and (not self.codes.wanted or time.monotonic() > self.code_until):
+                self.code_bar.set_visible(False)
         if self.mode in ('preview', 'sweep', 'processing'):
             frame = self.frame
             if frame and self.last != frame[0]:

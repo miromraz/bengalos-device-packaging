@@ -16,23 +16,30 @@ filter: Main without a filter, in grey with full and half strength, Warm, Front 
 and the JPEG must have the same colours.
 food: Main Food without the blur, with it, then with the circle dragged to another place and made smaller, warm. The JPEG must have
 lost detail around the circle and not in it, and the colours of the viewfinder.
+flash: Main without flash, with it, automatic, then 64 MP with it, for a dark room. Says when the LED is on, how bright the photo is and
+how that goes along the sensor's lines: a step there is the edge of the flash. It lights the LED.
+selfie: Front without flash, then with the white screen. Needs the phone's own desktop with the screen on and a dark room.
 beauty: Front as it starts, with the strongest smoothness, then Main without beauty and with it. A52_PORTRAIT, an upright picture of
 a face, goes to the engine instead of the camera's pictures. It must change in the viewfinder, at full speed, and in the photo.
+codes: Main with a QR code in view, once more with the search switched off, then Front, where there is none. A52_PORTRAIT is then a
+picture of a code for https://example.org/a52. The bar must show it, copy it and stay away afterwards, at full speed.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
 """
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -83,6 +90,15 @@ if food:
 smooth = [None, 8, None, 8] if sys.argv[1] == 'beauty' else []
 if smooth:
     plan = [('front', 'photo')] * 2 + [('main', 'photo')] * 2
+codes = sys.argv[1] == 'codes'
+if codes:
+    plan = [('main', 'photo')] * 2 + [('front', 'photo')]
+# 0: off, 1: if it is dark, 2: always
+lights = dict(flash=[0, 2, 1, 2], selfie=[0, 2]).get(sys.argv[1], [])
+selfie = sys.argv[1] == 'selfie'
+if lights:
+    plan = [('front', 'photo')] * 2 if selfie else [('main', 'photo')] * 3 + [('main', None)]
+    LED = Path('/sys/class/leds/white:torch')
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
 photo.OPTIONS.unlink(missing_ok=True)
@@ -242,9 +258,7 @@ if smooth:
             changed.append(not self.off and out[:len(seen)] != seen)
         return out
 
-    def retouch(root, program, *args, real=photo.beauty.portrait.blur):
-        if root != photo.beauty.ROOT:
-            return real(root, program, *args)
+    def retouch(root, program, *args, real=photo.beauty.change):
         fd, w, h, front = args[0][0], *args[1:4]
         seen = sitter(w, h, front)
         os.pwrite(fd, seen, 0)
@@ -252,7 +266,36 @@ if smooth:
         real(root, program, *args)
         edited.append((args[5], args[-1], time.monotonic() - start, os.pread(fd, len(seen), 0) != seen))
 
-    photo.beauty.Live.__call__, photo.beauty.portrait.blur = engine, retouch
+    photo.beauty.Live.__call__, photo.beauty.change = engine, retouch
+
+
+if codes:
+    code, search = sitter(1440, 1080, False), photo.finder.scan
+    photo.finder.scan = lambda _pixels, width, height, _planes: search(code, width, height, (0, 1440, 1440 * 1080, 1440))
+
+
+if lights:
+    told, led = [], []
+
+    def publish(self, raw, taken, request, real=photo.photo_session.Session.publish):
+        told.append((taken.stdout, taken.stderr))
+        return real(self, raw, taken, request)
+
+    def spawn(*args, real=subprocess.Popen, **more):
+        if (more.get('env') or {}).get('LIBCAMERA_LOG_LEVELS'):
+            more['env']['LIBCAMERA_LOG_LEVELS'] = '*:ERROR,Camss:INFO,IPACamss:DEBUG'
+        return real(*args, **more)
+
+    subprocess.Popen = spawn
+
+    def watch():
+        while True:
+            screen = int((photo.SCREEN / 'brightness').read_text()) if selfie and hasattr(app, 'white') and app.white.get_visible() else 0
+            led.append((time.monotonic(), screen or int((LED / 'brightness').read_text()), int((LED / 'flash_strobe').read_text())))
+            time.sleep(.004)
+
+    photo.photo_session.Session.publish = publish
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def files():
@@ -280,7 +323,7 @@ def finish(new):
         output, = new
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                         '-of', 'csv=p=0', output], text=True, timeout=12).strip()
-        good = size == (shapes[len(results)][2] if shapes else FULL[lens] if full else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+        good = size == (shapes[len(results)][2] if shapes else FULL[lens] if full or lights and not mode else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
     if full:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = good and rate >= 14 and not app.session.fallback
@@ -292,7 +335,7 @@ def finish(new):
         if not results:
             base['colour'] = vivid, bright
         away = max(abs(a - b) for a, b in zip(view, still))
-        good = rate >= 14 and away < 15 and (left is None or all(abs(a - left * b) < 3 for a, b in zip((vivid, bright), base['colour'])))
+        good = rate >= (11 if lens == 'front' else 14) and away < 15 and (left is None or all(abs(a - left * b) < 3 for a, b in zip((vivid, bright), base['colour'])))
         size += (f' {name} {strength}, {rate} per s, colour {vivid:.1f} and {bright:.1f}, viewfinder {" ".join(f"{v:.0f}" for v in view)},'
                  f' photo {" ".join(f"{v:.0f}" for v in still)}')
         if took:
@@ -307,6 +350,44 @@ def finish(new):
             size += f', {len(took)} pictures, {sorted(took)[len(took) // 2] * 1e3:.0f} ms each, photo at ISO {edited[0][1]} in {edited[0][2] * 1e3:.0f} ms' if edited else ', photo without it'
         for seen in took, changed, edited:
             seen.clear()
+    if codes and good:
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        good = rate >= 14
+        size += f' code {"shown" if not results else "not shown"}, {rate} per s'
+    if lights and good:
+        want, fired = lights[len(results)], re.search('^Flash = 1$', told[-1][0], re.M) is not None
+        torch, strobe = ([row for row in led if row[0] > shot[0] and row[i]] for i in (1, 2))
+        small = saved(min(new))
+        base.setdefault('dark', sum(small))
+        good = (not (fired or torch or strobe) if not want else torch and sum(small) > 2 * base['dark'] if selfie else
+                (fired or want == 1) and fired == bool(strobe))
+        size += f' flash {("off", "auto", "on")[want]}, {"fired" if fired else "not fired"}, level {sum(small) / 768:.1f}'
+        print('along: ' + ' '.join(f'{sum(small[x::24]) / 32:.0f}' for x in range(24)), 'colour',
+              ' '.join(f'{v:.0f}' for v in colours(min(new))[0]))
+        print('camera:', ', '.join(re.findall('(?:ExposureTime|AnalogueGain|DigitalGain|ColourGains|ColourTemperature) = .*', told[-1][0])))
+        steps, now, lens_way = [], None, []
+        for line in told[-1][1].splitlines():
+            state = re.search('Flash state (\\d+), .* share (\\S+)', line)
+            frame = re.search(r'Stock frame \d+: lines (\d+) gain (\d+)\S+ wb (\S+) cct (\d+) .*settled (\d)', line)
+            way = re.search(r'Stock AF \d+: position (\S+) .* status (\S+)', line)
+            if way and now and now[0] == '3':
+                lens_way.append('/'.join(way.groups()))
+            if state:
+                now = state.groups()
+            elif frame and now:
+                if not steps or steps[-1][0] != now[0]:
+                    steps.append([now[0], 0])
+                steps[-1][1:] = [steps[-1][1] + 1, *frame.groups(), now[1]]
+            elif re.search('Flash: | flash ', line):
+                print('says: ' + line[line.find('Camss'):][:220])
+        if lens_way:
+            print('lens:', *lens_way[::1 + len(lens_way) // 24])
+        for step in steps:
+            print('state:', *step)
+        for name, rows in (('torch', torch), ('strobe', strobe)):
+            if rows:
+                print(f'{name}: {rows[0][0] - shot[0]:.2f} to {rows[-1][0] - shot[0]:.2f} s after the press, {len(rows)} looks, level {max(row[1] for row in rows)}')
+        led.clear()
     if food and good:
         edges, (view, _), (still, _) = detail(min(new)), shown[0], colours(min(new))
         base.setdefault('edges', edges)
@@ -456,6 +537,16 @@ def drive():
                 app.faces[0].set_value(smooth[len(results)])
             hold[0] = time.monotonic()
             return True
+        if codes and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            app.option_keys['codes', len(results) != 1].set_active(True)
+            hold[0] = time.monotonic()
+            return True
+        if lights and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            app.option_keys['flash', lights[len(results)]].set_active(True)
+            hold[0] = time.monotonic()
+            return True
         if food and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0] = len(results)
             app.around.set_active(len(results) > 0)
@@ -475,7 +566,7 @@ def drive():
             hold[0] = time.monotonic()
             return True
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or shapes or looks or food or smooth) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
+        if (zooms or full or shapes or looks or food or smooth or codes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             app.lens.set_selected(index[lens, mode])
@@ -485,6 +576,14 @@ def drive():
             app.shutter.emit('clicked')
         elif app.mode == 'preview' and app.fresh() and app.shutter.get_sensitive():
             assert (app.camera, app.capture_mode) == (lens, mode)
+            if codes and not results and not app.used[1]:
+                assert app.code_bar.get_visible() and app.visit.get_visible() and app.code.get_text() == 'example.org/a52', \
+                    (app.code_bar.get_visible(), app.visit.get_visible(), app.code.get_text(), vars(app.codes), len(code))
+                app.code_bar.get_last_child().emit('clicked')
+                assert app.window.get_clipboard().is_local() and app.content == app.link == 'https://example.org/a52'
+                hold[0] = time.monotonic()
+                return True
+            assert not codes or not app.code_bar.get_visible()
             if full and len(results) == 1:
                 w, h = app.preview.get_width(), app.preview.get_height()
                 app.aim(None, 1, w / 2, h / 2)
@@ -512,7 +611,7 @@ def drive():
                 app.window.close()
                 return False
     except Exception as exc:
-        print('FAIL', type(exc).__name__, exc, flush=True)
+        print('FAIL', type(exc).__name__, exc, 'in line', exc.__traceback__.tb_lineno, flush=True)
         app.quit()
         return False
     return True

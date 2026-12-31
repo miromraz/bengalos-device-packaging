@@ -16,6 +16,7 @@ from camera_view import HEAD
 SYNC = 0x40086200       # DMA_BUF_IOCTL_SYNC
 NV12 = 0x3231564e       # DRM format
 ZOOMS = (.5, 1, 2, 4, 10)
+scan = None             # gets each picture before it goes on: qr.Reader.look
 
 
 def camera_colours():
@@ -44,6 +45,8 @@ def picture(channel, data, fd, tables=None):
     finally:
         os.close(fd)
         channel.send(b'\0' + number.to_bytes(4, 'little'))
+    if scan:
+        scan(copy, width, height, planes)
     if hasattr(tables, 'show'):
         return tables.show(copy, width, height, planes)
     if tables:
