@@ -76,11 +76,45 @@ class Buttons(unittest.TestCase):
         app.review.saved.assert_called_once()
         self.assertEqual(app.mode, 'stop')
 
+    def test_film(self):
+        """The shutter held down records until the finger leaves. Pushed up, it records until the next touch."""
+        import a52_photo as ui
+
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False, locked=False, gif=None, options=dict(filter=None))
+        app.session.full = app.session.fallback = False
+        app.end_hold, app.upright, app.where.now.return_value = lambda: ui.Photo.end_hold(app), lambda: (6, False), (48.8584, 2.2945, None, 0)
+        with patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: setattr(self, 'args', args), finish=lambda self: None))), \
+                patch.object(ui.GLib, 'idle_add'):
+            for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(options=dict(filter='Warm')):
+                with patch.multiple(app, **change):
+                    ui.Photo.film(app, Mock())
+                    self.assertFalse(app.pulled)
+            finger = Mock()
+            ui.Photo.film(app, finger)
+            finger.set_state.assert_called_once()
+            path, part, *rest = app.gif.args
+            self.assertRegex(path.name, r'^A52-\d+-\d+\.mp4$')
+            self.assertEqual((part, rest), (app.finder.size, [6, False, ['-metadata', 'location=+48.8584+002.2945/']]))
+            ui.Photo.pull(app, finger, 0, 40)
+            self.assertFalse(app.locked)
+            ui.Photo.let_go(app)
+            self.assertTrue(app.gif is None and not app.pulled)
+            app.mode = 'preview'
+            ui.Photo.film(app, finger)
+            ui.Photo.pull(app, finger, 0, -40)
+            ui.Photo.let_go(app)
+            self.assertTrue(app.gif and app.pulled)
+            ui.Photo.let_go(app)
+            self.assertTrue(app.gif is None and not app.pulled)
+        app.session.hold.assert_not_called()
+
     def test_pull(self):
         """Down on the shutter starts one burst, letting go ends it. Other modes, a timer and a short pull do not."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False, gif=None, options=dict(pull='burst', filter=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False, locked=False, gif=None, options=dict(pull='burst', filter=None))
+        app.end_hold = lambda: ui.Photo.end_hold(app)
+        app.upright = lambda: ui.Photo.upright(app)
         with patch.object(ui, 'pictures', return_value=Path('folder')):
             ui.Photo.pull(app, Mock(), 90, 9)
             for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(session=Mock(spec=['press'])):

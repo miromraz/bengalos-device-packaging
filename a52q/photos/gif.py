@@ -29,6 +29,10 @@ class Gif:
         self.process = self.file = None
         self.writer = ThreadPoolExecutor(1)
 
+    @property
+    def over(self):
+        return self.count == LIMIT
+
     def look(self, pixels, width, height, planes):
         """Gets every picture of the viewfinder."""
         now = time.monotonic()

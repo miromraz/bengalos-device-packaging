@@ -25,6 +25,7 @@ if SESSION:
     import beauty
     import filters
     import finder
+    import clip
     import gif
     import level
     import mark
@@ -123,6 +124,10 @@ def pictures():
     return Path(folder or Path.home() / 'Pictures') / 'A52 Photo'
 
 
+def videos():
+    return Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or Path.home() / 'Videos')
+
+
 def destination(lens, mode):
     prefix = f'{lens}-{mode}' if mode else lens
     name = datetime.now().strftime(f'A52-{prefix}-%Y%m%d-%H%M%S-%f.jpg')
@@ -171,7 +176,8 @@ class Photo(Gtk.Application):
         if self.codes:
             self.used = None, 0
         self.pages = scan.Reader(lambda corners: GLib.idle_add(self.show_page, corners)) if SESSION and (scan.ROOT / 'h/docscan').is_file() else None
-        self.gif = None         # one that is being made
+        self.gif = None         # a GIF or a Quick take that is being made
+        self.locked = False     # a Quick take goes on without the finger
         self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if SESSION and (scene.ROOT / 'h/hand').is_file() else None
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
         self.held = None
@@ -240,6 +246,10 @@ class Photo(Gtk.Application):
         pull.connect('drag-update', self.pull)
         pull.connect('drag-end', self.let_go)
         self.shutter.add_controller(pull)
+        press = Gtk.GestureLongPress()
+        press.connect('pressed', self.film)
+        self.shutter.add_controller(press)
+        press.group(pull)       # one finger for both
         self.review = Review('View photo', 'Loupe', 'org.gnome.Loupe.desktop')
         self.review.connect('clicked', self.view_photo)
         self.panel = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
@@ -859,6 +869,9 @@ class Photo(Gtk.Application):
 
     def pull(self, gesture, _x, y):
         """As in Samsung's app: the shutter button pulled down and held takes a burst or makes a GIF."""
+        if self.pulled and isinstance(self.gif, clip.Clip) and y < -PULL and not self.locked:
+            self.locked = True
+            self.status.set_text('Recording · Touch the button to stop')
         if self.pulled or y < PULL or self.mode != 'preview' or self.timer or not self.fresh() or \
                 self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
             return
@@ -869,10 +882,8 @@ class Photo(Gtk.Application):
             self.notice = 'No GIF with ' + ('this many megapixels' if self.session.full else 'a filter')
             return
         if moving:
-            word, mirrored = photo_session.upright(self.session.core['CAMERAS'][self.camera][5], self.camera,
-                                                   dict(turn=self.session.turn, mirror=self.session.mirror))
             self.session.details, self.session.note = {}, None
-            self.gif = gif.Gif(path.with_suffix('.gif'), self.finder.size, word, mirrored)
+            self.gif = gif.Gif(path.with_suffix('.gif'), self.finder.size, *self.upright())
         if moving or self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
             self.pulled = True
@@ -882,7 +893,37 @@ class Photo(Gtk.Application):
             self.review.set_sensitive(False)
             self.status.set_text('Making a GIF until you let go' if moving else 'Taking photos until you let go')
 
+    def film(self, gesture, *_):
+        """As in Samsung's app: the shutter button held down records a clip, with the finger pushed up it goes on without it."""
+        if self.pulled or self.mode != 'preview' or self.timer or not self.fresh() or self.session.fallback or \
+                self.capture_mode not in ('photo', None) or not self.finder:
+            return
+        if self.session.full or self.options['filter']:
+            self.notice = 'No video with ' + ('this many megapixels' if self.session.full else 'a filter')
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        name = datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
+        self.session.details, self.session.note = {}, None
+        at = self.where.now()
+        self.gif = clip.Clip(videos() / name, self.finder.size, *self.upright(),
+                             ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [])
+        self.pulled, self.locked, self.mode = True, False, 'processing'
+        self.controls(False)
+        self.shutter.set_sensitive(True)
+        self.review.set_sensitive(False)
+        self.status.set_text('Recording until you let go · Push up to go on without the finger')
+
+    def upright(self):
+        return photo_session.upright(self.session.core['CAMERAS'][self.camera][5], self.camera,
+                                     dict(turn=self.session.turn, mirror=self.session.mirror))
+
     def let_go(self, *_):
+        if self.locked:         # the next touch ends the clip
+            self.locked = False
+        elif self.pulled:
+            self.end_hold()
+
+    def end_hold(self):
         if self.pulled:
             if self.gif:
                 moving, self.gif = self.gif, None
@@ -892,11 +933,11 @@ class Photo(Gtk.Application):
             if self.mode == 'processing':
                 self.shutter.set_sensitive(False)
                 self.shutter.set_label('Saving…')
-        self.pulled = False
+        self.pulled = self.locked = False
 
     def halt(self, mode, text):
         self.cancel()
-        self.let_go()
+        self.end_hold()
         self.mode = mode
         self.controls(False)
         self.status.set_text(text)
@@ -909,6 +950,8 @@ class Photo(Gtk.Application):
             self.open_preview()
         elif self.mode == 'sweep':
             self.halt('stitch', 'Finishing sweep…')
+        elif self.mode == 'processing' and isinstance(self.gif, clip.Clip):      # with a volume key
+            self.end_hold()
         elif self.mode == 'preview' and self.fresh() and self.capture_mode == 'panorama':
             self.mode = 'sweep'
             self.lens.set_sensitive(False)
@@ -983,6 +1026,9 @@ class Photo(Gtk.Application):
         if output and corners:
             self.editor.open(output, scan.turned(corners, self.session.details['turn']))
         elif output:
+            video = output.suffix == '.mp4'
+            self.review.viewer, self.review.desktop_id = ('Livi', 'org.sigxcpu.Livi.desktop') if video else ('Loupe', 'org.gnome.Loupe.desktop')
+            self.review.set_label('Play clip' if video else 'View photo')
             self.review.saved(output)
         self.notice = ('Saved in ' + output.parent.name if output else
                        'Could not save. Check the light and free space.')
@@ -1247,8 +1293,8 @@ class Photo(Gtk.Application):
                     self.light(False)
                 if self.pulled:
                     self.shutter.set_label(str((self.gif or self.session).count))
-                    if self.gif and self.gif.count == gif.LIMIT:
-                        self.let_go()
+                    if self.gif and self.gif.over:
+                        self.end_hold()
                 return True
             if self.mode == 'sweep':
                 count = len(self.sweep.frames)

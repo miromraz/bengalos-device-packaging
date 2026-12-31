@@ -37,6 +37,7 @@ dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its mi
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
 gif: the shutter pulled down for 2 s with Main and Front, set to make a GIF, then a usual photo.
+take: a Quick take for 3 s with Main, one with Front where the finger lets go, then a usual photo. It records the microphone and deletes it.
 palm: Front with an open palm in view, which has to take a selfie after 2 s, then with Show palm switched off, when nothing may happen
 for 4 s. A52_PORTRAIT is then a picture of a palm.
 ev: Main as it is, at -1 EV and as it is again, in steady light, where Auto HDR should take HDR photos.
@@ -49,6 +50,7 @@ A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur ins
 followed by the rows of the depth camera. Its background must then change.
 """
 from fractions import Fraction
+import json
 import math
 import os
 import re
@@ -62,8 +64,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif|take')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -145,8 +147,8 @@ if heif:
 auto = sys.argv[1] == 'auto'
 if auto:
     plan = [('wide', None)] * 2 + [('main', 'photo')] * 2
-palm, biased, tagged, moving = (sys.argv[1] == name for name in ('palm', 'ev', 'place', 'gif'))
-if moving:
+palm, biased, tagged, moving, taking = (sys.argv[1] == name for name in ('palm', 'ev', 'place', 'gif', 'take'))
+if moving or taking:
     plan, bursts = [('main', 'photo'), ('front', 'photo'), ('main', 'photo')], (0, 1)
 if palm:
     plan = [('front', 'photo')] * 2
@@ -446,7 +448,7 @@ def off(corners):
 
 
 def files():
-    return {*folder.glob('*.jpg'), *folder.glob('*.heic'), *folder.glob('*.gif')}
+    return {*folder.glob('*.jpg'), *folder.glob('*.heic'), *folder.glob('*.gif'), *folder.glob('*.mp4')}
 
 
 def dark_rate():
@@ -471,6 +473,20 @@ def finish(new):
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = good and burst[0].suffix == '.gif' and (width, height) == (480, 640) and 9 <= pictures <= 12 and app.review.path == burst[0]
         size = f'GIF {size}, {burst[0].stat().st_size >> 10} KB, mean {sum(saved(burst[0])[:768]) / 768:.0f}, {rate} per s before'
+    elif burst and taking:
+        about = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-count_packets', '-show_streams', '-of', 'json', burst[0]], timeout=12))
+        video, sound = about['streams']
+        turn = next(d['rotation'] for d in video['side_data_list'] if 'rotation' in d)
+        times = [float(t.strip(',')) for t in subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time',
+                                                                       '-of', 'csv=p=0', burst[0]], text=True, timeout=12).split()]
+        loud = subprocess.run(['ffmpeg', '-i', burst[0], '-vn', '-af', 'volumedetect', '-f', 'null', '-'], capture_output=True, text=True, timeout=12).stderr
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        length = float(video['duration'])
+        good = (good and (video['width'], video['height'], video['codec_name'], sound['codec_name'], sound['channels']) == (1440, 1080, 'h264', 'aac', 2)
+                and turn == (-90 if lens == 'main' else 90) and 2 < length < 3.3 and abs(float(sound['duration']) - length) < .15
+                and len(times) >= .85 * rate * length and 'max_volume: -91' not in loud and app.review.path == burst[0])
+        size = (f'clip {length:.2f} s, sound {float(sound["duration"]):.2f} s, {len(times)} pictures, longest step {max(b - a for a, b in zip(times, times[1:])) * 1e3:.0f} ms, '
+                f'turn {turn}, {int(video["bit_rate"]) / 1e6:.1f} Mbit/s, {rate} per s before, mean {sum(saved(burst[0])[:768]) / 768:.0f},{loud[loud.find("max_volume") + 11:][:9]}')
     elif burst:
         means = [sum(saved(f)) / 768 for f in burst]
         sizes = {subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f],
@@ -745,7 +761,7 @@ def drive():
         if shot:
             if 'asked' in base:
                 base['done'] = time.monotonic() - base.pop('asked')
-            if app.pulled and time.monotonic() - shot[0] > 2:
+            if app.pulled and time.monotonic() - shot[0] > 2 + taking:
                 app.let_go()
             if pages and len(results) == 1 and base['opened'] < shot[0] < time.monotonic() < shot[0] + 15:
                 return True         # the app presses by itself
@@ -947,7 +963,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or moving or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':
@@ -995,6 +1011,14 @@ def drive():
                 height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
                 shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)
             shot = time.monotonic(), files()
+            if len(results) in bursts and taking:
+                app.film(SimpleNamespace(set_state=lambda state: None))
+                assert app.pulled and app.mode == 'processing'
+                if results:
+                    app.pull(None, 0, -40)
+                    app.let_go()
+                    assert app.pulled and app.gif
+                return True
             if len(results) in bursts:
                 app.pull(SimpleNamespace(set_state=lambda state: None), 0, 90)
                 assert app.pulled and app.mode == 'processing'
@@ -1018,7 +1042,7 @@ def drive():
 with tempfile.TemporaryDirectory(dir=tmp) as work:
     folder = Path(work) / 'photos'
     folder.mkdir(mode=0o700)
-    photo.pictures = lambda: folder
+    photo.pictures = photo.videos = lambda: folder
     photo.GLib.timeout_add(50, drive)
     app.run([])
     if shot:
