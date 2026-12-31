@@ -24,6 +24,7 @@ if SESSION:
     import beauty
     import filters
     import finder
+    import my_filter
     import photo_session
     import portrait
     import qr
@@ -341,10 +342,21 @@ class Photo(Gtk.Application):
                 self.option_keys[name, value] = key
             grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
             grid.attach(keys, 1, row, 1, 1)
-        names = [None, *filters.names()]
+        names = self.filter_names = [None, *filters.names()]
         if names[1:]:
             self.filter = Gtk.DropDown.new_from_strings(['None', *names[1:]])
             self.filter.set_selected(names.index(self.options['filter']))
+            self.filter.set_hexpand(True)
+            choice = Gtk.Box(spacing=4)
+            choice.append(self.filter)
+            self.new_filter, self.no_filter = (Gtk.Button(icon_name=icon, tooltip_text=tip) for icon, tip in (
+                ('list-add-symbolic', 'New filter from a picture'), ('user-trash-symbolic', 'Delete this filter')))
+            for key, act in ((self.new_filter, self.pick_picture), (self.no_filter, self.delete_filter)):
+                key.update_property([Gtk.AccessibleProperty.LABEL], [key.get_tooltip_text()])
+                key.connect('clicked', act)
+                choice.append(key)
+            self.new_filter.set_visible(my_filter.ROOT.is_dir())
+            self.no_filter.set_visible(filters.is_own(self.options['filter']))
             self.strong = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, filters.STRONGEST, 1)
             self.strong.update_property([Gtk.AccessibleProperty.LABEL], ['Filter strength'])
             self.strong.set_round_digits(0)
@@ -355,7 +367,7 @@ class Photo(Gtk.Application):
             self.strong.set_sensitive(self.options['filter'] is not None)
             for widget, signal in ((self.filter, 'notify::selected'), (self.strong, 'value-changed')):
                 widget.connect(signal, self.choose_filter, names)
-            for row, (title, widget) in enumerate((('Filter', self.filter), ('Strength', self.strong)), 5):
+            for row, (title, widget) in enumerate((('Filter', choice), ('Strength', self.strong)), 5):
                 grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
                 grid.attach(widget, 1, row, 1, 1)
         self.faces = []
@@ -431,7 +443,50 @@ class Photo(Gtk.Application):
         name = args[-1][self.filter.get_selected()]
         self.keep_options(dict(filter=name, strength=round(self.strong.get_value())))
         self.strong.set_sensitive(name is not None)
+        self.no_filter.set_visible(filters.is_own(name))
         self.show_tone()
+
+    def pick_picture(self, *_):
+        pictures = Gtk.FileFilter()
+        pictures.add_pixbuf_formats()
+        Gtk.FileDialog(title='Picture to use as a filter', default_filter=pictures).open(self.window, None, self.picked)
+
+    def picked(self, dialog, result):
+        try:
+            picture = dialog.open_finish(result).get_path()
+        except GLib.Error:      # nothing chosen
+            return
+        self.make_filter(picture)
+        if self.mode == 'idle':     # the dialog had closed the camera
+            self.open_preview()
+
+    def make_filter(self, picture):
+        self.new_filter.set_sensitive(False)
+        self.notice = 'Making the filter…'
+        threading.Thread(target=self.mix, args=(picture,), daemon=True).start()
+
+    def mix(self, picture):
+        try:
+            name, notice = my_filter.make(picture), None
+        except (OSError, ValueError, subprocess.SubprocessError, GLib.Error) as error:
+            name, notice = None, str(error) if type(error) is ValueError else 'Could not make the filter'
+        GLib.idle_add(self.mixed, name, notice)
+
+    def mixed(self, name, notice):
+        self.new_filter.set_sensitive(True)
+        self.notice = notice or f'{name} is ready'
+        if name:
+            self.filter_names.append(name)
+            self.filter.get_model().append(name)
+            self.filter.set_selected(len(self.filter_names) - 1)
+
+    def delete_filter(self, *_):
+        place = self.filter.get_selected()
+        name = self.filter_names[place]
+        self.filter.set_selected(0)
+        del self.filter_names[place]
+        self.filter.get_model().remove(place)
+        filters.file(name).unlink(missing_ok=True)
 
     def choose_beauty(self, *_):
         side = 'front' if CHOICES[self.lens.get_selected()][1] == 'front' else 'back'

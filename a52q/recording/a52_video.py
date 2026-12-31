@@ -94,7 +94,8 @@ class Video(Gtk.Application):
         self.balance_label = Gtk.Label(label='White balance')
         row.append(self.balance_label)
         row.append(self.balance)
-        self.filter = Gtk.DropDown.new_from_strings(['No filter', *filters.names()])
+        self.filters = [None, *filters.names()]
+        self.filter = Gtk.DropDown.new_from_strings(['No filter', *self.filters[1:]])
         self.filter.connect('notify::selected', self.adjust)
         self.filter.set_visible(len(self.filter.get_model()) > 1)
         row.append(self.filter)
@@ -468,8 +469,9 @@ class Video(Gtk.Application):
                     or self.normal_modes.get(self.resolution.get_selected()) == 2160)
 
     def look(self):
-        name = self.filter.get_selected()
-        return filters.Filter(filters.names()[name - 1], self.strength.get_value()) if name and self.filterable else None
+        name = self.filters[self.filter.get_selected()]
+        wanted = name and self.filterable and filters.file(name).is_file()      # A52 Photo can delete its own ones
+        return filters.Filter(name, self.strength.get_value()) if wanted else None
 
     def choose_skin(self, *_):
         self.smooth[self.lens == 'front'] = round(self.skin.get_value())

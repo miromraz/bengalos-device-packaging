@@ -12,6 +12,7 @@ shapes: every shape, both angles of Front and the timer. The JPEG must have Sams
 more so than the sensor's whole picture.
 burst: the shutter pulled down for 2 s with every camera, then a usual photo. Ten a second as on stock, all of the full size
 and equally bright. Samsung takes no burst in the dark, then one photo each is right.
+mine: Main without a filter, with one made from A52_PORTRAIT, and after deleting it
 filter: Main without a filter, in grey with full and half strength, Warm, Front and a burst in grey. The viewfinder must follow at once
 and the JPEG must have the same colours.
 food: Main Food without the blur, with it, then with the circle dragged to another place and made smaller, warm. The JPEG must have
@@ -38,8 +39,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -80,8 +81,10 @@ if bursts:
     subprocess.run(['gst-inspect-1.0', 'videoscale'], stdout=subprocess.DEVNULL, check=True, timeout=60)
 # Filter, strength, how much colour is left
 looks = [(None, 10, 1), ('Grayscale', 10, 0), ('Grayscale', 5, .5), ('Warm', 10, None), ('Grayscale', 10, 0), ('Grayscale', 10, 0)] \
-    if sys.argv[1] == 'filter' else []
-if looks:
+    if sys.argv[1] == 'filter' else [(None, 10, 1), ('Filter 1', 10, None), (None, 10, 1)] if sys.argv[1] == 'mine' else []
+if sys.argv[1] == 'mine':
+    plan = [('main', 'photo')] * 3
+elif looks:
     plan, bursts = [('main', 'photo')] * 4 + [('front', 'photo')] + [('main', 'photo')], [5]
 food = sys.argv[1] == 'food'
 if food:
@@ -333,9 +336,11 @@ def finish(new):
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         (view, vivid), (still, bright) = shown[0], colours(min(new))
         if not results:
-            base['colour'] = vivid, bright
+            base['colour'], base['still'] = (vivid, bright), still
         away = max(abs(a - b) for a, b in zip(view, still))
         good = rate >= (11 if lens == 'front' else 14) and away < 15 and (left is None or all(abs(a - left * b) < 3 for a, b in zip((vivid, bright), base['colour'])))
+        if name == 'Filter 1':
+            good = good and max(abs(a - b) for a, b in zip(still, base['still'])) > 5
         size += (f' {name} {strength}, {rate} per s, colour {vivid:.1f} and {bright:.1f}, viewfinder {" ".join(f"{v:.0f}" for v in view)},'
                  f' photo {" ".join(f"{v:.0f}" for v in still)}')
         if took:
@@ -522,8 +527,19 @@ def drive():
             hold[0] = time.monotonic()
             return True
         if looks and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
-            settled[0] = len(results)
             name, strength, _ = looks[len(results)]
+            if name == 'Filter 1' and name not in photo.filters.names():
+                if app.new_filter.get_sensitive():
+                    base['asked'] = time.monotonic()
+                    app.make_filter(os.environ['A52_PORTRAIT'])
+                return True
+            if 'asked' in base and name:
+                print(f'camera: {app.notice} {time.monotonic() - base["asked"]:.1f} s after the choice')
+                assert app.options['filter'] == name and app.no_filter.get_visible()
+            elif 'asked' in base:
+                app.no_filter.emit('clicked')
+                assert not app.options['filter'] and not app.no_filter.get_visible() and 'Filter 1' not in photo.filters.names()
+            settled[0] = len(results)
             app.strong.set_value(strength)
             app.filter.set_selected(photo.filters.names().index(name) + 1 if name else 0)
             hold[0] = time.monotonic()

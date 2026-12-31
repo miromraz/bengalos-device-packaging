@@ -14,9 +14,10 @@ from pathlib import Path
 import gi
 gi.require_version('Gdk', '4.0')
 gi.require_version('GdkPixbuf', '2.0')
-from gi.repository import Gdk, GdkPixbuf
+from gi.repository import Gdk, GdkPixbuf, GLib
 
 FOLDER = Path('/var/lib/a52q-camera/filters')
+OWN = Path(GLib.get_user_data_dir()) / 'a52-filters'      # made with my_filter.py
 # Names, files and order of the stock camera
 STOCK = (('Warm', 'vivid_warm'), ('Cool', 'vivid_cool'), ('Lolli', 'lolli'), ('Frosty', 'pale_jaehan'), ('Blossom', 'blossom'),
          ('Ivory', 'fc03'), ('Faded', 'softtone_white_mini'), ('Soft', 'softtone_warm_mini'), ('KissMe', 'kissme'),
@@ -98,8 +99,18 @@ void main() {
 GAINS = ((.89, 1.16), (.93, 1.11), (.965, 1.06), (.995, 1.01), (1.005, 1.005), (1.045, .91), (1.075, .86), (1.11, .81), (1.15, .76))
 
 
+def file(name):
+    stock = dict(STOCK).get(name)
+    return FOLDER / f'{stock}.sel' if stock else OWN / f'{name}.png'
+
+
+def is_own(name):
+    return bool(name) and name not in dict(STOCK)
+
+
 def names():
-    return [name for name, file in STOCK if (FOLDER / f'{file}.sel').is_file()]
+    own = sorted((path.stem for path in OWN.glob('[!.]*.png')), key=lambda name: (len(name), name))
+    return [name for name, _ in STOCK if file(name).is_file()] + own
 
 
 class Buffer:
@@ -200,18 +211,18 @@ class Chip:
             self.delete(*self.inputs)
             self.size = None
 
-    def table(self, name):
-        if name not in self.tables:
+    def table(self, file, made):
+        if (file, made) not in self.tables:
             picture = GdkPixbuf.PixbufLoader()
-            picture.write((FOLDER / f'{dict(STOCK)[name]}.sel').read_bytes())
+            picture.write(file.read_bytes())
             picture.close()
             picture = picture.get_pixbuf().add_alpha(False, 0, 0, 0)
             if (picture.get_width(), picture.get_height(), picture.get_rowstride()) != (512, 512, 2048):
-                raise OSError(f'{name}: not a table of colours')
-            self.tables[name] = self.texture(512, 512, RGBA8)
+                raise OSError(f'{file}: not a table of colours')
+            self.tables[file, made] = self.texture(512, 512, RGBA8)
             pixels = ctypes.create_string_buffer(picture.get_pixels(), 512 * 2048)
-            self.fill(self.tables[name], 512, 512, RGBA8, ctypes.addressof(pixels))
-        return self.tables[name]
+            self.fill(self.tables[file, made], 512, 512, RGBA8, ctypes.addressof(pixels))
+        return self.tables[file, made]
 
     def draw(self, texture, width, height, fragment, other, **settings):
         program = self.program(fragment)
@@ -340,10 +351,11 @@ class Look:
 class Filter(Look):
     def __init__(self, name, level=STRONGEST):
         self.name, self.level = name, level
+        self.file = file(name), file(name).stat().st_mtime_ns       # a new filter can get an old name
 
     def paint(self, own, parts, _width, _height, photo=False):
         for part, target, w, h in parts:
-            own.draw(target, w, h, FILTER, own.table(self.name), part=part, level=self.level / STRONGEST)
+            own.draw(target, w, h, FILTER, own.table(*self.file), part=part, level=self.level / STRONGEST)
 
 
 class Food(Look):
