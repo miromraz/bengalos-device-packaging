@@ -118,11 +118,11 @@ class ZoomBar(Gtk.Box):
         else:
             self.set(factor * (2 if self.lens == 'wide' else 1))
 
-    def pinch(self, picture, touch):
-        """Two fingers on this widget. They are no touch."""
+    def pinch(self, picture, *touches):
+        """Two fingers on this widget. They are none of these gestures of one finger."""
         fingers = Gtk.GestureZoom()
         fingers.connect('begin', lambda *_: (setattr(self, 'start', self.zoom),
-                                             touch.set_state(Gtk.EventSequenceState.DENIED)))
+                                             [touch.set_state(Gtk.EventSequenceState.DENIED) for touch in touches]))
         fingers.connect('scale-changed', lambda _, scale: self.get_visible() and self.get_sensitive()
                         and self.set(self.start * scale))
         picture.add_controller(fingers)

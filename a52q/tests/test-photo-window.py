@@ -16,7 +16,7 @@ mine: Main without a filter, with one made from A52_PORTRAIT, and after deleting
 filter: Main without a filter, in grey with full and half strength, Warm, Front and a burst in grey. The viewfinder must follow at once
 and the JPEG must have the same colours.
 food: Main Food without the blur, with it, then with the circle dragged to another place and made smaller, warm. The JPEG must have
-lost detail around the circle and not in it, and the colours of the viewfinder.
+lost detail around the circle and not in it, and the colours of the viewfinder. Then without and with the blur at 2x.
 flash: Main without flash, with it, automatic, 64 MP with it, then Pro with it and a white balance by hand, for a dark room. Says when the LED is on, how bright the photo is and
 how that goes along the sensor's lines: a step there is the edge of the flash. It lights the LED.
 selfie: Front without flash, with the white screen, then with it because it is dark. Needs the phone's own desktop with the screen on and a dark room.
@@ -104,7 +104,7 @@ elif looks:
     plan, bursts = [('main', 'photo')] * 4 + [('front', 'photo')] + [('main', 'photo')], [5]
 food = sys.argv[1] == 'food'
 if food:
-    plan, SIZE['food'] = [('main', 'food')] * 3, SIZE['photo']
+    plan, SIZE['food'] = [('main', 'food')] * 5, SIZE['photo']
 dish = sys.argv[1] == 'dish'
 if dish:
     plan, SIZE['food'] = [('main', 'food')], SIZE['photo']
@@ -573,7 +573,7 @@ def finish(new):
         led.clear()
     if food and good:
         edges, (view, _), (still, _) = detail(min(new)), shown[0], colours(min(new))
-        base.setdefault('edges', edges)
+        whole = base.setdefault(app.zoom_bar.zoom, edges)
         dish = app.dish
         ratio = []
         for far in (False, True):
@@ -581,11 +581,11 @@ def finish(new):
                                                 > dish.size * .8 if far else
                                                 math.hypot((i // 24 + .5) / 32 - dish.middle[0], ((i % 24 + .5) / 24 - 1 + dish.middle[1]) * .75)
                                                 < dish.size * .3)]
-            ratio.append(sum(edges[i] for i in fields) / max(1, sum(base['edges'][i] for i in fields)))
+            ratio.append(sum(edges[i] for i in fields) / max(1, sum(whole[i] for i in fields)))
         away = max(abs(a - b) for a, b in zip(view, still))
-        good = away < 15 and (ratio[1] < .85 * ratio[0]) == dish.blur
+        good = away < 15 and (ratio[1] < .85 * ratio[0]) == dish.blur and app.session.details['zoom'] == (2 if len(results) > 2 else 1)
         size += (f' circle {dish.middle[0]:.2f} {dish.middle[1]:.2f} {dish.size:.2f}, blur {dish.blur}, warmth {dish.warmth}, edges {ratio[0]:.2f} in it, '
-                 f'{ratio[1]:.2f} around, viewfinder {" ".join(f"{v:.0f}" for v in view)}, photo {" ".join(f"{v:.0f}" for v in still)}, '
+                 f'{ratio[1]:.2f} around, {app.zoom_bar.zoom}x, viewfinder {" ".join(f"{v:.0f}" for v in view)}, photo {" ".join(f"{v:.0f}" for v in still)}, '
                  f'{sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture')
         took.clear()
     if zooms:
@@ -815,7 +815,9 @@ def drive():
             return True
         if food and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0] = len(results)
-            app.around.set_active(len(results) > 0)
+            app.around.set_active(len(results) not in (0, 3))
+            if len(results) == 3:
+                app.zoom_bar.set(2)
             if len(results) == 2:
                 w, h = app.preview.get_width(), app.preview.get_height()
                 wide = min(w, h * 3 / 4)

@@ -216,8 +216,6 @@ class Photo(Gtk.Application):
         touch.connect('released', self.aim)
         self.preview.add_controller(touch)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens) if SESSION else Gtk.Box(visible=False)
-        if SESSION:
-            self.zoom_bar.pinch(self.preview, touch)
         self.status = Gtk.Label(label='Hold upright', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -286,6 +284,7 @@ class Photo(Gtk.Application):
             drag.connect('drag-update', self.drag)
             drag.connect('drag-end', self.drop)
             self.preview.add_controller(drag)
+            self.zoom_bar.pinch(self.preview, touch, drag)
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
         self.panel.attach(reset, 2, 0, 1, 2)
@@ -790,7 +789,7 @@ class Photo(Gtk.Application):
             return
         _, lens, mode = CHOICES[self.lens.get_selected()]
         self.zoom_bar.lens = lens
-        self.zoom_bar.set_visible(mode in ('photo', 'night', 'hdr', 'pro') or lens in ('wide', 'macro'))
+        self.zoom_bar.set_visible(mode in ('photo', 'night', 'hdr', 'pro', 'food') or lens in ('wide', 'macro'))
         # Front has its two angles in place of the other lens
         angles = lens == 'front' and mode in ('photo', 'night', 'hdr')
         self.zoom_bar.steps = (1, photo_session.NARROW, 2, 4, 10) if angles else finder.ZOOMS
