@@ -406,6 +406,7 @@ class Front(photo_session.Session):
     """A Front photo with a blurred background. Without a face it stays the plain photo."""
     missing = 'face'
     direct = False
+    iso = 200           # publish() of a52-photo tells the photo's
     restart = False
 
     def __init__(self, complete):
@@ -424,10 +425,14 @@ class Front(photo_session.Session):
             self.live.close()
 
     def press(self, output, tone=None):
+        self.tone = tone
         return super().press(output, self)
 
     def apply_nv12(self, path, w, h):
         self.plain = True
+        if self.tone:       # beauty
+            self.tone.iso = self.iso
+            self.tone.apply_nv12(path, w, h)
         try:
             with open(path, 'r+b') as photo:
                 blur(FRONT_ROOT, '/h/front', (photo.fileno(),), w, h, self.level, 0)     # 0: the phone is held upright

@@ -336,6 +336,8 @@ def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev,
             zoom=1, to=None, flash=False):
     dest = Path(stage) / 'new.jpg'
     if tone is not None:
+        if hasattr(tone, 'iso'):
+            tone.iso = iso
         tone.apply_nv12(folder / 'still.bin', w, h)
     if timings is not None:
         timings['toned'] = time.monotonic_ns()

@@ -16,6 +16,8 @@ filter: Main without a filter, in grey with full and half strength, Warm, Front 
 and the JPEG must have the same colours.
 food: Main Food without the blur, with it, then with the circle dragged to another place and made smaller, warm. The JPEG must have
 lost detail around the circle and not in it, and the colours of the viewfinder.
+beauty: Front as it starts, with the strongest smoothness, then Main without beauty and with it. A52_PORTRAIT, an upright picture of
+a face, goes to the engine instead of the camera's pictures. It must change in the viewfinder, at full speed, and in the photo.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
@@ -29,8 +31,8 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -77,6 +79,10 @@ if looks:
 food = sys.argv[1] == 'food'
 if food:
     plan, SIZE['food'] = [('main', 'food')] * 3, SIZE['photo']
+# Smoothness, None: as it starts
+smooth = [None, 8, None, 8] if sys.argv[1] == 'beauty' else []
+if smooth:
+    plan = [('front', 'photo')] * 2 + [('main', 'photo')] * 2
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
 photo.OPTIONS.unlink(missing_ok=True)
@@ -215,6 +221,40 @@ def drew(self, *args, real=photo.filters.Look.show):
 photo.filters.Look.show = drew
 
 
+def sitter(width, height, front):
+    """The face as the sensor sees it, NV12"""
+    return subprocess.check_output(
+        ['ffmpeg', '-v', 'error', '-i', os.environ['A52_PORTRAIT'], '-frames:v', '1', '-vf',
+         f'scale={height}:{width}:force_original_aspect_ratio=increase,crop={height}:{width},transpose={"clock" if front else "cclock"}',
+         '-pix_fmt', 'nv12', '-f', 'rawvideo', '-'], timeout=30)
+
+
+if smooth:
+    edited = []
+    faces = {front: sitter(1440, 1080, front) for front in (True, False)}
+
+    def engine(self, levels, pixels, real=photo.beauty.Live.__call__):
+        start = time.monotonic()
+        seen = faces[app.camera == 'front']
+        out = real(self, levels, seen)
+        took.append(time.monotonic() - start)
+        if len(took) % 10 == 5:
+            changed.append(not self.off and out[:len(seen)] != seen)
+        return out
+
+    def retouch(root, program, *args, real=photo.beauty.portrait.blur):
+        if root != photo.beauty.ROOT:
+            return real(root, program, *args)
+        fd, w, h, front = args[0][0], *args[1:4]
+        seen = sitter(w, h, front)
+        os.pwrite(fd, seen, 0)
+        start = time.monotonic()
+        real(root, program, *args)
+        edited.append((args[5], args[-1], time.monotonic() - start, os.pread(fd, len(seen), 0) != seen))
+
+    photo.beauty.Live.__call__, photo.beauty.portrait.blur = engine, retouch
+
+
 def files():
     return set(folder.glob('*.jpg'))
 
@@ -228,14 +268,14 @@ def finish(new):
     size = 'nothing saved'
     burst = len(results) in bursts and sorted(new)
     if burst:
-        levels = [sum(saved(f)) / 768 for f in burst]
+        means = [sum(saved(f)) / 768 for f in burst]
         sizes = {subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f],
                                          text=True, timeout=12).strip() for f in burst}
         dark = 'dark' in app.session.note
         good = (len(new) == app.session.count and [f.stem[-3:] for f in burst] == [f'-{n:02}' for n in range(1, len(new) + 1)] and
-                max(levels) - min(levels) < 8 and (len(new) == 1 if dark else len(new) >= (12 if looks else 14)) and
+                max(means) - min(means) < 8 and (len(new) == 1 if dark else len(new) >= (12 if looks else 14)) and
                 sizes == {(SIZE[mode] if lens == 'main' else OTHER[lens])})
-        size = f'burst of {len(new)}, {" ".join(sizes)}, level {min(levels):.0f} to {max(levels):.0f}'
+        size = f'burst of {len(new)}, {" ".join(sizes)}, level {min(means):.0f} to {max(means):.0f}'
     elif good:
         output, = new
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
@@ -258,6 +298,15 @@ def finish(new):
         if took:
             size += f', {sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture'
         took.clear()
+    if smooth and good:
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        want = smooth[len(results)] or 2 * (lens == 'front')
+        good = rate >= 14 and bool(took) == bool(want) and all(changed) and [v[0] for v in edited] == [want] * bool(want) and all(v[3] for v in edited)
+        size += f' smoothness {want}, {rate} per s'
+        if want:
+            size += f', {len(took)} pictures, {sorted(took)[len(took) // 2] * 1e3:.0f} ms each, photo at ISO {edited[0][1]} in {edited[0][2] * 1e3:.0f} ms' if edited else ', photo without it'
+        for seen in took, changed, edited:
+            seen.clear()
     if food and good:
         edges, (view, _), (still, _) = detail(min(new)), shown[0], colours(min(new))
         base.setdefault('edges', edges)
@@ -398,6 +447,15 @@ def drive():
             app.filter.set_selected(photo.filters.names().index(name) + 1 if name else 0)
             hold[0] = time.monotonic()
             return True
+        if smooth and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0] = len(results)
+            app.show_options()
+            assert [scale.get_value() for scale in app.faces] == [2 * (lens == 'front'), 0, 0, 0] and app.faces[0].get_sensitive()
+            took.clear()                    # from the camera before
+            if smooth[len(results)]:
+                app.faces[0].set_value(smooth[len(results)])
+            hold[0] = time.monotonic()
+            return True
         if food and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0] = len(results)
             app.around.set_active(len(results) > 0)
@@ -417,7 +475,7 @@ def drive():
             hold[0] = time.monotonic()
             return True
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or shapes or looks or food) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
+        if (zooms or full or shapes or looks or food or smooth) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             app.lens.set_selected(index[lens, mode])

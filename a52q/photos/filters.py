@@ -106,9 +106,9 @@ class Buffer:
     """A picture in graphics memory that the window shows. It is free again when the window has let go of it."""
     files = ()
 
-    def __del__(self):
+    def __del__(self, close=os.close):          # at the program's end `os` is gone first
         for file in set(self.files) - {-1}:
-            os.close(file)
+            close(file)
 
 
 class Chip:

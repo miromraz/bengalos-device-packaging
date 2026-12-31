@@ -21,6 +21,7 @@ from media_review import Review, shutter_keys
 
 SESSION = Path(__file__).with_name('session').is_dir()
 if SESSION:
+    import beauty
     import filters
     import finder
     import photo_session
@@ -69,6 +70,9 @@ else:
 WIDTH, HEIGHT = 360, 480
 OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
 TIMERS = 0, 2, 5, 10        # as on the stock camera
+# Where the stock camera has beauty. Its Photo mode chooses HDR by itself.
+BEAUTY = {*(('front', mode) for mode in ('photo', 'night', 'hdr', 'portrait', None)),
+          ('main', 'photo'), ('main', 'hdr'), ('wide', None), ('wide', 'hdr')}
 SCREEN = Path('/sys/class/backlight/ae94000.dsi.0')
 PULL = 24                   # pixels down on the shutter until a burst starts
 SETTLE = 1000               # ms from the white screen to the photo
@@ -149,6 +153,9 @@ class Photo(Gtk.Application):
         self.next_zoom = 1
         self.timer = 0
         self.options = dict(shape='3:4', timer=0, grid=False, flash=0, filter=None, strength=10)
+        self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
+        if self.beauty:
+            self.options.update(beauty.STOCK)
         try:
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
@@ -156,6 +163,9 @@ class Photo(Gtk.Application):
                                     flash=max(0, min(2, int(stored.get('flash', 0)))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
+                if self.beauty:
+                    self.options.update({side: [max(0, min(beauty.STRONGEST, int(level))) for level, _ in zip(stored[side], beauty.LEVELS, strict=True)]
+                                         for side in beauty.STOCK if side in stored})
         except (OSError, ValueError, KeyError, TypeError, NameError):
             pass
 
@@ -332,14 +342,30 @@ class Photo(Gtk.Application):
             for row, (title, widget) in enumerate((('Filter', self.filter), ('Strength', self.strong)), 4):
                 grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
                 grid.attach(widget, 1, row, 1, 1)
+        self.faces = []
+        for row, title in enumerate(beauty.LEVELS if self.beauty else (), 6):
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, beauty.STRONGEST, 1)
+            scale.update_property([Gtk.AccessibleProperty.LABEL], [title])
+            scale.set_round_digits(0)
+            scale.set_draw_value(True)
+            scale.set_value_pos(Gtk.PositionType.RIGHT)
+            scale.connect('value-changed', self.choose_beauty)
+            self.faces.append(scale)
+            grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
+            grid.attach(scale, 1, row, 1, 1)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, flash and filter'])
-        menu.get_popover().connect('show', self.show_flash)
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, flash, filter and beauty'])
+        menu.get_popover().connect('show', self.show_options)
         return menu
 
-    def show_flash(self, *_):
+    def show_options(self, *_):
         """The LED is on the back. Front has the white screen, which cannot tell yet when it is dark enough."""
         lens, mode = CHOICES[self.lens.get_selected()][1:]
+        for scale, level in zip(self.faces, self.options['front' if lens == 'front' else 'back'] if self.faces else ()):
+            scale.handler_block_by_func(self.choose_beauty)
+            scale.set_value(level)
+            scale.handler_unblock_by_func(self.choose_beauty)
+            scale.set_sensitive((lens, mode) in BEAUTY)
         for value in (0, 1, 2):
             self.option_keys['flash', value].set_sensitive(
                 mode in ('photo', None) and lens in ('main', 'front') and (lens == 'main' or value != 1))
@@ -391,14 +417,27 @@ class Photo(Gtk.Application):
         self.strong.set_sensitive(name is not None)
         self.show_tone()
 
+    def choose_beauty(self, *_):
+        side = 'front' if CHOICES[self.lens.get_selected()][1] == 'front' else 'back'
+        self.keep_options({side: [round(scale.get_value()) for scale in self.faces]})
+        self.show_tone()
+
     def look(self):
-        """What changes the colours: Pro's tone, Food, or the filter in the modes where the stock camera has it"""
+        """What changes the picture: Pro's tone, Food, or beauty and the filter in the modes where the stock camera has them"""
         if self.capture_mode == 'pro':
             return self.tone
         if self.capture_mode == 'food':
             return self.dish
+        look = None
         if SESSION and self.options['filter'] and self.capture_mode in ('photo', None):
-            return filters.Filter(self.options['filter'], self.options['strength'])
+            look = filters.Filter(self.options['filter'], self.options['strength'])
+        front = self.camera == 'front'
+        if self.beauty and (self.camera, self.capture_mode) in BEAUTY:
+            levels = self.options['front' if front else 'back']
+            if front or any(levels):        # Front always gets the skin tone, as on stock
+                self.beauty.front, self.beauty.levels, self.beauty.then = front, levels, look
+                return self.beauty
+        return look
 
     def shape(self):
         """The viewfinder shows the part that the photo will have."""
@@ -649,8 +688,9 @@ class Photo(Gtk.Application):
         if self.pulled or y < PULL or self.mode != 'preview' or self.timer or not self.fresh() or \
                 self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
             return
-        path = destination(self.camera, self.capture_mode)
-        if self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), self.look()):
+        path, look = destination(self.camera, self.capture_mode), self.look()
+        look = getattr(look, 'then', look)              # as on stock without beauty
+        if self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
             self.pulled = True
             self.mode = 'processing'
@@ -819,6 +859,9 @@ class Photo(Gtk.Application):
                             # The auxiliary RAW route can also fail before PIX starts.
                             print(f'{self.camera}: retrying preview without RAW', flush=True)
                             self.session = None
+                        finally:
+                            if self.beauty:
+                                self.beauty.close()
                     if self.session is None:
                         gst_run.run(stream, 120, on_frame=self.update,
                                     stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
@@ -911,7 +954,7 @@ class Photo(Gtk.Application):
                 if self.camera == 'macro':
                     hint = 'Hold about 4 cm away in good light'
                 if self.session and self.session.fallback:
-                    hint += ' · Camera restarts for photo' + ', without the filter' * (self.look() is not None)
+                    hint += ' · Camera restarts for photo' + ', without filter and beauty' * (self.look() is not None)
                 self.status.set_text((self.notice or hint) if fresh else 'Waiting for preview…')
         return True
 
