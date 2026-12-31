@@ -1,4 +1,4 @@
-"""test-video-long.py APP OUT [SECONDS [SIZE]]: a recording of more than a minute with A52 Video on the phone. SIZE as in the app: 1080p, 4K, 1080p60."""
+"""test-video-long.py APP OUT [SECONDS [SIZE]]: a recording of more than a minute with A52 Video on the phone, with grid lines and level. SIZE as in the app: 1080p, 4K, 1080p60."""
 from pathlib import Path
 import json
 import subprocess
@@ -53,6 +53,7 @@ def drive():
             print(app.resolution.get_selected_item().get_string(), app.status.get_text().replace('\n', ' '),
                   f'ready {now - marks[-1]:.1f} s after stop, memory {steps[-2]} to {memory()} MB')
             check(app.last_clip)
+            assert not app.level.sensor
             print('PASS')
             app.window.close()
             return False
@@ -63,6 +64,8 @@ def drive():
             step('record')
         elif steps[-1] == 'record' and app.mode == 'recording' and now - app.first > 5:
             step(memory())
+            assert app.finder.grid and app.level.place, 'no level'
+            print('level', [round(v, 2) for v in app.level.place], app.level.line, app.level.disc)
         elif app.mode == 'recording' and now - app.first >= seconds:
             app.button.emit('clicked')
             step('stop')
@@ -75,6 +78,7 @@ def drive():
 
 
 a52_video.pictures = lambda: out
+a52_video.grid_lines = lambda: True
 Video.video_folder = lambda self: out
 app = Video()
 GLib.timeout_add(50, drive)

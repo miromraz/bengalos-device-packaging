@@ -2,6 +2,7 @@
 """Portrait video recorder for the Galaxy A52 4G."""
 from datetime import datetime
 import errno
+import json
 import os
 from pathlib import Path
 import threading
@@ -21,6 +22,7 @@ from media_review import Review, shutter_keys
 import gst_run
 import gyro_record
 import hfr
+import level
 import super_slow
 import pro
 import recorder
@@ -38,6 +40,14 @@ LAMP = Path('/sys/class/leds/white:torch/brightness')
 ISO = 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800
 
 
+def grid_lines():
+    """One choice for photos and videos, as in Samsung's camera: the one in the menu of A52 Photo"""
+    try:
+        return json.loads((Path(GLib.get_user_config_dir()) / 'a52-photo.json').read_text())['grid'] is True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 class Video(Gtk.Application):
     def __init__(self):
         super().__init__(application_id='org.a52q.Video')
@@ -52,6 +62,7 @@ class Video(Gtk.Application):
         self.shots = None
         self.photo_note = ''
         self.finder = self.direct = None
+        self.level = level.Level()
         self.film = beauty.Film()
         self.smooth = {}        # by lens on the back or Front, as on the stock camera
         self.next_zoom = 1
@@ -705,6 +716,8 @@ class Video(Gtk.Application):
             if self.manual:
                 self.direct.settings, point = self.settings(), None
             self.finder = finder.Finder(self.lens == 'front', recorder.MODES[height][:2])
+            self.finder.grid, self.finder.level = grid_lines(), self.level
+            self.level.run(self.finder.grid)
         if self.super_slow:
             self.direct = super_slow.Moment(self.lend, self.stop)
         self.show_zoom()
@@ -832,6 +845,7 @@ class Video(Gtk.Application):
             self.inhibitor = 0
         self.picture.set_paintable(None)
         self.frame = None
+        self.level.run(False)
         if self.finder:
             self.finder.show(None)
             self.finder.spot = None
