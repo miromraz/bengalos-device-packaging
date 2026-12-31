@@ -15,7 +15,7 @@ import time
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 import gst_run
 from media_review import Review, shutter_keys
@@ -151,6 +151,39 @@ def save(lens, mode=None, manual=None, tone=None, spot=None):
     return output
 
 
+class Floating(Gtk.Button):
+    """An extra shutter button that the finger can put anywhere, as in Samsung's app. at: 0 to 1 of the room there is"""
+    def __init__(self, at, moved):
+        super().__init__(icon_name='camera-photo-symbolic', halign=Gtk.Align.START, valign=Gtk.Align.START, visible=False)
+        self.update_property([Gtk.AccessibleProperty.LABEL], ['Floating shutter'])
+        for name in ('osd', 'circular'):
+            self.add_css_class(name)
+        self.set_size_request(64, 64)
+        self.at, self.moving = at, False
+        drag = Gtk.GestureDrag(propagation_phase=Gtk.PropagationPhase.CAPTURE)     # before the click
+        drag.connect('drag-update', self.drag)
+        drag.connect('drag-end', lambda *_: self.moving and moved(self.at))
+        drag.connect('drag-begin', lambda *_: setattr(self, 'moving', False))
+        self.add_controller(drag)
+
+    def room(self):
+        return [max(1, size - 64) for size in (self.get_parent().get_width(), self.get_parent().get_height())]
+
+    def place(self):
+        for side, at, room in zip(('margin-start', 'margin-top'), self.at, self.room()):
+            self.set_property(side, round(at * room))
+
+    def drag(self, gesture, x, y):
+        if not self.moving and math.hypot(x, y) < 13:       # stock's threshold
+            return
+        self.moving = True
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        _, left, top = gesture.get_start_point()
+        finger = self.compute_point(self.get_parent(), Graphene.Point().init(left + x, top + y))[1]
+        self.at = [max(0, min(1, v / room)) for v, room in zip((finger.x - left, finger.y - top), self.room())]
+        self.place()
+
+
 class Photo(Gtk.Application):
     def __init__(self):
         super().__init__(application_id='org.a52q.Photo')
@@ -171,7 +204,7 @@ class Photo(Gtk.Application):
         self.next_zoom = 1
         self.timer = 0
         self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, words='', pull='burst', flash=0, heif=False, filter=None, strength=10,
-                            nights=0)
+                            nights=0, floating=False, at=[.86, .63], keep=False, last=None)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
             self.used = None, 0
@@ -197,6 +230,8 @@ class Photo(Gtk.Application):
                                     mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
                                     words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst', heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
+                                    floating=stored.get('floating') is True, keep=stored.get('keep') is True, last=stored.get('last'),
+                                    at=[max(0, min(1, float(v))) for v, _ in zip(stored.get('at', self.options['at']), 'xy', strict=True)],
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
                 if self.beauty:
@@ -364,16 +399,22 @@ class Photo(Gtk.Application):
         for widget in (self.code_bar, self.scan_key, self.hint_key):
             found.append(widget)
         over.add_overlay(found)
+        self.floating = Floating(self.options['at'], lambda at: self.keep_options(dict(at=at)))
+        self.floating.connect('clicked', self.tap)
+        self.shutter.bind_property('sensitive', self.floating, 'sensitive', GObject.BindingFlags.DEFAULT)
+        over.add_overlay(self.floating)
         over.add_overlay(self.white)
         if self.pages:
             self.editor = scan.Editor(self.pages.scanner, self.scanned)
             over.add_overlay(self.editor)
         self.window.set_child(over)
+        if self.options['keep'] and self.options['last'] in (choices := [list(c[1:]) for c in CHOICES]):
+            self.lens.set_selected(choices.index(self.options['last']))
         self.window.present()
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -399,7 +440,9 @@ class Photo(Gtk.Application):
                 ('corner', 'Its place', (0, .5, 1), ['Left', 'Middle', 'Right']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
                 ('pull', 'Pull the shutter', ('burst', 'gif'), ['Burst', 'GIF']),
-                ('heif', 'Format', (False, True), ['JPEG', 'HEIF'])):
+                ('heif', 'Format', (False, True), ['JPEG', 'HEIF']),
+                ('floating', 'Floating shutter', (False, True), ['Off', 'On']),
+                ('keep', 'Start in', (False, True), ['Photo', 'Last mode'])):
             keys = Gtk.Box(homogeneous=True)
             keys.add_css_class('linked')
             keys.add_css_class('narrow')
@@ -454,7 +497,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -839,6 +882,7 @@ class Photo(Gtk.Application):
 
     def switch(self, *_):
         _, lens, mode = CHOICES[self.lens.get_selected()]
+        self.keep_options(dict(last=[lens, mode]))
         self.panel.set_visible(mode == 'pro')
         self.blur_bar.set_visible(mode == 'portrait')
         self.food_bar.set_visible(mode == 'food')
@@ -1250,6 +1294,8 @@ class Photo(Gtk.Application):
         self.notice = 'Document saved' if output else 'No document saved'
 
     def display(self):
+        self.floating.set_visible(self.options['floating'] and self.mode in ('preview', 'processing', 'sweep'))
+        self.floating.place()
         back = self.mode == 'preview' and self.camera != 'front' and self.capture_mode in ('photo', None)
         searching = back and not self.timer
         live = self.session and not self.session.fallback

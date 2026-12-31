@@ -38,6 +38,7 @@ auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without i
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
 gif: the shutter pulled down for 2 s with Main and Front, set to make a GIF, then a usual photo.
 take: a Quick take for 3 s with Main, one with Front where the finger lets go, then a usual photo. It records the microphone and deletes it.
+extra: a start in the last mode, Front, and a photo with the extra shutter button after it was moved.
 palm: Front with an open palm in view, which has to take a selfie after 2 s, then with Show palm switched off, when nothing may happen
 for 4 s. A52_PORTRAIT is then a picture of a palm.
 ev: Main as it is, at -1 EV and as it is again, in steady light, where Auto HDR should take HDR photos.
@@ -64,8 +65,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif|take')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif|take|extra')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -156,6 +157,9 @@ if biased:
     plan = [('main', 'photo')] * 3
 if tagged:
     plan = [('main', 'photo')]
+extra = sys.argv[1] == 'extra'
+if extra:
+    plan = [('front', 'photo')]
 hint = sys.argv[1] == 'hint'
 if hint:
     plan = [('main', 'photo'), ('main', 'night')]
@@ -193,6 +197,8 @@ photo.OPTIONS = tmp / 'a52-photo-test.json'
 photo.OPTIONS.unlink(missing_ok=True)
 if heif:
     photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": false, "heif": true}')
+if extra:
+    photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": false, "floating": true, "at": [1, 0.5], "keep": true, "last": ["front", "photo"]}')
 app = photo.Photo()
 app.options['group'] = not group
 results, frames, started = [], [], [time.monotonic(), False]
@@ -975,6 +981,7 @@ def drive():
                     app.hint_key.emit('clicked')
                     assert app.lens.get_selected() == index[lens, mode] and not app.options['nights']
             else:
+                assert not extra, 'not in the last mode'
                 app.lens.set_selected(index[lens, mode])
         elif app.mode == 'idle' and app.shutter.get_sensitive():
             assert opened < 20 and not app.status.get_text().startswith('Preview unavailable')
@@ -982,6 +989,23 @@ def drive():
             app.shutter.emit('clicked')
         elif app.mode == 'preview' and app.fresh() and app.shutter.get_sensitive():
             assert (app.camera, app.capture_mode) == (lens, mode)
+            if extra:
+                assert opened == 1      # never with another lens
+                key, held = app.floating, SimpleNamespace(get_start_point=lambda: (True, 10, 20), set_state=lambda state: None)
+                corner = lambda: key.compute_point(app.window.get_child(), photo.Graphene.Point().init(0, 0))[1]
+                if 'at' not in base:
+                    assert key.get_visible() and key.get_sensitive()
+                    base['at'] = corner().x, corner().y
+                    key.drag(held, -5, 9)
+                    assert not key.moving
+                    key.drag(held, -100, -150)
+                    hold[0] = time.monotonic()
+                    return True
+                if time.monotonic() - hold[0] < .5:
+                    return True
+                print(f'extra: {key.get_width()} x {key.get_height()} from {base["at"]} to {corner().x, corner().y} of {key.room()}, icon {key.get_icon_name()} '
+                      f'{photo.Gtk.IconTheme.get_for_display(app.window.get_display()).has_icon(key.get_icon_name())}')
+                assert max(abs(base['at'][0] - 100 - corner().x), abs(base['at'][1] - 150 - corner().y)) <= 1
             if codes and not results and not app.used[1]:
                 assert app.code_bar.get_visible() and app.visit.get_visible() and app.code.get_text() == 'example.org/a52', \
                     (app.code_bar.get_visible(), app.visit.get_visible(), app.code.get_text(), vars(app.codes), len(code))
@@ -1026,7 +1050,7 @@ def drive():
             if pages:
                 assert app.scan_key.get_visible() == (len(results) < 2) == bool(app.finder.page)
             if not pages or len(results) != 1:      # that page is scanned without a touch
-                (app.scan_key if pages and not results else app.shutter).emit('clicked')
+                (app.scan_key if pages and not results else app.floating if extra else app.shutter).emit('clicked')
             assert bool(app.timer) == (bool(shapes) and not results)
             if main and len(results) == len(plan) - 1:
                 assert app.mode == 'processing'
