@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""
+Documents, as in the stock camera app: a page in the viewfinder gets an outline and a Scan button, its corners can be
+corrected in the photo, and then it is cut out and straightened. Samsung's own libraries do both in a closed box.
+"""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+gi.require_version('Gdk', '4.0')
+gi.require_version('GdkPixbuf', '2.0')
+gi.require_version('Graphene', '1.0')
+gi.require_version('Gsk', '4.0')
+gi.require_version('Gtk', '4.0')
+from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Graphene, Gsk, Gtk
+
+import beauty
+import finder
+
+ROOT = Path.home() / '.local/lib/a52-docscan/root'
+VIEW, PHOTO, STRAIGHTEN = range(3)      # what docscan.c is asked for
+FOUND, MISSED = .3, 1          # seconds until the next look, which keeps a fast core busy for half a second
+SIDE = 1440                             # enough of a photo to see its page and corners
+WHOLE = [(.05, .05), (.95, .05), (.95, .95), (.05, .95)]
+
+
+def rgb(picture):
+    """The rows of a GdkPixbuf without gaps"""
+    pixels, row, width = picture.get_pixels(), picture.get_rowstride(), picture.get_width() * 3
+    return pixels if row == width else b''.join(pixels[n * row:n * row + width] for n in range(picture.get_height()))
+
+
+class Scanner:
+    """The program in its box, started by the first question"""
+
+    def __init__(self):
+        self.lock, self.process = threading.Lock(), None
+
+    def ask(self, what, width, height, picture, corners=((0, 0),) * 4):
+        with self.lock:
+            if not self.process:
+                # For Linux the parent is the thread, and that one ends after its look. The program ends with its input.
+                box = [part for part in beauty.sandbox(ROOT, '/h/docscan') if part != '--die-with-parent']
+                self.process = subprocess.Popen(box, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            into, out = self.process.stdin, self.process.stdout
+
+            def read(size):
+                data = out.read(size)
+                if len(data) != size:
+                    raise OSError('the scanner ended')
+                return data
+
+            into.write(struct.pack('<3i8f', what, width, height, *(v for corner in corners for v in corner)))
+            into.write(picture)
+            into.flush()
+            if what == STRAIGHTEN:
+                width, height = struct.unpack('<2i', read(8))
+                return width, height, read(width * height * 3)
+            found, *flat = struct.unpack('<i8f', read(36))
+            return list(zip(flat[::2], flat[1::2])) if found else None
+
+    def close(self):
+        with self.lock:
+            if self.process:
+                self.process.kill()
+                self.process.communicate()
+            self.process = None
+
+
+class Reader:
+    """look() gets every viewfinder picture. found(corners or None) is called from another thread while 'wanted' is set."""
+    wanted = busy = off = False
+    next = 0
+
+    def __init__(self, found):
+        self.scanner, self.found = Scanner(), found
+
+    def look(self, pixels, width, height, planes):
+        if self.wanted and not self.busy and not self.off and time.monotonic() >= self.next:
+            self.busy = True
+            threading.Thread(target=self.read, args=(pixels, width, height, planes), daemon=True).start()
+
+    def read(self, pixels, width, height, planes):
+        corners = None
+        try:
+            pixels = bytearray(beauty.tight(pixels, width, height, planes))
+            size = width * height
+            pixels[size::2], pixels[size + 1::2] = pixels[size + 1::2], pixels[size::2]     # Samsung's have red first
+            corners = self.scanner.ask(VIEW, width, height, pixels)
+            if corners:     # upright, and again from the upper left
+                corners = [(1 - y, x) for x, y in corners[3:] + corners[:3]]
+        except (OSError, struct.error) as error:
+            print('scan: viewfinder without it:', error, file=sys.stderr, flush=True)
+            self.off = True
+        finally:
+            self.next = time.monotonic() + (FOUND if corners else MISSED)
+            self.busy = False
+            if self.wanted:
+                self.found(corners)
+
+
+class Sheet(GObject.Object, Gdk.Paintable):
+    """The photo with the corners of the page"""
+
+    def __init__(self, picture, corners):
+        super().__init__()
+        self.corners, self.size = list(corners), (picture.get_width(), picture.get_height())
+        self.texture = Gdk.MemoryTexture.new(*self.size, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(rgb(picture)), self.size[0] * 3)
+
+    def do_get_intrinsic_width(self):
+        return self.size[0]
+
+    def do_get_intrinsic_height(self):
+        return self.size[1]
+
+    def do_get_intrinsic_aspect_ratio(self):
+        return self.size[0] / self.size[1]
+
+    def do_snapshot(self, snapshot, width, height):
+        snapshot.append_texture(self.texture, Graphene.Rect().init(0, 0, width, height))
+        finder.outline(snapshot, self.corners, width, height)
+        colour = Gdk.RGBA()
+        colour.parse('#ffd54a')
+        for x, y in self.corners:
+            mark = Gsk.RoundedRect()
+            mark.init_from_rect(Graphene.Rect().init(x * width - 14, y * height - 14, 28, 28), 14)
+            snapshot.append_border(mark, [4] * 4, [colour] * 4)
+
+
+class Editor(Gtk.Box):
+    """
+    Over the viewfinder after the photo for a scan. done(path) is called at the end, with None if there is no scan.
+    """
+
+    def __init__(self, scanner, done):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
+        self.add_css_class('background')
+        self.scanner, self.done, self.sheet = scanner, done, None
+        self.view = Gtk.Picture(vexpand=True, margin_top=20, margin_start=20, margin_end=20)
+        drag = Gtk.GestureDrag()
+        drag.connect('drag-begin', self.grab)
+        drag.connect('drag-update', self.drag)
+        self.view.add_controller(drag)
+        self.text = Gtk.Label(label='Drag the corners to adjust the scan area')
+        keys = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER, margin_bottom=20)
+        self.keys = []
+        for label, call in (('Cancel', self.cancel), ('Save scan', self.save)):
+            key = Gtk.Button(label=label)
+            key.set_size_request(140, 48)
+            key.connect('clicked', call)
+            keys.append(key)
+            self.keys.append(key)
+        self.keys[1].add_css_class('suggested-action')
+        for widget in (self.view, self.text, keys):
+            self.append(widget)
+
+    def place(self, x, y):
+        width, height = self.view.get_width(), self.view.get_height()
+        scale = min(width / self.sheet.size[0], height / self.sheet.size[1])
+        return (x - width / 2) / scale / self.sheet.size[0] + .5, (y - height / 2) / scale / self.sheet.size[1] + .5
+
+    def grab(self, _gesture, x, y):
+        if self.sheet:
+            x, y = self.place(x, y)
+            self.held = min(range(4), key=lambda n: (self.sheet.corners[n][0] - x) ** 2 + (self.sheet.corners[n][1] - y) ** 2)
+            self.start = self.sheet.corners[self.held]
+
+    def drag(self, _gesture, x, y):
+        if self.sheet:
+            right, below = self.place(x, y)
+            left, above = self.place(0, 0)
+            self.sheet.corners[self.held] = (min(max(self.start[0] + right - left, 0), 1), min(max(self.start[1] + below - above, 0), 1))
+            self.sheet.invalidate_contents()
+
+    def open(self, photo, corners):
+        """photo: a hidden file only for this, deleted at the end. corners: from the viewfinder, for a page that is not found again."""
+        self.photo, self.sheet = photo, None
+        self.view.set_paintable(None)
+        self.set_visible(True)
+        self.busy('Looking for the page…')
+        threading.Thread(target=self.load, args=(photo, corners), daemon=True).start()
+
+    def busy(self, text):
+        self.text.set_text(text)
+        for key in self.keys:
+            key.set_sensitive(False)
+
+    def load(self, photo, corners):
+        sheet = None
+        try:
+            whole = GdkPixbuf.Pixbuf.new_from_file(str(photo)).apply_embedded_orientation()
+            width, height = whole.get_width(), whole.get_height()
+            scale = SIDE / max(width, height, SIDE)
+            small = whole.scale_simple(round(width * scale), round(height * scale), GdkPixbuf.InterpType.BILINEAR)
+            try:
+                corners = self.scanner.ask(PHOTO, small.get_width(), small.get_height(), rgb(small)) or corners
+            except (OSError, struct.error):
+                self.scanner.close()
+            sheet = Sheet(small, corners or WHOLE)
+        except GLib.Error as error:
+            print('scan:', error.message, file=sys.stderr, flush=True)
+        GLib.idle_add(self.show, sheet)
+
+    def show(self, sheet):
+        if not sheet:
+            self.finish(None)
+            return
+        self.sheet = sheet
+        self.view.set_paintable(sheet)
+        self.text.set_text('Drag the corners to adjust the scan area')
+        for key in self.keys:
+            key.set_sensitive(True)
+
+    def cancel(self, *_):
+        self.finish(None)
+
+    def save(self, *_):
+        self.busy('Saving…')
+        threading.Thread(target=self.write, args=(self.photo, list(self.sheet.corners)), daemon=True).start()
+
+    def write(self, photo, corners):
+        output = photo.with_name(photo.name.removeprefix('.'))
+        try:
+            straighten(self.scanner, photo, corners, output)
+        except (OSError, ValueError, struct.error, GLib.Error) as error:
+            print('scan:', error, file=sys.stderr, flush=True)
+            self.scanner.close()
+            output = None
+        GLib.idle_add(self.finish, output)
+
+    def finish(self, output):
+        self.set_visible(False)
+        self.view.set_paintable(None)
+        self.sheet = None
+        self.photo.unlink(missing_ok=True)
+        self.done(output)
+
+
+def straighten(scanner, photo, corners, output):
+    """Writes the page between these corners, with the photo's details, as large as in the photo."""
+    whole = GdkPixbuf.Pixbuf.new_from_file(str(photo)).apply_embedded_orientation()
+    width, height, pixels = scanner.ask(STRAIGHTEN, whole.get_width(), whole.get_height(), rgb(whole), corners)
+    if not width:
+        raise ValueError('no page between these corners')
+    part = output.with_name(output.name + '.part')
+    page = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes(pixels), GdkPixbuf.Colorspace.RGB, False, 8, width, height, width * 3)
+    good, jpeg = page.save_to_bufferv('jpeg', ['quality'], ['100'])
+    if not good:
+        raise ValueError('no JPEG')
+    try:
+        part.write_bytes(jpeg[:2] + upright(photo) + jpeg[2:])
+        part.rename(output)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def upright(photo):
+    """The Exif part of our own photo, for a picture that needs no turning"""
+    with open(photo, 'rb') as file:
+        if file.read(4) != b'\xff\xd8\xff\xe1':
+            return b''
+        size = file.read(2)
+        body = bytearray(file.read(int.from_bytes(size) - 2))
+    at = body.find(struct.pack('<HHI', 274, 3, 1))
+    if at >= 0:
+        body[at + 8:at + 10] = struct.pack('<H', 1)
+    return b'\xff\xe1' + size + body

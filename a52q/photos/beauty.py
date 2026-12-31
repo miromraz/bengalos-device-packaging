@@ -20,9 +20,18 @@ STOCK = {'front': [2, 0, 0, 0], 'back': [0, 0, 0, 0]}       # the stock app's ch
 
 
 def sandbox(root, program, *numbers):
-    """The private programs run without network or devices."""
-    return ['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', root, '/', '--dev', '/dev',
-            '--proc', '/proc', '--clearenv', program, *map(str, numbers)]
+    """The private programs run without network or devices. A box with a place for it also sees what processors there are."""
+    cpu = '/sys/devices/system/cpu'
+    return ['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', root, '/', '--dev', '/dev', '--proc', '/proc',
+            *(['--ro-bind', cpu, cpu] if Path(f'{root}{cpu}').is_dir() else []), '--clearenv', program, *map(str, numbers)]
+
+
+def tight(pixels, width, height, planes):
+    """The rows of an NV12 picture without gaps, and without the rest of the last memory page"""
+    if tuple(planes) == (0, width, width * height, width):
+        return pixels[:width * height * 3 // 2]
+    return b''.join(pixels[start + n * row:start + n * row + width] for start, row, rows in
+                    ((planes[0], planes[1], height), (planes[2], planes[3], height // 2)) for n in range(rows))
 
 
 def change(root, program, fds, *numbers):
@@ -86,13 +95,9 @@ class Beauty(filters.Look):
         return (1, 2) if self.front else (0, 0)
 
     def show(self, pixels, width, height, planes):
-        tight = 0, width, width * height, width
-        if tuple(planes) != tight:
-            pixels = b''.join(pixels[start + n * row:start + n * row + width] for start, row, rows in
-                              ((planes[0], planes[1], height), (planes[2], planes[3], height // 2)) for n in range(rows))
         self.live = self.live or Live(width, height, *self.side)
-        pixels = self.live(self.levels, pixels)
-        return (self.then or Plain()).show(pixels, width, height, tight)
+        pixels = self.live(self.levels, tight(pixels, width, height, planes))
+        return (self.then or Plain()).show(pixels, width, height, (0, width, width * height, width))
 
     def close(self):
         """The viewfinder has ended or changes to another camera."""

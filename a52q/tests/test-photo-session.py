@@ -30,7 +30,7 @@ class Buttons(unittest.TestCase):
     def test_press_switch_close(self):
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, options=dict(timer=2, flash=0))
+        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scanning=None, options=dict(timer=2, flash=0))
         app.shoot.side_effect = lambda: ui.Photo.shoot(app)
         app.cancel.side_effect = lambda: ui.Photo.cancel(app)
         app.session.fallback = False
@@ -93,7 +93,7 @@ class Buttons(unittest.TestCase):
         import a52_photo as ui
 
         for lens in ('front', 'wide', 'macro'):
-            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview', timer=0, options=dict(timer=0))
+            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scanning=None, options=dict(timer=0))
             app.shoot.side_effect = lambda: ui.Photo.shoot(app)
             app.session.fallback = True
             ui.Photo.tap(app)

@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The scanner of A52 Photo with a stand-in for Samsung's program. Needs GTK, no camera."""
+from pathlib import Path
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+import time
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(HERE / folder) for folder in ('photos', 'recording')]
+import beauty
+import scan
+from gi.repository import GdkPixbuf, GLib
+
+# Finds a page if the first pixel is bright and its colour comes in the right order. Cuts out the box around the corners.
+PROGRAM = '''
+import struct, sys
+into, out = sys.stdin.buffer, sys.stdout.buffer
+while head := into.read(44):
+    what, w, h, *c = struct.unpack('<3i8f', head)
+    data = into.read(w * h * 3 // (1 if what else 2))
+    if what < 2:
+        out.write(struct.pack('<i8f', data[0] > 99 and (what > 0 or data[w * h:w * h + 2] == bytes([200, 50])), .2, .1, .8, .1, .8, .7, .2, .7))
+    else:
+        l, t, r, b = round(c[0] * w), round(c[1] * h), round(c[4] * w), round(c[5] * h)
+        out.write(struct.pack('<2i', r - l, b - t) + b''.join(data[(y * w + l) * 3:(y * w + r) * 3] for y in range(t, b)))
+    out.flush()
+'''
+# As the real box: it may not end with the thread that asked first.
+beauty.sandbox = lambda root, program: [*(['bwrap', '--die-with-parent', '--dev-bind', '/', '/'] if shutil.which('bwrap') else []),
+                                        sys.executable, '-c', PROGRAM]
+
+
+def near(one, other):
+    return all(abs(a - b) < 1e-5 for p, q in zip(one, other, strict=True) for a, b in zip(p, q, strict=True))
+
+
+def test_viewfinder():
+    seen, there = [], threading.Event()
+    reader = scan.Reader(lambda corners: (seen.append(corners), there.set()))
+    view = bytes([120]) * (64 * 48) + bytes([50, 200]) * (64 * 12) + bytes(500)     # the camera's end with the memory page
+    reader.look(view, 64, 48, (0, 64, 64 * 48, 64))
+    assert not reader.busy, 'looks without being asked'
+    reader.wanted = True
+    for picture in view, view, bytes(len(view)):
+        there.clear()
+        reader.next = 0
+        reader.look(picture, 64, 48, (0, 64, 64 * 48, 64))
+        assert there.wait(10)
+        time.sleep(.3)
+    # x .2 to .8 and y .1 to .7 of the lying picture: x .3 to .9 and y .2 to .8 of the upright one
+    assert near(seen[0], [(.3, .2), (.9, .2), (.9, .8), (.3, .8)]) and seen[1] == seen[0] and seen[2] is None, seen
+    reader.scanner.close()
+
+
+def test_photo():
+    with tempfile.TemporaryDirectory() as folder:
+        photo, output = Path(folder) / '.A52-scan-1.jpg', Path(folder) / 'A52-scan-1.jpg'
+        picture = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 400, 300)
+        picture.fill(0xc0c0c0ff)
+        jpeg = picture.save_to_bufferv('jpeg', [], [])[1]
+        body = b'Exif\0\0II' + struct.pack('<HI', 42, 8) + struct.pack('<H', 1) + struct.pack('<HHIHH', 274, 3, 1, 6, 0) + bytes(4)
+        photo.write_bytes(jpeg[:2] + b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body + jpeg[2:])
+        loop, results = GLib.MainLoop(), []
+        editor = scan.Editor(scan.Scanner(), lambda path: (results.append(path), loop.quit()))
+        GLib.timeout_add_seconds(20, loop.quit)
+
+        def save():
+            if not editor.sheet:
+                return True
+            assert editor.sheet.size == (300, 400), 'not upright'
+            assert near(editor.sheet.corners, [(.2, .1), (.8, .1), (.8, .7), (.2, .7)]), editor.sheet.corners
+            editor.save()
+            return False
+
+        editor.open(photo, scan.WHOLE)
+        GLib.timeout_add(20, save)
+        loop.run()
+        assert results == [output] and not photo.exists() and not editor.get_visible(), results
+        page = GdkPixbuf.Pixbuf.new_from_file(str(output))
+        assert (page.get_width(), page.get_height(), page.get_option('orientation')) == (180, 240, '1')
+        editor.scanner.close()
+
+
+scan.Gtk.init()
+test_viewfinder()
+test_photo()
+print('ok')

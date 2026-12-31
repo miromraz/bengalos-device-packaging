@@ -128,13 +128,24 @@ class ZoomBar(Gtk.Box):
         picture.add_controller(fingers)
 
 
+def outline(snapshot, corners, width, height):
+    """Lines between the corners of a page, 0 to 1 of the width and the height"""
+    path = Gsk.PathBuilder()
+    for n, (x, y) in enumerate(corners):
+        (path.line_to if n else path.move_to)(x * width, y * height)
+    path.close()
+    colour = Gdk.RGBA()
+    colour.parse('#ffd54a')
+    snapshot.append_stroke(path.to_path(), Gsk.Stroke.new(3), colour)
+
+
 class Finder(GObject.Object, Gdk.Paintable):
     """
     Upright picture. Front is mirrored. 'spot' is the touched point, 0 to 1 from the top left.
     size: the part of the sensor's picture that counts, in the middle and from row 'top' on. grid: lines at the thirds.
-    circle: the sharp part of Food, middle and diameter in units of the width.
+    circle: the sharp part of Food, middle and diameter in units of the width. page: the corners of a document.
     """
-    top, grid, circle = 0, False, None
+    top, grid, circle, page = 0, False, None, None
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
@@ -200,6 +211,8 @@ class Finder(GObject.Object, Gdk.Paintable):
             colour = Gdk.RGBA()
             colour.parse('rgba(255,255,255,.7)')
             snapshot.append_border(mark, [1.5] * 4, [colour] * 4)
+        if self.page:
+            outline(snapshot, self.page, width, height)
         if self.spot:
             side = width / 8
             mark = Gsk.RoundedRect()

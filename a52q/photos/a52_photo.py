@@ -28,6 +28,7 @@ if SESSION:
     import photo_session
     import portrait
     import qr
+    import scan
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
 LENSES = {
@@ -154,10 +155,13 @@ class Photo(Gtk.Application):
         self.finder = finder.Finder() if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, flash=0, filter=None, strength=10)
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, flash=0, filter=None, strength=10)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
-            finder.scan, self.used = self.codes.look, (None, 0)
+            self.used = None, 0
+        self.pages = scan.Reader(lambda corners: GLib.idle_add(self.show_page, corners)) if SESSION and (scan.ROOT / 'h/docscan').is_file() else None
+        if SESSION:
+            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages) if reader]
         self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
         if self.beauty:
             self.options.update(beauty.STOCK)
@@ -165,6 +169,7 @@ class Photo(Gtk.Application):
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
                 self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
+                                    pages=stored.get('pages') is not False,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
@@ -310,19 +315,30 @@ class Photo(Gtk.Application):
         self.visit.connect('clicked', self.use_code)
         copy = Gtk.Button(label='Copy')
         copy.connect('clicked', self.use_code)
-        self.code_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=8, visible=False)
+        self.code_bar = Gtk.Box(spacing=8, visible=False)
         for name in ('osd', 'toolbar'):
             self.code_bar.add_css_class(name)
         for widget in (self.code, self.visit, copy):
             self.code_bar.append(widget)
-        over.add_overlay(self.code_bar)
+        self.scan_key = Gtk.Button(label='Scan', halign=Gtk.Align.CENTER, visible=False)
+        self.scan_key.add_css_class('osd')
+        self.scan_key.set_size_request(120, 44)
+        self.scan_key.connect('clicked', self.take_page)
+        self.scanning = None
+        found = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=8)
+        for widget in (self.code_bar, self.scan_key):
+            found.append(widget)
+        over.add_overlay(found)
         over.add_overlay(self.white)
+        if self.pages:
+            self.editor = scan.Editor(self.pages.scanner, self.scanned)
+            over.add_overlay(self.editor)
         self.window.set_child(over)
         self.window.present()
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, flash, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, flash, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         self.option_keys = {}
         for row, (name, title, values, labels) in enumerate((
@@ -330,6 +346,7 @@ class Photo(Gtk.Application):
                 ('timer', 'Timer', TIMERS, ['Off', *(f'{t} s' for t in TIMERS[1:])]),
                 ('grid', 'Grid lines', (False, True), ['Off', 'On']),
                 ('codes', 'QR codes', (False, True), ['Off', 'On']),
+                *([('pages', 'Documents', (False, True), ['Off', 'On'])] if self.pages else []),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']))):
             keys = Gtk.Box(homogeneous=True)
             keys.add_css_class('linked')
@@ -382,7 +399,7 @@ class Photo(Gtk.Application):
             grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
             grid.attach(scale, 1, row, 1, 1)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, flash, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, flash, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -791,7 +808,7 @@ class Photo(Gtk.Application):
         self.stop.set()
 
     def tap(self, *_):
-        if not self.shutter.get_sensitive() or self.closing:
+        if not self.shutter.get_sensitive() or self.closing or self.pages and self.editor.get_visible():
             return
         if self.mode == 'idle':
             self.open_preview()
@@ -827,11 +844,14 @@ class Photo(Gtk.Application):
                 return
             self.session.flash = self.flash()
             try:
-                accepted = self.session.press(destination(self.camera, self.capture_mode), self.capture_tone)
+                output = destination(self.camera, self.capture_mode)
+                if self.scanning:       # hidden until it is straightened
+                    output = output.with_name('.' + destination('scan', None).name)
+                accepted = self.session.press(output, self.capture_tone)
             except OSError:
                 accepted = False
             if not accepted:
-                self.notice = 'Camera busy. Try again.'
+                self.notice, self.scanning = 'Camera busy. Try again.', None
                 self.light(False)
                 self.controls(True)
                 return
@@ -851,7 +871,10 @@ class Photo(Gtk.Application):
     def saved(self, output):
         self.light(False)
         self.review.set_sensitive(True)
-        if output:
+        corners, self.scanning = self.scanning, None
+        if output and corners:
+            self.editor.open(output, corners)
+        elif output:
             self.review.saved(output)
         self.notice = ('Saved in ' + output.parent.name if output else
                        'Could not save. Check the light and free space.')
@@ -878,7 +901,7 @@ class Photo(Gtk.Application):
             self.shutter.set_label('Open camera')
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
-        self.session = self.notice = self.spot = self.point = None
+        self.session = self.notice = self.spot = self.point = self.scanning = None
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
@@ -937,6 +960,8 @@ class Photo(Gtk.Application):
                         finally:
                             if self.beauty:
                                 self.beauty.close()
+                            if self.pages:
+                                self.pages.scanner.close()
                     if self.session is None:
                         gst_run.run(stream, 120, on_frame=self.update,
                                     stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)
@@ -1002,10 +1027,32 @@ class Photo(Gtk.Application):
         self.code_until = 0
         self.used = self.used[0], time.monotonic() + 10     # it is still in view
 
+    def show_page(self, corners):
+        """A page is in view, or no longer."""
+        self.finder.page = corners if self.pages.wanted else None
+        self.finder.invalidate_contents()
+        self.scan_key.set_visible(self.finder.page is not None)
+
+    def take_page(self, *_):
+        if self.finder.page and self.mode == 'preview' and self.fresh():
+            self.scanning = self.finder.page
+            self.shoot()
+
+    def scanned(self, output):
+        """The end of the scan, with None if there is none"""
+        if output:
+            self.review.saved(output)
+        self.notice = 'Document saved' if output else 'No document saved'
+
     def display(self):
+        searching = (self.mode == 'preview' and not self.timer and self.camera != 'front' and self.capture_mode in ('photo', None))
+        if self.pages:
+            self.pages.wanted = (searching and self.options['pages'] and not self.scanning and not self.editor.get_visible()
+                                 and self.session and not self.session.fallback)
+            if self.finder.page and not self.pages.wanted:
+                self.show_page(None)
         if self.codes:
-            self.codes.wanted = (self.options['codes'] and self.mode == 'preview' and not self.timer
-                                 and self.camera != 'front' and self.capture_mode in ('photo', None))
+            self.codes.wanted = self.options['codes'] and searching
             if self.code_bar.get_visible() and (not self.codes.wanted or time.monotonic() > self.code_until):
                 self.code_bar.set_visible(False)
         if self.mode in ('preview', 'sweep', 'processing'):
