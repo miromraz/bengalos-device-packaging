@@ -40,7 +40,7 @@ auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without i
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
 gif: the shutter pulled down for 2 s with Main and Front, set to make a GIF, then a usual photo.
 take: a Quick take for 3 s with Main, one with Front where the finger lets go, then a usual photo. It records the microphone and deletes it.
-extra: a start in the last mode, Front, and a photo with the extra shutter button after it was moved.
+extra: a start in the last mode, Front, with the wide angle, but not with 32 MP and a filter, which are not to be kept, and a photo with the extra shutter button after it was moved.
 palm: Front with an open palm in view, which has to take a selfie after 2 s, then with Show palm switched off, when nothing may happen
 for 4 s. A52_PORTRAIT is then a picture of a palm.
 voice: Main, then Front, with a word instead of the shutter button. A52_PORTRAIT is then the word, raw sound of 16 kHz that is
@@ -217,7 +217,8 @@ photo.OPTIONS.unlink(missing_ok=True)
 if heif:
     photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": false, "heif": true}')
 if extra:
-    photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": false, "floating": true, "at": [1, 0.5], "keep": true, "last": ["front", "photo"]}')
+    photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": false, "floating": true, "at": [1, 0.5], "keep": true, "last": ["front", null],'
+                             ' "kept": ["angle"], "wide": true, "filter": "%s"}' % photo.filters.names()[1])
 app = photo.Photo()
 app.options['group'] = not group
 results, frames, started = [], [], [time.monotonic(), False]
@@ -555,7 +556,7 @@ def finish(new):
         wide = app.window.measure(photo.Gtk.Orientation.HORIZONTAL, -1).minimum
         high = app.window.measure(photo.Gtk.Orientation.VERTICAL, app.window.get_width()).minimum
         assert not app.window.get_width() or wide <= app.window.get_width() and high <= app.window.get_height(), (wide, high)
-        good = (output.suffix == '.heic') == (heif and mode != 'hdr') and size == (shapes[len(results)][2] if shapes else ('3264,2448', '4000,3000', '3264,2448')[len(results)] if group else FULL[lens] if full or lights and not mode else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+        good = (output.suffix == '.heic') == (heif and mode != 'hdr') and size == (shapes[len(results)][2] if shapes else ('3264,2448', '4000,3000', '3264,2448')[len(results)] if group else '4000,3000' if extra else FULL[lens] if full or lights and not mode else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
     if heif and good:
         size += f' {output.suffix}, {output.stat().st_size >> 10} KB'
     if auto and good:
@@ -579,12 +580,12 @@ def finish(new):
             head = file.read(4000)
         good = struct.pack('<HHI', 34853, 4, 1) in head
         size += f', location {"in" if good else "not in"} the photo, found {base["found"]:.0f} s after the choice'
-        # White letters on what is above them
-        rows = [subprocess.check_output(['ffmpeg', '-v', 'error', '-i', output, '-vf', f'crop=1000:270:200:{4624 - up},format=gray', '-f', 'rawvideo', '-'],
-                                        timeout=20) for up in (480, 800)]
-        white, above = (sum(v > 240 for v in row) / len(row) for row in rows)
-        good = good and white > above + .05
-        size += f', white {white:.0%} where the watermark is, {above:.0%} above it'
+        # White letters on what is below them
+        rows = [subprocess.check_output(['ffmpeg', '-v', 'error', '-i', output, '-vf', f'crop=1000:270:200:{top},format=gray', '-f', 'rawvideo', '-'],
+                                        timeout=20) for top in (210, 530)]
+        white, below = (sum(v > 240 for v in row) / len(row) for row in rows)
+        good = good and white > below + .02
+        size += f', white {white:.0%} where the watermark is, {below:.0%} below it'
     if full:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = good and rate >= min(14, dark_rate()) and not app.session.fallback
@@ -889,9 +890,10 @@ def drive():
                 app.bias.set_selected(photo.pro.EV.index(-1 if len(results) == 1 else 0))
             else:
                 app.option_keys['place', True].set_active(True)
-                app.option_keys['mark', 3].set_active(True)
+                for option in ('mark', 3), ('high', True), ('serif', True):
+                    app.option_keys[option].set_active(True)
                 app.words.set_text('Linux on the A52')
-                assert app.session.mark == ('Linux on the A52', 2, 0) and app.words.get_sensitive()
+                assert app.session.mark == ('Linux on the A52', 2, 0, True, True) and app.words.get_sensitive()
             hold[0] = base['chosen'] = time.monotonic()
             return True
         if palm and not results and app.mode == 'preview' and 'chosen' in base:
@@ -1048,6 +1050,13 @@ def drive():
             assert (app.camera, app.capture_mode) == (lens, mode)
             if extra:
                 assert opened == 1      # never with another lens
+                assert app.zoom_bar.zoom == 1 and app.options['wide'] and app.options['filter'] is None
+                if 'angle' not in base:
+                    base['angle'] = [(app.zoom_bar.set(zoom), json.loads(photo.OPTIONS.read_text())['wide'])[1] for zoom in (photo.photo_session.NARROW, 1)]
+                    assert base['angle'] == [False, True], base['angle']
+                    for name in photo.KEPT:
+                        app.option_keys['kept', name].set_active(name != 'angle')
+                    assert app.options['kept'] == ['filter', 'full']
                 assert app.window.get_color().red > .9, 'a white window lights the face'
                 key, held = app.floating, SimpleNamespace(get_start_point=lambda: (True, 10, 20), set_state=lambda state: None)
                 corner = lambda: key.compute_point(app.window.get_child(), photo.Graphene.Point().init(0, 0))[1]

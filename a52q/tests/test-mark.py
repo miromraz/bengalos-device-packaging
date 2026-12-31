@@ -19,12 +19,12 @@ with tempfile.TemporaryDirectory() as folder:
     for orientation, turn in ((1, lambda x, y: (x, y)), (3, lambda x, y: (w - 1 - x, h - 1 - y)),
                               (6, lambda x, y: (h - 1 - y, x)), (8, lambda x, y: (y, w - 1 - x))):
         for side in 0, .5, 1:
-            for zoom, to in (1, None), (2, (640, 360)):
+            for zoom, to, high, serif in (1, None, False, False), (2, (640, 360), False, True), (1, None, True, False), (1, (640, 288), True, True):
                 file.write_bytes(bytes([100]) * (w * h) + bytes([200, 60]) * (w * h // 4))
-                mark.apply(file, w, h, orientation, lines, side, zoom, to)
+                mark.apply(file, w, h, orientation, lines, side, high, serif, zoom, to)
                 data = file.read_bytes()
                 assert len(data) == w * h * 3 // 2
-                part = (w / zoom, h / zoom * .75) if to else (w, h)
+                part = (w / zoom, w / zoom * to[1] / to[0]) if to else (w, h)
                 up = part[::-1] if orientation in (6, 8) else part
                 away = turn((w - part[0]) / 2, (h - part[1]) / 2)
                 spots = [turn(i % w, i // w) for i in range(w * h) if data[i] > 180]
@@ -35,11 +35,13 @@ with tempfile.TemporaryDirectory() as folder:
                 unit = min(part) / 360
                 assert 40 * unit * unit < len(spots) < up[0] * up[1] / 20, (orientation, side, zoom, len(spots))
                 assert min(xs) > 19 * unit and max(xs) < up[0] - 19 * unit
-                assert up[1] - 51 * unit < min(ys) and max(ys) < up[1] - 19 * unit
+                above = 32 if up[1] > 2 * up[0] else 20       # an upright photo of the shape Full
+                low, high = ((above - 1) * unit, (above + 31) * unit) if high else (up[1] - 51 * unit, up[1] - 19 * unit)
+                assert low < min(ys) and max(ys) < high, (orientation, side, zoom, min(ys), max(ys))
                 middle = (min(xs) + max(xs)) / 2 / up[0]
                 assert (middle < .5 if side == 0 else middle > .5 if side == 1 else abs(middle - .5) < .02), (orientation, side, middle)
                 # the longer line is flush with its edge, both lines are there and stand upright: the first is the shorter one
-                first, second = ([x for x, y in zip(xs, ys) if (y > up[1] - 35 * unit) == low] for low in (False, True))
+                first, second = ([x for x, y in zip(xs, ys) if (y > low + 16 * unit) == second] for second in (False, True))
                 assert first and second and max(first) - min(first) < max(second) - min(second)
                 colours = data[w * h:]
                 assert {colours[0], colours[1]} == {200, 60} and 20 * unit * unit < sum(abs(c - 128) < 45 for c in colours) < w * h / 20

@@ -82,6 +82,7 @@ else:
 WIDTH, HEIGHT = 360, 480
 OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
 TIMERS = 0, 2, 5, 10        # as on the stock camera
+KEPT = dict(filter='Filter', angle='Angle', full='64 MP')       # what the app forgets when it is closed, unless told otherwise. As on stock
 # Where the stock camera has beauty. Its Photo mode chooses HDR by itself.
 BEAUTY = {*(('front', mode) for mode in ('photo', 'night', 'hdr', 'portrait', None)),
           ('main', 'photo'), ('main', 'hdr'), ('main', 'portrait'), ('wide', None), ('wide', 'hdr')}
@@ -205,8 +206,8 @@ class Photo(Gtk.Application):
         self.where = place.Place(lambda text: setattr(self, 'notice', text)) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, words='', pull='burst', flash=0, heif=False, filter=None, strength=10,
-                            nights=0, floating=False, at=[.86, .63], keep=False, last=None, voice=False)
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, high=False, serif=False, words='', pull='burst', flash=0, heif=False, filter=None, strength=10,
+                            nights=0, floating=False, at=[.86, .63], keep=False, last=None, voice=False, kept=[], wide=False)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
             self.used = None, 0
@@ -231,11 +232,13 @@ class Photo(Gtk.Application):
                                     group=stored.get('group') is not False, hdr=stored.get('hdr') is not False,
                                     mirror=stored.get('mirror') is True, place=stored.get('place') is True, palm=stored.get('palm') is not False,
                                     mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
+                                    high=stored.get('high') is True, serif=stored.get('serif') is True,
                                     words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst', heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
                                     floating=stored.get('floating') is True, voice=stored.get('voice') is True, keep=stored.get('keep') is True, last=stored.get('last'),
                                     at=[max(0, min(1, float(v))) for v, _ in zip(stored.get('at', self.options['at']), 'xy', strict=True)],
-                                    filter=stored['filter'] if stored.get('filter') in filters.names() else None,
+                                    kept=[name for name in KEPT if name in stored.get('kept', ())], wide=stored.get('wide') is True,
+                                    filter=stored['filter'] if 'filter' in stored.get('kept', ()) and stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
                 if self.beauty:
                     self.options.update({side: [max(0, min(beauty.STRONGEST, int(level))) for level, _ in zip(stored[side], beauty.LEVELS, strict=True)]
@@ -429,14 +432,17 @@ class Photo(Gtk.Application):
             self.editor = scan.Editor(self.pages.scanner, self.scanned)
             over.add_overlay(self.editor)
         self.window.set_child(over)
-        if self.options['keep'] and self.options['last'] in (choices := [list(c[1:]) for c in CHOICES]):
-            self.lens.set_selected(choices.index(self.options['last']))
+        last = self.options['last']
+        if last in (['main', None], ['front', None]) and 'full' not in self.options['kept']:
+            last = [last[0], 'photo']
+        if self.options['keep'] and last in (choices := [list(c[1:]) for c in CHOICES]):
+            self.lens.set_selected(choices.index(last))
         self.window.present()
         self.window.get_display().get_dmabuf_formats()      # GTK makes the list at first use, here and not in the camera's thread
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -461,6 +467,8 @@ class Photo(Gtk.Application):
                 ('place', 'Location tags', (False, True), ['Off', 'On']),
                 ('mark', 'Watermark', (0, 1, 2, 3), ['Off', 'A52', 'Date', 'Both']),
                 ('corner', 'Its place', (0, .5, 1), ['Left', 'Middle', 'Right']),
+                ('high', 'Its height', (False, True), ['Below', 'Above']),
+                ('serif', 'Its font', (False, True), ['Plain', 'Serif']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
                 ('pull', 'Pull the shutter', ('burst', 'gif'), ['Burst', 'GIF']),
                 ('heif', 'Format', (False, True), ['JPEG', 'HEIF']),
@@ -477,6 +485,14 @@ class Photo(Gtk.Application):
                 keys.append(key)
                 self.option_keys[name, value] = key
             add(title, keys)
+        keys = Gtk.Box(homogeneous=True)
+        keys.add_css_class('linked')
+        for name, label in KEPT.items():
+            key = Gtk.ToggleButton(label=label, active=name in self.options['kept'])
+            key.connect('toggled', self.choose_kept, name)
+            keys.append(key)
+            self.option_keys['kept', name] = key
+        add('Keep', keys)
         self.words = Gtk.Entry(text=self.options['words'], placeholder_text=mark.NAME, max_length=mark.LONGEST, width_chars=8, hexpand=True)
         self.words.update_property([Gtk.AccessibleProperty.LABEL], ['Text of the watermark'])
         self.words.connect('changed', lambda entry: (self.keep_options(dict(words=entry.get_text().strip())), self.pose()))
@@ -520,7 +536,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -536,8 +552,9 @@ class Photo(Gtk.Application):
         for value in (0, 1, 2):
             self.option_keys['flash', value].set_sensitive(
                 self.lights_up(mode) and lens in ('main', 'front'))
-        for side in 0, .5, 1:
-            self.option_keys['corner', side].set_sensitive(self.options['mark'])
+        for (name, _), key in self.option_keys.items():
+            if name in ('corner', 'high', 'serif'):
+                key.set_sensitive(self.options['mark'])
         self.words.set_sensitive(self.options['mark'] & 1)
 
     def lights_up(self, mode):
@@ -592,7 +609,7 @@ class Photo(Gtk.Application):
         if self.session:
             self.session.turn, self.session.mirror, self.session.place = self.hold.turn, self.options['mirror'], self.where
             kind = self.options['mark']
-            self.session.mark = (kind & 1 and (self.options['words'] or mark.NAME), kind & 2, self.options['corner']) if kind else None
+            self.session.mark = (kind & 1 and (self.options['words'] or mark.NAME), kind & 2, *(self.options[name] for name in ('corner', 'high', 'serif'))) if kind else None
             self.session.hdr = self.options['hdr'] and self.capture_mode != 'food'      # as on stock
         for helper in filter(None, (self.beauty, self.scenes, self.palm)):
             helper.turn = self.hold.turn
@@ -604,6 +621,14 @@ class Photo(Gtk.Application):
             OPTIONS.write_text(json.dumps(self.options))
         except OSError as error:
             print(f'Options not kept: {error.strerror}', flush=True)
+
+    def choose_kept(self, key, name):
+        self.keep_options(dict(kept=[other for other in KEPT if (key.get_active() if other == name else other in self.options['kept'])],
+                               wide=self.wide()))
+
+    def wide(self):
+        """Front has two angles where the zoom starts at 1, and shows the wide one"""
+        return SESSION and self.zoom_bar.steps[0] == self.zoom_bar.zoom == 1
 
     def choose_filter(self, *args):
         name = args[-1][self.filter.get_selected()]
@@ -808,6 +833,8 @@ class Photo(Gtk.Application):
             if self.spot and self.session.direct:
                 self.spot = None
                 self.session.focus(None)
+        if 'angle' in self.options['kept'] and self.zoom_bar.steps[0] == 1 and self.wide() != self.options['wide']:
+            self.keep_options(dict(wide=self.wide()))
 
     def swap_lens(self, zoom):
         self.next_zoom = zoom
@@ -957,7 +984,8 @@ class Photo(Gtk.Application):
         angles = lens == 'front' and mode in ('photo', 'night', 'hdr')
         self.zoom_bar.steps = (1, photo_session.NARROW, 2, 4, 10) if angles else finder.ZOOMS
         self.zoom_bar.keys[0].set_visible(angles or (lens, mode) in (('main', 'photo'), ('wide', None)))
-        zoom, self.next_zoom = photo_session.NARROW if angles else self.next_zoom, 1
+        wide = self.options['wide'] and 'angle' in self.options['kept']
+        zoom, self.next_zoom = (1 if wide else photo_session.NARROW) if angles else self.next_zoom, 1
         self.zoom_bar.set(zoom)
 
     def pull(self, gesture, _x, y):
@@ -1364,7 +1392,7 @@ class Photo(Gtk.Application):
         self.offer(self.session.advice if back and live and not self.timer else None)
         if back and live and self.scenes:
             self.expose(self.optimizes() and self.scenes.scene == scene.FLOWER and self.session.advice != 'Night')
-        if live and self.options['group'] and self.session.group is True and self.mode == 'preview':
+        if live and self.options['group'] and self.session.group is True and self.mode == 'preview' and 'angle' not in self.options['kept']:
             # As on stock: a selfie of two or more gets wide, once. After that the angle is up to the user.
             self.session.group = 'done'
             if self.camera == 'front' and self.zoom_bar.zoom == photo_session.NARROW:

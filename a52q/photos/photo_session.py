@@ -144,7 +144,7 @@ class Session:
     turn = 0            # of the phone to the right, in degrees
     mirror = False      # save what Front sees as the viewfinder shows it
     place = None        # a Place that tells where the phone is
-    mark = None         # with a watermark: its text or None, whether the date, and which corner
+    mark = None         # with a watermark: its text or None, whether the date, and mark.apply()'s side, high and serif
     hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
     def __init__(self, camera, mode, settings, complete):
@@ -296,8 +296,8 @@ class Session:
                 words = None
                 if details.get('mark'):
                     import mark
-                    *what, side = details['mark']
-                    words = mark.words(*what, when), side
+                    name, date, *where = details['mark']
+                    words = mark.words(name, date, when), *where
                 output = self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, iso, getattr(self.settings, 'ev', None), when, tone, details, raw.fileno(),
                                      details['zoom'], shape and picture_size(camera, mode, shape, details['zoom']), flash, mirrored,
