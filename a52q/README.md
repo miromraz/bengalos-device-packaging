@@ -440,7 +440,7 @@ The [selection](tests/test-single-take.py) and [replay tests](tests/test-replay.
 
 On the December test phone, choose **4×**, **8×**, **16×**, **32×** or **64×** on Main, Front or Ultra-wide, or **Auto TL** or **Night TL** on Main, and tap **Open camera**, then **Record**. Hold the phone upright. Record for at least a second, then tap **Stop and save**. All use automatic white balance. 8× keeps every eighth picture, and so on, so eight seconds become one. The microphone stays off. On Main the recording ends after one minute.
 
-Main also steadies the picture. Its speeds above 4× need a newer private gyro helper and are hidden without it. Front and Ultra-wide do not steady the picture; zoom works as in an ordinary video. On 31 December the [window test](tests/test-video-lapse.py) recorded 8× and 64× on Front and 4× on Ultra-wide on the phone, with the expected number of pictures. Main above 4× has not run yet.
+Main also steadies the picture. Its speeds above 4× need a newer private gyro helper and are hidden without it. Front and Ultra-wide do not steady the picture; zoom works as in an ordinary video. On 31 December the [window test](tests/test-video-lapse.py) recorded 8× and 64× on Front, 4× on Ultra-wide and, with the newer helper, 8× and 64× on Main on the phone, with the expected number of pictures.
 
 ```sh
 a52-record --hyperlapse --seconds 8 clip.mp4
