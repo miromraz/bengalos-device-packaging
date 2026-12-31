@@ -167,8 +167,10 @@ class Photo(Gtk.Application):
             self.used = None, 0
         self.pages = scan.Reader(lambda corners: GLib.idle_add(self.show_page, corners)) if SESSION and (scan.ROOT / 'h/docscan').is_file() else None
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
+        self.held = None
+        self.dishes = scene.Dish(lambda *found: GLib.idle_add(self.show_dish, *found)) if SESSION and (scene.ROOT / 'h/food').is_file() else None
         if SESSION:
-            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes) if reader]
+            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes) if reader]
         self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
         if self.beauty:
             self.options.update(beauty.STOCK)
@@ -571,6 +573,12 @@ class Photo(Gtk.Application):
         self.finder.invalidate_contents()
         self.show_tone()
 
+    def show_dish(self, point, middle, size):
+        """Food: the circle goes around the dish that was found, unless it was moved since."""
+        if self.mode == 'preview' and self.finder.circle and not self.held and self.dish.middle == point:
+            self.dish.middle, self.dish.size = middle, size
+            self.show_food()
+
     def grab(self, _gesture, x, y):
         """Food: move the circle, or change its size at the edge"""
         self.held = None
@@ -689,6 +697,8 @@ class Photo(Gtk.Application):
                 self.dish.middle = place
                 self.show_food()
                 self.session.focus(place)
+                if self.dishes:
+                    self.dishes.find(place)
             return
         w, h = self.preview.get_width(), self.preview.get_height()
         # The part of the camera's picture that the viewfinder shows
@@ -981,8 +991,9 @@ class Photo(Gtk.Application):
                                 self.beauty.close()
                             if self.pages:
                                 self.pages.scanner.close()
-                            if self.scenes:
-                                self.scenes.box.close()
+                            for reader in (self.scenes, self.dishes):
+                                if reader:
+                                    reader.box.close()
                     if self.session is None:
                         gst_run.run(stream, 120, on_frame=self.update,
                                     stop=self.stop, frame_bytes=WIDTH * HEIGHT * 3)

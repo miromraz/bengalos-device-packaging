@@ -33,6 +33,7 @@ flower: Main with the scene optimizer and without it in steady room light. A52_P
 has to get 0.4 EV less.
 hands: Pro with nothing, the shutter, ISO and both by hand. What is by hand has to be in the photo, and in steady light the other two
 expose like the first, as far as the camera can.
+dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 group: Front with a stand-in for the face detector that sees two people: the first selfie has to be wide, a second one that was made
 narrow by hand stays narrow.
 hint: Main Photo in a dark room, which has to offer Night, then that mode through the button.
@@ -54,8 +55,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -104,6 +105,11 @@ elif looks:
 food = sys.argv[1] == 'food'
 if food:
     plan, SIZE['food'] = [('main', 'food')] * 3, SIZE['photo']
+dish = sys.argv[1] == 'dish'
+if dish:
+    plan, SIZE['food'] = [('main', 'food')], SIZE['photo']
+    # The touch, in parts of the sensor's picture, and the answer of Samsung's library for this picture in an emulator
+    TOUCH, DISH = (.42, .5), (.416, .496, .381)
 # Smoothness, None: as it starts
 smooth = [None, 8, None, 8] if sys.argv[1] == 'beauty' else []
 if smooth:
@@ -335,10 +341,20 @@ if smooth:
     photo.beauty.Live.__call__, photo.beauty.change = engine, retouch
 
 
-if codes or pages or scenes or flower:
+if codes or pages or scenes or flower or dish:
     code, search = sitter(1440, 1080, False), photo.finder.scan
     photo.finder.scan = lambda _pixels, width, height, _planes: search(code, width, height, (0, 1440, 1440 * 1080, 1440))
 
+
+if dish:
+    searched = []
+
+    def search_dish(self, *args, real=photo.scene.Dish.read):
+        start = time.monotonic()
+        real(self, *args)
+        searched.append(time.monotonic() - start)
+
+    photo.scene.Dish.read = search_dish
 
 if scenes:
     toned = []
@@ -784,6 +800,19 @@ def drive():
             app.option_keys['flash', lights[len(results)]].set_active(True)
             hold[0] = time.monotonic()
             return True
+        if dish and app.mode == 'preview' and app.fresh() and 'moved' not in base and app.lens.get_selected() == index[lens, mode]:
+            if 'touched' not in base:
+                app.dish.middle, app.dish.size, base['touched'] = TOUCH, .6, time.monotonic()
+                app.show_food()
+                app.session.focus(TOUCH)
+                app.dishes.find(TOUCH)
+            if app.dish.middle != TOUCH:
+                base['moved'] = time.monotonic() - base['touched']
+                (x, y), size = app.dish.middle, app.dish.size
+                print(f'dish: circle at {x:.2f} {y:.2f}, {size:.2f} wide, {base["moved"]:.1f} s after the touch, search {sum(searched) * 1e3:.0f} ms')
+                assert max(abs(a - b) for a, b in zip((x, y, size), DISH)) < .01
+                hold[0] = time.monotonic()
+            return True
         if food and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0] = len(results)
             app.around.set_active(len(results) > 0)
@@ -815,7 +844,7 @@ def drive():
                 return True
             assert app.zoom_bar.zoom == (narrow if results else 1)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or group or flower or hands or shapes or bursts or looks or food or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':

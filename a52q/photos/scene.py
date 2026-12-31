@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 The scene optimizer of the stock camera app. Its detector says what is in the viewfinder, and its tone mapping finishes the
-photo for that. It also finishes every HDR photo of the back cameras. Samsung's own libraries do both in a closed box.
+photo for that. It also finishes every HDR photo of the back cameras. Another detector finds the dish in Food mode. Samsung's
+own libraries do all this in a closed box.
 """
 import math
 from pathlib import Path
@@ -18,6 +19,8 @@ TEXT, FLOWER = 2, 4     # the detector's numbers for them
 UPRIGHT = 90            # the camera's pictures lie on their side
 AGAIN, CALM = 1.5, .3   # seconds from one look to the next, as on stock, and how long the picture has to stay the same
 STEP, MOVED = 9973, 8   # every so many pixels, and how much their mean change means a new picture
+FOCUS, LATE = .7, 3     # Food: how long the camera focuses on a touched point, and when the search is given up
+SMALL, LARGE = .32, .48 # Food: the circle for a dish that is too small or too large, against the long side of the picture
 HDR = 6, 9, 10          # the kinds of photo that always get the tone mapping, the second digit
 FLASH = 2
 BRIGHT, DARK = 230, 470  # lux index: below the first HDR is a scene of its own, from the second on everything is a night scene
@@ -67,6 +70,57 @@ class Detector:
         finally:
             self.next = time.monotonic() + AGAIN
             self.busy = False
+
+
+class Dish:
+    """Food: find() asks for the dish around a touched point, look() gets every viewfinder picture. then(point, middle, size) is
+    called from another thread, with parts of the picture, the size as the circle's width against the long side."""
+    spot = None
+    busy = off = False
+    before = b''
+
+    def __init__(self, then):
+        self.then, self.box = then, beauty.Box(ROOT, '/h/food')
+
+    def find(self, spot):
+        self.since, self.before, self.spot = time.monotonic(), b'', spot
+        self.next = self.since + FOCUS
+
+    def look(self, pixels, width, height, planes):
+        spot, now = self.spot, time.monotonic()
+        if not spot or self.busy or self.off or now < self.next:
+            return
+        self.next = now + CALM
+        points = bytes(pixels[planes[0]:planes[0] + planes[1] * height:STEP])
+        calm, self.before = not moved(points, self.before), points
+        if calm or now > self.since + LATE:
+            self.spot = None
+            if calm:
+                self.busy = True
+                threading.Thread(target=self.read, args=(spot, pixels, width, height, planes), daemon=True).start()
+
+    def read(self, spot, pixels, width, height, planes):
+        try:
+            with self.box.lock:
+                answer = self.box.ask(struct.pack('<4i', width, height, int(spot[0] * width), int(spot[1] * height)),
+                                      beauty.tight(pixels, width, height, planes))
+                box = struct.unpack('<4i', answer(16))
+            self.then(spot, *circle(box, spot, width, height))
+        except (OSError, struct.error) as error:
+            print('food: the circle stays:', error, file=sys.stderr, flush=True)
+            self.off = True
+        finally:
+            self.busy = False
+
+
+def circle(box, spot, width, height):
+    """Middle and size for the dish in this box: the stock camera's rules (FoodNodeBase.checkFoodResultRegion, FoodPresenter)"""
+    left, top, right, bottom = box
+    wide, high = right - left, bottom - top
+    middle = [(a + b) // 2 / size if a + b > 1 else point for a, b, point, size in
+              ((left, right, spot[0], width), (top, bottom, spot[1], height))]
+    size = LARGE if max(wide, high) > width else SMALL if min(wide, high) < .2 * width else high / width
+    return tuple(min(place, 1) for place in middle), size
 
 
 class Tone:

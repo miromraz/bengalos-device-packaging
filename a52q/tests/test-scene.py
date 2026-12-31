@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The scene optimizer of A52 Photo with stand-ins for Samsung's programs. Needs no camera."""
+"""The scene optimizer and the dish search of A52 Photo with stand-ins for Samsung's programs. Needs no camera."""
 from pathlib import Path
 import subprocess
 import sys
@@ -22,7 +22,17 @@ while head := into.read(12):
     if data[0] == 99: break
     out.write(struct.pack('<5i', data[0] * (angle == 90), 1, 2, 3, 4)); out.flush()
 '''
-beauty.sandbox = lambda root, program, *numbers: [sys.executable, '-c', PROGRAM]
+# The box is the first four pixels, times ten.
+FOOD = '''
+import struct, sys
+into, out = sys.stdin.buffer, sys.stdout.buffer
+while head := into.read(16):
+    w, h, x, y = struct.unpack('<4i', head)
+    data = into.read(w * h * 3 // 2)
+    if (x, y) != (16, 36): break
+    out.write(struct.pack('<4i', *(v * 10 for v in data[:4]))); out.flush()
+'''
+beauty.sandbox = lambda root, program, *numbers: [sys.executable, '-c', FOOD if program == '/h/food' else PROGRAM]
 PLANES = 0, 64, 64 * 48, 64
 
 
@@ -54,6 +64,44 @@ def test_detector():
     assert show(2) == 2 and len(asked) == 3, 'looks again after a break'
     assert show(99) == 0 and looks.off, 'goes on without a program'
     looks.box.close()
+
+
+def test_dish():
+    # Samsung's rules for a picture of 1440 x 1080
+    for box, middle, size in (((420, 240, 1020, 840), (.5, .5), 600 / 1440), ((162, 279, 621, 702), (391 / 1440, 490 / 1080), 423 / 1440),
+                              ((0, 0, 0, 0), (.25, .75), .32), ((100, 100, 700, 300), (400 / 1440, 200 / 1080), .32),
+                              ((-100, 0, 1400, 1080), (650 / 1440, .5), .48), ((1300, 900, 1700, 1300), (1, 1), 400 / 1440)):
+        got = scene.circle(box, (.25, .75), 1440, 1080)
+        assert all(abs(a - b) < 1e-6 for a, b in zip((*got[0], got[1]), (*middle, size))), (box, got)
+    scene.FOCUS, scene.LATE, scene.CALM, scene.STEP = .05, .4, 0, 7
+    found = []
+    dish = scene.Dish(lambda *answer: found.append(answer))
+
+    def show(*levels):
+        for level in levels:
+            dish.look(bytes((1, 1, 4, 3)) + bytes([level]) * (64 * 72), 64, 48, PLANES)
+            while dish.busy:
+                time.sleep(.01)
+
+    show(1, 1)
+    assert not found and not dish.box.process, 'looks without a touch'
+    dish.find((.25, .75))
+    show(1, 1)
+    assert not found, 'looks before the camera has focused'
+    time.sleep(.06)
+    show(1, 100)
+    assert not found, 'looks while the picture moves'
+    show(100, 100)
+    assert found == [((.25, .75), (25 / 64, 20 / 48), 20 / 64)], found
+    dish.find((.25, .75))
+    time.sleep(.45)
+    show(1, 100, 1, 1)
+    assert len(found) == 1 and not dish.spot, 'gives up when the picture never gets calm'
+    dish.find((.9, .9))
+    time.sleep(.06)
+    show(1, 1)
+    assert len(found) == 1 and dish.off, 'goes on without a program'
+    dish.box.close()
 
 
 def test_tone():
@@ -92,5 +140,6 @@ def test_tone():
 
 
 test_detector()
+test_dish()
 test_tone()
 print('ok')
