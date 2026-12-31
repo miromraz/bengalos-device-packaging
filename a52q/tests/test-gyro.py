@@ -64,9 +64,9 @@ class Controller(unittest.TestCase):
             for camera, height, point in [('front', 1080, None), ('main', 2160, None), ('main', 1080, 1)]:
                 with self.assertRaisesRegex(ValueError, 'main camera'):
                     recorder.record(out, height, 1, camera=camera, point=point, stabilize=True)
-            with self.assertRaisesRegex(ValueError, 'main camera'), \
+            with self.assertRaisesRegex(ValueError, 'settings'), \
                     patch.object(gyro, 'hyperlapse_available', return_value=True):
-                recorder.record(out, 1080, 1, camera='wide', hyperlapse=True)
+                recorder.record(out, 1080, 1, camera='macro', hyperlapse='x4')
             with patch.object(gyro, 'available', return_value=True):
                 stop = threading.Event()
                 stop.set()

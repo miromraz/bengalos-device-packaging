@@ -296,7 +296,6 @@ class Photo(Gtk.Application):
         self.temps = (None, *(p[0] for p in pro.presets()))
         fields = [('Shutter', [f'{s} s' for s in pro.SPEEDS] + ['Auto'], len(pro.SPEEDS)),
                   ('ISO', [str(i) for i in pro.ISO] + ['Auto'], len(pro.ISO)),
-                  ('Focus', ['Auto', '∞'] + [f'{100 / f:.3g} cm' for f in pro.FOCUS[2:]], 0),
                   ('White balance', ['Auto'] + [f'{t} K' for t in self.temps[1:]], 0)]
         self.pickers = []
         for i, (name, labels, default) in enumerate(fields):
@@ -307,7 +306,21 @@ class Photo(Gtk.Application):
             field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             field.append(Gtk.Label(label=name))
             field.append(picker)
-            self.panel.attach(field, i % 2, i // 2, 1, 1)
+            self.panel.attach(field, i, 0, 1, 1)
+        self.peaking = False        # sharp edges are green
+        self.auto_focus = Gtk.ToggleButton(label='Auto', active=True)
+        self.auto_focus.update_property([Gtk.AccessibleProperty.LABEL], ['Auto focus'])
+        self.auto_focus.connect('toggled', self.adjust)
+        self.near = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 10, .1)
+        self.near.update_property([Gtk.AccessibleProperty.LABEL], ['Focus, from far to near'])
+        self.near.set_draw_value(True)
+        self.near.set_value_pos(Gtk.PositionType.RIGHT)
+        self.near.set_format_value_func(lambda _, near: f'{100 / near:.0f} cm' if near >= 1 else f'{1 / near:.1f} m' if near else '∞')
+        self.near.set_hexpand(True)
+        self.near.set_size_request(110, 42)
+        self.near.connect('value-changed', self.pull_focus)
+        if SESSION:
+            finder.held(self.near, self.peak)
         self.ev_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
         self.ev_bar.append(Gtk.Label(label='Brightness'))
         self.bias = Gtk.DropDown.new_from_strings([f'{v:+g} EV' if v else '0 EV' for v in pro.EV])
@@ -351,7 +364,10 @@ class Photo(Gtk.Application):
             self.zoom_bar.pinch(self.preview, touch, drag, swipe)
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
-        self.panel.attach(reset, 2, 0, 1, 2)
+        focus_row = Gtk.Box(spacing=6)
+        for widget in (Gtk.Label(label='Focus'), self.auto_focus, self.near):
+            focus_row.append(widget)
+        self.panel.attach(focus_row, 0, 1, 3, 1)
         self.tone = pro.Tone()
         self.tone_field = Gtk.DropDown.new_from_strings([k.title() for k in pro.TONE_FIELDS])
         self.tone_field.connect('notify::selected', self.select_level)
@@ -367,6 +383,7 @@ class Photo(Gtk.Application):
         tone_row = Gtk.Box(spacing=6)
         tone_row.append(self.tone_field)
         tone_row.append(self.level)
+        tone_row.append(reset)
         self.panel.attach(tone_row, 0, 2, 3, 1)
         self.select_level()
         self.show_zoom()
@@ -415,6 +432,7 @@ class Photo(Gtk.Application):
         if self.options['keep'] and self.options['last'] in (choices := [list(c[1:]) for c in CHOICES]):
             self.lens.set_selected(choices.index(self.options['last']))
         self.window.present()
+        self.window.get_display().get_dmabuf_formats()      # GTK makes the list at first use, here and not in the camera's thread
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
@@ -531,15 +549,18 @@ class Photo(Gtk.Application):
         wanted = self.options['flash'] if self.lights_up(self.capture_mode) else 0
         return wanted if self.camera in ('main', 'front') else 0
 
-    def light(self, on):
-        """The whole screen white and as bright as it gets, as Samsung's camera does for a selfie"""
+    def light(self, on, half=False):
+        """The whole screen white and as bright as it gets, as Samsung's camera does for a selfie. In Night it is half white and no brighter."""
         if on == self.white.get_visible():
             return
         self.white.set_visible(on)
+        self.white.set_opacity(.5 if half else 1)
         self.window.fullscreen() if on else self.window.unfullscreen()
         try:
             if on:
-                self.dimmed = int((SCREEN / 'brightness').read_text())
+                self.dimmed = None if half else int((SCREEN / 'brightness').read_text())
+            if self.dimmed is None:
+                return
             level = int((SCREEN / 'max_brightness').read_text()) if on else self.dimmed
             Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync(
                 'org.freedesktop.login1', '/org/freedesktop/login1/session/auto', 'org.freedesktop.login1.Session',
@@ -774,6 +795,8 @@ class Photo(Gtk.Application):
         self.shutter.set_sensitive(enabled)
         self.lens.set_sensitive(enabled)
         self.panel.set_sensitive(enabled)
+        if self.peaking:
+            self.peak(False)
         self.ev_bar.set_sensitive(enabled)
         self.blur_bar.set_sensitive(enabled)
         self.food_bar.set_sensitive(enabled)
@@ -847,7 +870,22 @@ class Photo(Gtk.Application):
     def adjust(self, *_):
         self.show_exposure()
         if self.mode == 'preview' and self.capture_mode in ('pro', 'photo'):
-            self.halt('switch', 'Applying settings…')
+            settings = self.settings()
+            if self.session and self.session.adjust(settings):
+                self.manual = settings
+            else:
+                self.halt('switch', 'Applying settings…')
+
+    def pull_focus(self, *_):
+        if self.auto_focus.get_active():
+            self.auto_focus.set_active(False)
+        else:
+            self.adjust()
+
+    def peak(self, on):
+        """While a finger holds the focus slider, sharp edges are green, as in the stock camera."""
+        self.peaking = on
+        self.show_tone()
 
     def select_level(self, *_):
         key = pro.TONE_FIELDS[self.tone_field.get_selected()]
@@ -862,7 +900,10 @@ class Photo(Gtk.Application):
     def show_tone(self):
         if self.session:
             look = self.look()
-            self.session.tables = None if look == pro.Tone() else getattr(look, 'tables', look)
+            tables = None if look == pro.Tone() else getattr(look, 'tables', look)
+            if self.peaking and self.capture_mode == 'pro':
+                tables = filters.Peaking(self.zoom_bar.zoom, tables)
+            self.session.tables = tables
 
     def reset_tone(self):
         self.tone = pro.Tone()
@@ -875,6 +916,7 @@ class Photo(Gtk.Application):
         self.bias.set_selected(pro.EV.index(0))
         for picker, default in self.pickers:
             picker.set_selected(default)
+        self.auto_focus.set_active(True)
 
     def settings(self):
         _, lens, mode = CHOICES[self.lens.get_selected()]
@@ -883,9 +925,9 @@ class Photo(Gtk.Application):
             return pro.AutoExposure(ev)
         if mode != 'pro':
             return None
-        focus, wb = [picker.get_selected() for picker, _ in self.pickers[2:]]
+        focus = None if self.auto_focus.get_active() else round(self.near.get_value(), 1)
         held = self.by_hand()
-        return pro.Shot(*held, pro.FOCUS[focus], self.temps[wb], ev if None in held else None)
+        return pro.Shot(*held, focus, self.temps[self.pickers[2][0].get_selected()], ev if None in held else None)
 
     def switch(self, *_):
         _, lens, mode = CHOICES[self.lens.get_selected()]
@@ -1037,12 +1079,13 @@ class Photo(Gtk.Application):
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
+            night = self.capture_mode == 'night'
             if (self.camera == 'front' and not self.white.get_visible()
-                    and (self.flash() == 2 or self.flash() and self.session.advice == 'Flash')):
+                    and (self.flash() == 2 or (self.flash() or night) and self.session.advice == 'Flash')):
                 self.mode = 'processing'
                 self.controls(False)
                 self.session.details = {}
-                self.light(True)
+                self.light(True, night)
                 GLib.timeout_add(SETTLE, self.lit)
                 return
             self.session.flash = self.flash()

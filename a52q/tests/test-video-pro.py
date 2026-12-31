@@ -9,9 +9,17 @@ import time
 app_dir, out = map(Path, sys.argv[1:3])
 sys.path.insert(0, str(app_dir))
 import a52_video
-from a52_video import GLib, Gtk, SPEEDS, PRO, Video, pro
+from a52_video import GLib, Gtk, SPEEDS, PRO, Video, filters, pro
 
-began, steps, times = time.monotonic(), [], []
+began, steps, times, marked = time.monotonic(), [], [], []
+
+
+def mark(self, *picture, real=filters.Peaking.paint):
+    marked.append(time.monotonic())
+    real(self, *picture)
+
+
+filters.Peaking.paint = mark
 
 
 def read(name):
@@ -82,9 +90,17 @@ def drive():
         elif steps[-1] == 'manual' and now - times[-1] > 2:
             expect(60, 400, report('1/60 s ISO 400'))
             assert app.window.measure(Gtk.Orientation.HORIZONTAL, -1).minimum <= 360
+            app.distance.set_value(3)
+            app.peak(True)                  # a finger on the focus slider
+            steps.append('green')
+            times.append(now)
+        elif steps[-1] == 'green' and now - times[-1] > 2:
+            print(f'green edges in {len(marked)} pictures in 2 s')
+            assert len(marked) >= 50
             app.button.emit('clicked')      # the recording starts with these settings
             steps.append('record')
         elif steps[-1] == 'record' and app.mode == 'recording' and now - app.first > 2:
+            assert app.film.look is None and marked[-1] < app.first
             expect(60, 400, report('recording'))
             app.speed.set_selected(1 + SPEEDS.index('1/250'))
             app.iso.set_selected(1 + pro.ISO.index(3200))

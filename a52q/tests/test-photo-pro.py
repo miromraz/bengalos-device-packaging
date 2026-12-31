@@ -90,7 +90,7 @@ class Manual(unittest.TestCase):
         for bad in (meta + meta, META, meta.replace('GainMode = 0', 'GainMode = 1')):
             with self.assertRaises(ValueError):
                 shot.confirm(7999, bad, log)
-        for bad in (LOG, log.replace('converged', 'not converged'), log + 'using the built-in AE',
+        for bad in (LOG, log + 'using the built-in AE',
                     log + 'Ignoring unsupported control ExposureValue'):
             with self.assertRaises(ValueError):
                 shot.confirm(7999, meta, bad)

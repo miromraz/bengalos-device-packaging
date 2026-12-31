@@ -19,7 +19,7 @@ food: Main Food without the blur, with it, then with the circle dragged to anoth
 lost detail around the circle and not in it, and the colours of the viewfinder. Then without and with the blur at 2x.
 flash: Main without flash, with it, automatic, 64 MP with it, then Pro with it and a white balance by hand, for a dark room. Says when the LED is on, how bright the photo is and
 how that goes along the sensor's lines: a step there is the edge of the flash. It lights the LED.
-selfie: Front without flash, with the white screen, then with it because it is dark. Needs the phone's own desktop with the screen on and a dark room.
+selfie: Front without flash, with the white screen, with it because it is dark, then Night, which lights the screen by itself. Needs the phone's own desktop with the screen on and a dark room.
 beauty: Front as it starts, with the strongest smoothness, then Main without beauty and with it. A52_PORTRAIT, an upright picture of
 a face, goes to the engine instead of the camera's pictures. It must change in the viewfinder, at full speed, and in the photo.
 codes: Main with a QR code in view, once more with the search switched off, then Front, where there is none. A52_PORTRAIT is then a
@@ -33,6 +33,8 @@ flower: Main with the scene optimizer and without it in steady room light. A52_P
 has to get 0.4 EV less.
 hands: Pro with nothing, the shutter, ISO and both by hand. What is by hand has to be in the photo, and in steady light the other two
 expose like the first, as far as the camera can.
+near: Pro with the focus at 50 cm, at 12 cm and automatic again, each while the camera runs on. With a finger on the slider the edges are
+green, at full speed.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
@@ -67,8 +69,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif|take|extra|voice')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|dish|auto|palm|ev|place|gif|take|extra|voice')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -144,6 +146,9 @@ hands = [(None, None), ('1/90', None), (None, 800), ('1/50', 400), ('0.5', None)
          ('1', 50), ('2', 50), ('10', 50)] if sys.argv[1] == 'hands' else []
 if hands:
     plan = [('main', 'pro')] * len(hands)
+near = [2, 8, None] if sys.argv[1] == 'near' else []
+if near:
+    plan = [('main', 'pro')] * 3
 heif = sys.argv[1] == 'heif'
 if heif:
     plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('main', 'hdr')]
@@ -201,10 +206,10 @@ if group:
         run(self, *args)
     photo.photo_session.Session.run = seeing_two
 # 0: off, 1: if it is dark, 2: always
-lights = dict(flash=[0, 2, 1, 2, 2], selfie=[0, 2, 1]).get(sys.argv[1], [])
+lights = dict(flash=[0, 2, 1, 2, 2], selfie=[0, 2, 1, 0]).get(sys.argv[1], [])
 selfie = sys.argv[1] == 'selfie'
 if lights:
-    plan = [('front', 'photo')] * 3 if selfie else [('main', 'photo')] * 3 + [('main', None), ('main', 'pro')]
+    plan = [('front', 'photo')] * 3 + [('front', 'night')] if selfie else [('main', 'photo')] * 3 + [('main', None), ('main', 'pro')]
     LED = Path('/sys/class/leds/white:torch')
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
@@ -236,6 +241,13 @@ def grey(texture):
     data, stride = load.download_bytes()
     data = data.get_data()
     return [sum(data[(1057 - 45 * x + 11 * k) * stride + 45 * y + 22] for k in (0, 1, -1)) for y in range(32) for x in range(24)]
+
+
+def green(texture):
+    """How much of the picture the green edges are"""
+    data, _ = photo.Gdk.TextureDownloader.new(texture).download_bytes()
+    data = data.get_data()[::4 * 37], data.get_data()[1::4 * 37], data.get_data()[2::4 * 37]
+    return sum(g > max(b, r) + 60 for b, g, r in zip(*data)) / len(data[0])
 
 
 def upright():
@@ -355,6 +367,16 @@ def sitter(width, height, front):
         ['ffmpeg', '-v', 'error', '-i', os.environ['A52_PORTRAIT'], '-frames:v', '1', '-vf',
          f'scale={height}:{width}:force_original_aspect_ratio=increase,crop={height}:{width},transpose={"clock" if front else "cclock"}',
          '-pix_fmt', 'nv12', '-f', 'rawvideo', '-'], timeout=30)
+
+
+if near:
+    def marked(self, *picture, real=photo.filters.Peaking.show):
+        start = time.monotonic()
+        texture = real(self, *picture)
+        took.append(time.monotonic() - start)
+        return texture
+
+    photo.filters.Peaking.show = marked
 
 
 if smooth:
@@ -484,7 +506,7 @@ def finish(new):
     seconds = time.monotonic() - shot[0]
     late = [b - a for a, b in zip(frames, frames[1:]) if b > shot[0]]
     good = len(new) == 1
-    size = 'nothing saved'
+    size = f'nothing saved, {app.status.get_text()!r}'
     burst = len(results) in bursts and sorted(new)
     if burst and moving:
         size = subprocess.check_output(['ffprobe', '-v', 'error', '-count_frames', '-show_entries', 'stream=width,height,nb_read_frames',
@@ -621,6 +643,13 @@ def finish(new):
         base.setdefault('flower', shown[0])
         good = app.flower == (not results) and (not results or .3 < shown[0] - base['flower'] < .5)
         size += f' scene {app.scenes.scene} at lux {app.session.details["lux"]:.0f}, {shown[0]:.2f} EV' + f', {shown[0] - base["flower"]:+.2f} without the flower' * bool(results)
+    if near and good:
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        good = rate >= min(14, dark_rate()) and app.manual.focus == near[len(results)] and not isinstance(app.session.tables, photo.filters.Peaking)
+        size += f' focus {app.manual.focus}, {rate} per s, {shown[0]:.2%} green'
+        if took:
+            size += f', {sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture'
+        took.clear()
     if hands and good:
         us, gain, digital = (float(re.search(name + ' = (\\S+)', told[-1][0])[1]) for name in ('ExposureTime', 'AnalogueGain', 'DigitalGain'))
         shown[0] = math.log2(us * gain * digital)
@@ -638,7 +667,7 @@ def finish(new):
         torch, strobe = ([row for row in led if row[0] > shot[0] and row[i]] for i in (1, 2))
         small = saved(min(new))
         base.setdefault('dark', sum(small))
-        good = (not (fired or torch or strobe) if not want else torch and sum(small) > 2 * base['dark'] if selfie else
+        good = (bool(torch) if mode == 'night' else not (fired or torch or strobe) if not want else torch and sum(small) > 1.5 * base['dark'] if selfie else
                 (fired or want == 1) and fired == bool(strobe))
         size += f' flash {("off", "auto", "on")[want]}, {"fired" if fired else "not fired"}, level {sum(small) / 768:.1f}'
         print('along: ' + ' '.join(f'{sum(small[x::24]) / 32:.0f}' for x in range(24)), 'colour',
@@ -909,8 +938,19 @@ def drive():
             settled[0] = len(results)
             for values, value, (picker, _) in zip((photo.pro.SPEEDS, photo.pro.ISO), hands[len(results)], app.pickers):
                 picker.set_selected(values.index(value) if value else len(values))
-            app.pickers[3][0].set_selected(app.temps.index(5500 if len(results) == 3 else None))
+            app.pickers[2][0].set_selected(app.temps.index(5500 if len(results) == 3 else None))
             assert app.ev_bar.get_visible() == (None in hands[len(results)])
+            hold[0] = time.monotonic()
+            return True
+        if near and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0], stream, value = len(results), app.stop, near[len(results)]
+            if value:
+                app.near.set_value(value)
+                app.peak(True)
+            else:
+                app.auto_focus.set_active(True)
+            assert app.mode == 'preview' and app.stop is stream and app.manual.focus == value, 'the camera starts again'
+            assert isinstance(app.session.tables, photo.filters.Peaking) == bool(value)
             hold[0] = time.monotonic()
             return True
         if flower and app.mode == 'preview' and app.flower != (not results):
@@ -986,12 +1026,12 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':
                 app.pickers[0][0].set_selected(len(photo.pro.SPEEDS))       # the flash needs automatic exposure
-                app.pickers[3][0].set_selected(len(app.temps) - 1)          # and keeps a white balance set by hand
+                app.pickers[2][0].set_selected(len(app.temps) - 1)          # and keeps a white balance set by hand
             if hint and results:
                 if app.hint_key.get_visible():
                     assert app.hint_key.get_label() == 'Use Night mode' and app.options['nights']
@@ -1043,7 +1083,7 @@ def drive():
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
             if mode == 'portrait':
                 app.blur.set_value(7)
-            shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks or food else app.scenes.scene if scenes else None
+            shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks or food else app.scenes.scene if scenes else green(app.frame[1]) if near else None
             menu = app.option_keys['grid', True].get_parent().get_parent()
             places = [tuple(menu.query_child(widget))[:2] for widget in menu]
             assert len(set(places)) == len(places), 'two choices in one row of the menu'

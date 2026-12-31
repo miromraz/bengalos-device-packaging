@@ -29,6 +29,16 @@ def camera_colours():
     return colours.build_color_state()
 
 
+def read(fd, height, planes):
+    """The bytes of a picture of the camera"""
+    size = planes[2] + planes[3] * height // 2
+    fcntl.ioctl(fd, SYNC, struct.pack('=Q', 1))         # start reading
+    with mmap.mmap(fd, size, prot=mmap.PROT_READ) as pixels:
+        copy = pixels[:]
+    fcntl.ioctl(fd, SYNC, struct.pack('=Q', 5))         # end
+    return copy
+
+
 def picture(channel, data, fd, tables=None):
     """
     A texture of a picture that the camera lends. The graphics driver wants rows of a multiple of 64 bytes and the
@@ -37,11 +47,7 @@ def picture(channel, data, fd, tables=None):
     """
     number, width, height, *planes = HEAD.unpack(data)
     try:
-        size = planes[2] + planes[3] * height // 2
-        fcntl.ioctl(fd, SYNC, struct.pack('=Q', 1))         # start reading
-        with mmap.mmap(fd, size, prot=mmap.PROT_READ) as pixels:
-            copy = pixels[:]
-        fcntl.ioctl(fd, SYNC, struct.pack('=Q', 5))         # end
+        copy = read(fd, height, planes)
     finally:
         os.close(fd)
         channel.send(b'\0' + number.to_bytes(4, 'little'))
@@ -126,6 +132,29 @@ class ZoomBar(Gtk.Box):
         fingers.connect('scale-changed', lambda _, scale: self.get_visible() and self.get_sensitive()
                         and self.set(self.start * scale))
         picture.add_controller(fingers)
+
+
+def held(widget, change):
+    """change(True) when a finger has been on the widget for .2 s, change(False) when it leaves. One that is switched off does not hear that."""
+    timers = []
+
+    def begin():
+        timers.clear()
+        if widget.is_sensitive():
+            change(True)
+
+    def heard(finger, _):
+        kind = finger.get_current_event().get_event_type()      # the signal's own event comes out as None
+        if kind in (Gdk.EventType.TOUCH_BEGIN, Gdk.EventType.BUTTON_PRESS) and not timers:
+            timers.append(GLib.timeout_add(200, begin))
+        elif kind in (Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL, Gdk.EventType.BUTTON_RELEASE):
+            if timers:
+                GLib.source_remove(timers.pop())
+            change(False)
+
+    finger = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    finger.connect('event', heard)
+    widget.add_controller(finger)
 
 
 def outline(snapshot, corners, width, height):

@@ -28,6 +28,7 @@ import super_slow
 import place
 import pro
 import recorder
+import scene
 import single_take
 import white_balance
 
@@ -41,12 +42,12 @@ SPEEDS = pro.SPEEDS[pro.SPEEDS.index('1/30'):]
 LAMP = Path('/sys/class/leds/white:torch/brightness')
 
 
-def photo_option(name):
+def photo_option(name, usual=False):
     """One choice for photos and videos, as in Samsung's camera: the one in the menu of A52 Photo"""
     try:
         return json.loads((Path(GLib.get_user_config_dir()) / 'a52-photo.json').read_text())[name] is True
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return usual
 
 
 class Video(Gtk.Application):
@@ -68,6 +69,8 @@ class Video(Gtk.Application):
         self.place = place.Place(lambda text: self.status.set_text(text))
         recorder.video_snap.position = self.place.now
         self.film = beauty.Film()
+        self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if (scene.ROOT / 'h/hand').is_file() else None
+        self.timer = 0
         self.smooth = {}        # by lens on the back or Front, as on the stock camera
         self.next_zoom = 1
         self.lit = False
@@ -179,6 +182,8 @@ class Video(Gtk.Application):
         self.distance.add_mark(10, Gtk.PositionType.BOTTOM, '10 cm')
         self.distance.set_size_request(190, 42)
         self.distance.connect('value-changed', self.pull_focus)
+        self.peaking = False        # sharp edges are green
+        finder.held(self.distance, self.peak)
         focus = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
         focus.append(self.auto_focus)
         focus.append(self.distance)
@@ -376,12 +381,17 @@ class Video(Gtk.Application):
             self.gyro_index = len(sizes)
             sizes.append('Gyro' if self.lens == 'main' else 'Steady')
             if self.lens == 'main' and gyro_record.hyperlapse_available():
-                for name, mode, supported in [('4×', True, True),
+                for name, mode, supported in [('4×', 'x4', True),
+                                              *((f'{n}×', f'x{n}', gyro_record.speeds_available()) for n in (8, 16, 32, 64)),
                                               ('Auto TL', 'auto', gyro_record.auto_available()),
                                               ('Night TL', 'night', gyro_record.night_available())]:
                     if supported:
                         self.lapse_modes[len(sizes)] = mode
                         sizes.append(name)
+        if self.lens in ('front', 'wide'):
+            for n in (4, 8, 16, 32, 64):
+                self.lapse_modes[len(sizes)] = f'x{n}'
+                sizes.append(f'{n}×')
         self.fast_modes = {}
         rates = self.rates if self.lens == 'main' else [
             fps for fps in hfr.RATES.get(self.lens, ())
@@ -406,7 +416,7 @@ class Video(Gtk.Application):
         self.take.set_sensitive(enabled and not self.fps)
         self.resolution.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active())
         self.hevc.set_sensitive(enabled and self.lens != 'macro' and not self.take.get_active()
-                                and not self.gyro and not self.super_slow)
+                                and not self.gyro and not self.super_slow and not self.hyperlapse)
         for widget in (self.balance_label, self.balance):
             widget.set_visible(main and len(self.presets) > 1)
         self.filter.set_sensitive(self.filterable)
@@ -454,6 +464,11 @@ class Video(Gtk.Application):
         else:
             self.adjust()
 
+    def peak(self, on):
+        """While a finger holds the focus slider, sharp edges are green in the preview, as in the stock camera."""
+        self.peaking = on
+        self.film.look = self.look()
+
     def settings(self):
         """The camera's settings for Pro. All of them, they also undo the ones before."""
         if not PRO or self.lens != 'main':
@@ -484,6 +499,8 @@ class Video(Gtk.Application):
                     or self.normal_modes.get(self.resolution.get_selected()) == 2160)
 
     def look(self):
+        if self.peaking and self.manual and self.mode == 'preview':
+            return filters.Peaking(self.zoom_bar.zoom)
         name = self.filters[self.filter.get_selected()]
         wanted = name and self.filterable and filters.file(name).is_file()      # A52 Photo can delete its own ones
         return filters.Filter(name, self.strength.get_value()) if wanted else None
@@ -513,7 +530,9 @@ class Video(Gtk.Application):
 
     @property
     def gyro(self):
-        return not self.fps and (self.resolution.get_selected() == self.gyro_index or bool(self.hyperlapse))
+        """Recorded by the gyro recorder"""
+        return not self.fps and (self.resolution.get_selected() == self.gyro_index or
+                                 self.lens == 'main' and bool(self.hyperlapse))
 
     @property
     def hyperlapse(self):
@@ -521,7 +540,7 @@ class Video(Gtk.Application):
 
     @property
     def lapse_label(self):
-        return '4× Hyperlapse' if self.hyperlapse is True else recorder.LAPSE_LABELS[self.hyperlapse]
+        return recorder.LAPSE_LABELS[self.hyperlapse]
 
     def set_zoom(self, zoom):
         if self.direct:
@@ -536,7 +555,7 @@ class Video(Gtk.Application):
         self.camera.set_selected(tuple(recorder.CAMERAS).index(other))
 
     def show_zoom(self):
-        """Gyro, Hyperlapse and slow motion have no zoom."""
+        """Gyro, the main camera's Hyperlapse and slow motion have no zoom."""
         self.zoom_bar.lens = self.lens
         self.zoom_bar.set_visible(self.mode in ('preview', 'recording') and not self.gyro and not self.fps)
         self.zoom_bar.fixed = self.mode == 'recording'
@@ -650,6 +669,7 @@ class Video(Gtk.Application):
         self.shutter.set_sensitive(self.mode == 'recording')
 
     def halt(self):
+        self.cancel()
         self.shutter.set_visible(False)
         self.mode = 'stopping'
         self.choices(False)
@@ -661,8 +681,31 @@ class Video(Gtk.Application):
         if self.button.get_sensitive():
             self.tap()
 
+    def wave(self):
+        """Front sees an open palm. As on stock the recording starts 2 s later."""
+        if self.mode == 'preview' and not self.timer and self.button.get_sensitive():
+            self.left = 2
+            self.button.set_label('2')
+            self.timer = GLib.timeout_add(1000, self.count)
+
+    def count(self):
+        self.left -= 1
+        if self.left:
+            self.button.set_label(str(self.left))
+            return True
+        self.timer = 0
+        self.tap()
+
+    def cancel(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+            self.button.set_label('Record')
+
     def tap(self, *_):
-        if self.mode == 'idle':
+        if self.timer:
+            self.cancel()
+        elif self.mode == 'idle':
             self.start(False)
         elif self.mode == 'preview' and self.super_slow:
             self.direct.press()
@@ -692,6 +735,7 @@ class Video(Gtk.Application):
         self.stop = threading.Event()
         self.first = None
         self.frame = None
+        self.peak(False)
         self.button.set_sensitive(False)
         self.choices(False)
         self.button.set_label('Stop and save' if recording else 'Record')
@@ -705,6 +749,8 @@ class Video(Gtk.Application):
             self.inhibitor = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE,
                                           'Recording video')
         self.hold.run(True)
+        if self.palm:
+            self.palm.wanted = not recording and self.lens == 'front' and photo_option('palm', True)
         self.place.run(place.wanted())
         self.preview_size = self.preview_key()
         height = self.normal_modes.get(self.resolution.get_selected(), 1080) if recording else self.preview_size
@@ -728,17 +774,21 @@ class Video(Gtk.Application):
             self.direct = super_slow.Moment(self.lend, self.stop)
         self.show_zoom()
         mirror = self.lens == 'front' and photo_option('mirror')
-        if recording and not self.fps and not self.gyro and not self.take.get_active():
+        if recording and not (self.fps or self.gyro or self.hyperlapse or self.take.get_active()):
             self.shots = recorder.VideoPhotos(height, self.lens, pictures(),
                                               lambda path: GLib.idle_add(self.photo_saved, path), mirror)
         threading.Thread(target=self.worker, args=(recording, height, point, self.lens,
                                                   self.gyro, self.hyperlapse, self.take.get_active(), self.fps,
-                                                  self.hevc.get_active() and self.lens != 'macro' and not self.gyro
+                                                  self.hevc.get_active() and self.lens != 'macro' and not self.gyro and not self.hyperlapse
                                                   and not self.take.get_active(), self.direct, self.hold.turn, mirror)).start()
 
     def lend(self, picture):
         self.frame = picture
         GLib.idle_add(self.paint)
+        if self.palm and self.palm.due:
+            width, height, *planes = picture.places
+            self.palm.turn = self.hold.turn
+            self.palm.look(finder.read(picture.fd, height, planes), width, height, planes)
 
     def paint(self):
         """The camera's own picture, as soon as it is there"""
@@ -872,6 +922,8 @@ class Video(Gtk.Application):
             threading.Thread(target=self.select_photos, args=(output,)).start()
             return
         self.mode = 'idle'
+        if self.palm:
+            self.palm.box.close()
         self.button.remove_css_class('destructive-action')
         self.show_zoom()
         self.button.set_label('Open camera')

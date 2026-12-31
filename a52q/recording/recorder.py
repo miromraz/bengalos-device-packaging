@@ -212,7 +212,7 @@ class VideoPhotos:
 MIRROR = ',vertical_flip=1'
 
 
-def pipeline(height, live=False, point=None, *, camera='main', photos=False, hevc=False, direct=None, mirror=False):
+def pipeline(height, live=False, point=None, *, camera='main', photos=False, hevc=False, direct=None, mirror=False, silent=False):
     if height not in MODES or (hevc and camera == 'macro'):
         raise ValueError('Unsupported recording mode')
     mb, level = MODES[height][5 if hevc else 4]
@@ -225,10 +225,10 @@ def pipeline(height, live=False, point=None, *, camera='main', photos=False, hev
         branch = (f'tee name=split ! {look} split. ! '
                   'appsink name=photo async=false sync=false enable-last-sample=false '
                   'max-buffers=1 drop=true wait-on-eos=false split. ! queue ! ')
-    return source(height, point, camera=camera, crop=direct.crop if direct else '') + branch + f'''v4l2{codec}enc output-io-mode=dmabuf-import capture-io-mode=mmap
+    return source(height, point, camera=camera, crop=direct.crop if direct else '') + branch + f'''v4l2{codec}enc name=encoder output-io-mode=dmabuf-import capture-io-mode=mmap
         extra-controls="controls,video_bitrate={mb}000000,video_gop_size=30{MIRROR * mirror}" !
         video/x-{codec},level=(string){level} ! {codec}parse ! queue ! mux.
-        {AUDIO}
+        {'' if silent else AUDIO}
         matroskamux name=mux ! filesink location=capture.mkv'''
 
 
@@ -239,6 +239,7 @@ def input_options(path):
 
 
 def probe(path, *, silent=False, fps=None, stamps=None):
+    """silent: a Hyperlapse, whose pictures lie 1/30 s apart, or a number for every n-th picture of the camera with its own time."""
     fields = ('packet=stream_index,pts_time,dts_time,duration_time,flags:'
               'stream=index,codec_name,width,height,sample_rate,channels,has_b_frames,color_range,color_space,'
               'color_transfer,color_primaries:stream_side_data=rotation')
@@ -277,7 +278,8 @@ def probe(path, *, silent=False, fps=None, stamps=None):
             raise ValueError('Non-increasing presentation times')
         if fps and stream is video:
             hfr.check_times(fps, pts, packets, stamps, path.endswith('.mp4'))
-        if silent and (len(pts) < 8 or any(not abs(t - i / 30) <= .0011 for i, t in enumerate(pts))):
+        if (any(not abs(t - i / 30) <= .0011 for i, t in enumerate(pts)) if silent is True
+                else silent and max(gaps) > (silent + 2) / 30):
             raise ValueError('Unexpected Hyperlapse timeline')
         if path.endswith('.mp4'):
             dts = [float(p['dts_time']) for p in packets]
@@ -288,7 +290,7 @@ def probe(path, *, silent=False, fps=None, stamps=None):
     return video, *tracks
 
 
-LAPSE_LABELS = {'x4': 'Hyperlapse', 'auto': 'Auto Hyperlapse', 'night': 'Night Hyperlapse'}
+LAPSE_LABELS = {**{f'x{n}': f'{n}× Hyperlapse' for n in (4, 8, 16, 32, 64)}, 'auto': 'Auto Hyperlapse', 'night': 'Night Hyperlapse'}
 
 
 def video_options(height, codec="h264", mirror=False):
@@ -318,20 +320,22 @@ def lies(stream, wanted):
     return (shown - wanted) % 360 == 0
 
 
-def finish_hyperlapse(src, dest, mode, turn=0):
-    # All selected frames have already been timed for 30 fps. There is no
+def finish_hyperlapse(src, dest, mode, camera='main', turn=0, mirror=False):
+    # The chosen pictures play at 30 fps, as the gyro recorder of the main camera has timed them already. There is no
     # microphone interval to trim. Preserve the first keyframe and the tail.
-    _, original = probe(src, silent=True)
-    turned = rotation('main', turn)
+    _, original = probe(src, silent=camera == 'main' or int(mode[1:]))
+    turned = rotation(camera, turn, mirror)
+    options = video_options(1080, mirror=mirror)
+    options[1] += ',setts=pts=round(N/(30*TB)):dts=round(N/(30*TB)):duration=round(1/(30*TB))'
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-display_rotation:v:0', str(turned),
                     *input_options(src), '-i', src, '-map', '0:v:0', '-c', 'copy',
-                    *video_options(1080), dest], check=True)
+                    *options, dest], check=True)
     stream, video = probe(dest, silent=True)
     if ((stream['width'], stream['height']) != (1920, 1080) or video[2] != original[2]
             or abs(video[1] - video[2] / 30) > .003
             or not lies(stream, turned)):
         raise ValueError('Unexpected Hyperlapse format or length')
-    speed = '4x' if mode == 'x4' else mode.title()
+    speed = mode[1:] + 'x' if mode[0] == 'x' else mode.title()
     print(f'Hyperlapse {speed}, {video[2]} frames, {video[1]:.3f}s silent')
 
 
@@ -396,9 +400,9 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None,
             raise ValueError('Invalid high-speed recording')
         return finish_hfr(src, dest, fps, seconds.endswith('p'), camera, turn, mirror=mirror)
     if seconds in LAPSE_LABELS:
-        if (height, camera) != (1080, 'main'):
+        if height != 1080 or (camera != 'main' and seconds[0] != 'x'):
             raise ValueError('Invalid Hyperlapse capture')
-        return finish_hyperlapse(src, dest, seconds, turn)
+        return finish_hyperlapse(src, dest, seconds, camera, turn, mirror)
     original, v, a = probe(src)
     if height not in sizes(camera) or (original['width'], original['height']) != MODES[height][2:4]:
         raise ValueError('Unexpected camera dimensions')
@@ -442,7 +446,7 @@ def check_track_times(video, audio, seconds):
 # A private file survives a failed pipeline, mux, publication or app exit.
 # Keep the trim and rotation settings with it, even when no more bytes can
 # be written. No sidecar or global database is required for a retry.
-RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|1440|2160|full)-(hfr60p?|hfr120p?|hfr240p?|x4|auto|night|live|[1-9]|[1-5][0-9]|60)-(?:t(90|180|270)-)?(mirror-)?[a-z0-9_]+\.mkv')
+RECOVERY = re.compile(r'\.a52-(main|front|wide|macro)-(720|1080|1440|2160|full)-(hfr60p?|hfr120p?|hfr240p?|x4|x8|x16|x32|x64|auto|night|live|[1-9]|[1-5][0-9]|60)-(?:t(90|180|270)-)?(mirror-)?[a-z0-9_]+\.mkv')
 
 
 class InterruptedCapture(RuntimeError):
@@ -529,7 +533,8 @@ def recover(capture, output):
 
 
 def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None, camera='main', stabilize=False, hyperlapse=False, shots=None, fps=None, hevc=False, turn=0, mirror=False):
-    """Without a length it goes on until 'stop', or until the storage is nearly full. 'turn': of the phone, to the right. mirror: Front as in the viewfinder."""
+    """Without a length it goes on until 'stop', or until the storage is nearly full. 'turn': of the phone, to the right. mirror: Front as in the viewfinder.
+    hyperlapse: a key of LAPSE_LABELS. Only the main camera's is stabilised."""
     output = check_output(output)
     if not (stop if seconds is None else 1 <= seconds <= 60):
         raise ValueError('Choose 1 to 60 seconds')
@@ -544,19 +549,21 @@ def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None
         if not hfr.available(fps, sensor):
             raise ValueError('High-speed camera mode unavailable')
     if hyperlapse:
-        if hyperlapse is not True and hyperlapse not in ('auto', 'night'):
-            raise ValueError('Invalid Hyperlapse speed')
+        if (hyperlapse not in LAPSE_LABELS or height != 1080 or camera == 'macro' or shots
+                or (camera != 'main' and hyperlapse[0] != 'x')):
+            raise ValueError('Invalid Hyperlapse speed or settings')
         if hyperlapse == 'night' and not gyro_record.night_available():
             raise ValueError('Night Hyperlapse recorder is not installed')
         if hyperlapse == 'auto' and not gyro_record.auto_available():
             raise ValueError('Automatic Hyperlapse recorder is not installed')
-        if not gyro_record.hyperlapse_available():
+        if camera == 'main' and not (gyro_record.hyperlapse_available() if hyperlapse in ('x4', 'auto', 'night')
+                                     else gyro_record.speeds_available()):
             raise ValueError('Hyperlapse recorder is not installed')
-        stabilize = True
+        stabilize = camera == 'main'
     if shots and (stabilize or (height, camera) != (shots.height, shots.camera)):
         raise ValueError('Photo mode does not match the video')
     if stabilize:
-        if (camera != 'main' and (hyperlapse or camera != 'wide')) or height != 1080 or point is not None:
+        if camera not in ('main', 'wide') or height != 1080 or point is not None:
             raise ValueError('Gyro video needs the main camera, or the ultra-wide one for Super Steady, '
                              'at 1080p with auto white balance')
         if not gyro_record.available(camera):
@@ -578,10 +585,10 @@ def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None
         configure()
     if not stabilize and not fps:
         desc = pipeline(height, live=bool(on_frame), point=point, camera=camera, photos=bool(shots), hevc=hevc,
-                        direct=on_frame if hasattr(on_frame, 'attach') else None, mirror=mirror)
+                        direct=on_frame if hasattr(on_frame, 'attach') else None, mirror=mirror, silent=bool(hyperlapse))
     length = 'live' if on_frame else seconds
     if hyperlapse:
-        length = 'x4' if hyperlapse is True else hyperlapse
+        length = hyperlapse
     if fps:
         length = f'hfr{fps}' + ('p' if on_frame else '')
     prefix = f'.a52-{camera}-{height}-{length}-' + f't{turn}-' * bool(turn) + 'mirror-' * mirror
@@ -614,7 +621,8 @@ def record(output, height, seconds=None, *, on_frame=None, stop=None, point=None
                         shots.snap.enable()
                     except OSError:
                         shots.snap = None
-                started = gst_run.run(target, seconds + 5, on_frame=on_frame, stop=stop, shots=shots)
+                started = gst_run.run(target, seconds + 5 * (not hyperlapse), on_frame=on_frame, stop=stop, shots=shots,
+                                      every=int(hyperlapse[1:]) if hyperlapse else 1)
             if started is False:
                 if os.path.samestat(os.fstat(raw.fileno()), capture.lstat()):
                     capture.unlink()

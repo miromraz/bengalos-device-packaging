@@ -19,11 +19,11 @@ import recorder
 class Worker:
     returncode = 0
 
-    def __init__(self, sources, auto=False, night=False):
+    def __init__(self, sources, auto=False, night=False, speed=4):
         choices = []
         index = 0
         while index < sources:
-            step = 4 if not auto or index < 30 else 8 if index < 75 else 16
+            step = speed if not auto or index < 30 else 8 if index < 75 else 16
             choices.append(f'auto {index} {step}\n')
             index += step
         n = len(choices)
@@ -52,7 +52,7 @@ class Tests(unittest.TestCase):
         with view, other:
             for seconds in range(1, 61):
                 with patch('builtins.print'):
-                    times = gyro.drive(Worker(seconds*30), view, seconds, None, None, True)
+                    times = gyro.drive(Worker(seconds*30), view, seconds, None, None, 'x4')
                 self.assertEqual(len(times), (seconds*30 + 3) // 4)
             for before, after in [(b'encode 2 33333333', b'encode 2 33333000'),
                                   (b'hyperlapse', b'wrong'), (b'39 inputs', b'40 inputs'),
@@ -60,30 +60,30 @@ class Tests(unittest.TestCase):
                 worker = Worker(30)
                 worker.data = worker.data.replace(before, after)
                 with self.assertRaises(ValueError):
-                    gyro.drive(worker, view, 1, None, None, True)
+                    gyro.drive(worker, view, 1, None, None, 'x4')
 
     def test_stop(self):
         a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         stop = threading.Event()
         with a, b:
             with self.assertRaises(ValueError):
-                gyro.drive(Worker(31), a, 60, None, stop, True)
+                gyro.drive(Worker(31), a, 60, None, stop, 'x4')
             stop.set()
-            self.assertEqual(len(gyro.drive(Worker(31), a, 60, None, stop, True)), 8)
+            self.assertEqual(len(gyro.drive(Worker(31), a, 60, None, stop, 'x4')), 8)
             self.assertEqual(b.recv(2, socket.MSG_DONTWAIT), b'S')
 
     def test_restrictions(self):
         with patch.object(gyro, 'hyperlapse_available', return_value=False):
             with self.assertRaises(ValueError):
-                recorder.record(self.out, 1080, 4, hyperlapse=True)
+                recorder.record(self.out, 1080, 4, hyperlapse='x4')
         with patch.object(gyro, 'hyperlapse_available', return_value=True), \
                 patch.object(gyro, 'available', return_value=True):
-            for height, camera, point in [(2160, 'main', None), (1080, 'wide', None), (1080, 'main', 1)]:
-                with self.assertRaisesRegex(ValueError, 'main camera'):
-                    recorder.record(self.out, height, 4, hyperlapse=True, point=point, camera=camera)
+            for height, camera, point in [(2160, 'main', None), (1080, 'macro', None), (1080, 'main', 1)]:
+                with self.assertRaisesRegex(ValueError, 'main camera|settings'):
+                    recorder.record(self.out, height, 4, hyperlapse='x4', point=point, camera=camera)
             stop = threading.Event()
             stop.set()
-            self.assertIs(recorder.record(self.out, 1080, 4, hyperlapse=True, stop=stop), False)
+            self.assertIs(recorder.record(self.out, 1080, 4, hyperlapse='x4', stop=stop), False)
         self.assertFalse(list(self.folder.iterdir()))
 
     def test_night_selection(self):
@@ -135,27 +135,56 @@ class Tests(unittest.TestCase):
                 recorder.record(self.out, 1080, 4, hyperlapse='unknown')
 
     def test_silent_recovery(self):
-        self.silent_recovery(True, 30, '--hyperlapse', 'Hyperlapse')
+        self.silent_recovery('x4', 30, ['--hyperlapse'], '4× Hyperlapse')
+
+    def test_speed_recovery(self):
+        self.silent_recovery('x32', 4, ['--speed', 'x32'], '32× Hyperlapse', '--hyperlapse=32')
+
+    def test_other_cameras(self):
+        """Every n-th picture of a running camera, 1/30 s apart in the clip"""
+        source = recorder.source
+        def camera(height, *args, **kwargs):
+            source(height, *args, **kwargs)
+            return 'videotestsrc is-live=true ! video/x-raw,format=NV12,width=1920,height=1088,framerate=30/1 ! '
+        def pipeline(*args, **kwargs):
+            desc = build(*args, **kwargs)
+            self.assertNotIn('pulsesrc', desc)
+            start, end = desc.index('v4l2h264enc'), desc.index('video/x-h264,')
+            return desc[:start] + 'x264enc name=encoder tune=zerolatency speed-preset=ultrafast ! ' + desc[end:].replace('level=(string)4 ', '')
+        build = recorder.pipeline
+        for lens, mode, seconds, expected in ('front', 'x8', 4, 15), ('wide', 'x64', 5, 3):
+            with patch.object(recorder, 'source', camera), patch.object(recorder, 'pipeline', pipeline):
+                recorder.record(self.out, 1080, seconds, camera=lens, hyperlapse=mode, mirror=lens == 'front')
+            stream, stats = recorder.probe(str(self.out), silent=True)
+            self.assertAlmostEqual(stats[2], expected, delta=1)
+            self.assertEqual(recorder.lies(stream, recorder.rotation(lens, 0, lens == 'front')), True)
+            self.out.unlink()
+        for wrong in dict(hyperlapse='auto'), dict(hyperlapse='x5'), dict(hyperlapse='x8', height=720):
+            with self.assertRaises(ValueError):
+                recorder.record(self.out, wrong.pop('height', 1080), 4, camera='front', **wrong)
+        self.assertFalse(list(self.folder.iterdir()))
 
     def test_auto_recovery(self):
-        self.silent_recovery('auto', 17, '--auto-hyperlapse', 'Auto Hyperlapse')
+        self.silent_recovery('auto', 17, ['--auto-hyperlapse'], 'Auto Hyperlapse')
 
     def test_night_recovery(self):
-        self.silent_recovery('night', 30, '--night-hyperlapse', 'Night Hyperlapse')
+        self.silent_recovery('night', 30, ['--night-hyperlapse'], 'Night Hyperlapse')
 
-    def silent_recovery(self, mode, frames, flag, title):
+    def silent_recovery(self, mode, frames, flags, title, flag=None):
+        flag = flag or flags[0]
         helper = self.folder / '.local/lib/a52-vdis'
         helper.mkdir(parents=True)
         (helper / 'hyperlapse-v1').write_text('4\n')
+        (helper / 'hyperlapse-speeds-v1').touch()
         if mode in ('auto', 'night'):
             (helper / f'hyperlapse-{mode}-v1').touch()
         (helper / 'record.py').write_text(
             "import sys, os\nfrom pathlib import Path\n"
             f"assert sys.argv[1] == '120' and sys.argv[4:] == [{flag!r}]\n"
             "os.write(int(sys.argv[2]), Path(__file__).with_name('test.mkv').read_bytes())\n"
-            f"sys.stdout.buffer.write({Worker(120, mode == 'auto', mode == 'night').data!r})\n")
+            f"sys.stdout.buffer.write({Worker(120, mode == 'auto', mode == 'night', int(mode[1:]) if mode[0] == 'x' else 4).data!r})\n")
         env = dict(os.environ, HOME=str(self.folder))
-        command = [sys.executable, base / 'a52-record', '--seconds', '4', flag, self.out]
+        command = [sys.executable, base / 'a52-record', '--seconds', '4', *flags, self.out]
         source = helper / 'test.mkv'
         sp.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=1920x1088:rate=30:duration=1',
                 '-frames:v', str(frames), '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', source], check=True)

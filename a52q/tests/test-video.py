@@ -8,7 +8,7 @@ import time
 
 night = sys.argv[1:] in (['--installed-night-hyperlapse'], ['--simulate-night-hyperlapse'])
 automatic = sys.argv[1:] in (['--installed-auto-hyperlapse'], ['--simulate-auto-hyperlapse'])
-lapse = sys.argv[1:] in (['--installed-hyperlapse'], ['--simulate-hyperlapse'])
+lapse = 'x4' if sys.argv[1:] in (['--installed-hyperlapse'], ['--simulate-hyperlapse']) else False
 if automatic or night:
     lapse = 'night' if night else 'auto'
 gyro = bool(lapse) or sys.argv[1:] in (['--installed-gyro'], ['--simulate-gyro'])
@@ -114,7 +114,7 @@ def drive():
             if gyro:
                 if not device:
                     app.balance.set_selected(1)
-                app.resolution.set_selected(5 if night else 4 if automatic else 3 if lapse else 2)
+                app.resolution.set_selected({mode: n for n, mode in app.lapse_modes.items()}[lapse] if lapse else 2)
                 assert app.hyperlapse == lapse
                 assert app.gyro and not app.balance.get_sensitive() and not app.balance.get_selected()
             if lens and not steady and len(app.presets) > 1:

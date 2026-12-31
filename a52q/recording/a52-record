@@ -28,7 +28,8 @@ if __name__ == '__main__':
     if rates:
         mode.add_argument('--fps', type=int, choices=rates,
                           help='60 records main or front 1080p stereo, front 120 or main 240 plays silent 720p at 30 fps')
-    mode.add_argument('--hyperlapse', action='store_true', help='Main 1080p 4x gyro time-lapse without audio')
+    mode.add_argument('--hyperlapse', action='store_const', const='x4', help='Silent 1080p 4x time-lapse, with gyro on main')
+    mode.add_argument('--speed', dest='hyperlapse', choices=('x8', 'x16', 'x32', 'x64'), help='The same, faster')
     mode.add_argument('--auto-hyperlapse', dest='hyperlapse', action='store_const', const='auto',
                       help='Main silent 1080p time-lapse with motion-based speed')
     mode.add_argument('--night-hyperlapse', dest='hyperlapse', action='store_const', const='night',
@@ -45,8 +46,8 @@ if __name__ == '__main__':
     elif args.height is None:
         args.height = 1080
     if (args.stabilize or args.hyperlapse) and (args.recover or args.height != 1080 or args.camera not in
-                                                (('main', 'wide') if args.stabilize else ('main',))):
-        parser.error('This mode requires a new main 1080p capture, or ultra-wide with --stabilize')
+                                                (('main', 'wide') if args.stabilize else ('main', 'wide', 'front'))):
+        parser.error('This mode requires a new 1080p capture of a camera that has it')
     if args.recover:
         recover(args.recover, args.output)
         raise SystemExit(0)

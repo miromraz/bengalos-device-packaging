@@ -1,5 +1,6 @@
 """Small single-pipeline runner for BengalOS images without gst-launch or GI."""
 import ctypes as c
+import itertools
 import sys
 import time
 
@@ -76,8 +77,24 @@ def shutter(pipe, bind, shots):
     return sink, check
 
 
+def thin(pipe, bind, every):
+    """Only every n-th picture gets to the encoder. Keep the answer until the pipeline is gone."""
+    ptr, count = c.c_void_p, itertools.count()
+
+    @c.CFUNCTYPE(c.c_int, ptr, ptr, ptr)
+    def choose(*_):
+        return next(count) % every == 0         # GST_PAD_PROBE_OK or _DROP
+
+    encoder = bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'encoder')
+    pad = bind('element_get_static_pad', ptr, ptr, c.c_char_p)(encoder, b'sink')
+    bind('pad_add_probe', c.c_ulong, ptr, c.c_int, ptr, ptr, ptr)(pad, 16, c.cast(choose, ptr), None, None)     # every buffer
+    for thing in pad, encoder:
+        bind('object_unref', None, ptr)(thing)
+    return choose
+
+
 def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
-        frame_bytes=288 * 512 * 3, shots=None, allow_eos=False):
+        frame_bytes=288 * 512 * 3, shots=None, allow_eos=False, every=1):
     """Return False if cancelled before startup, otherwise wait for EOS."""
     if stop is not None and stop.is_set():
         return False
@@ -104,6 +121,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         if err or not pipe:
             raise RuntimeError(err.contents.message.decode() if err else 'empty pipeline')
         voice = microphone.Voice(pipe, bind)
+        choose = every > 1 and thin(pipe, bind, every)      # noqa: F841
         bus = bind('element_get_bus', ptr, ptr)(pipe)
         if direct:
             on_frame.attach(pipe)

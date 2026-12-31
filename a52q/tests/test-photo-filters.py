@@ -104,6 +104,26 @@ with tempfile.TemporaryDirectory() as folder:
     grey.write_bytes(b'\xff' * (w * h) + b'\x80' * (w * h // 2))
     filters.Food(warmth=8).apply_nv12(grey, w, h)
     assert set(grey.read_bytes()[::997]) <= {254, 255, 127, 128, 129}
+    # Focus by hand: edges are green, whatever colour they had
+    light = [[random.randrange(80, 200) for _ in range(W // 3)] for _ in range(H // 3)]
+    light = [[light[y // 3][x // 3] for x in range(W)] for y in range(H)]
+    colours = bytes([140]) * (W * H // 2)
+
+    def edge(x, y, limit):
+        a, b, c = (light[y + n][x - 1:x + 2] for n in (-1, 0, 1))
+        return abs(a[2] + b[2] + c[2] - a[0] - b[0] - c[0]) + abs(sum(c) - sum(a)) > limit
+
+    for zoom, limit in ((1, 200), (3.55, 174)):
+        photo.write_bytes(b''.join(map(bytes, light)) + colours)
+        filters.Peaking(zoom).apply_nv12(photo, W, H)
+        out, marked = photo.read_bytes()[W * H:], 0
+        for y in range(H // 2):
+            for x in range(W // 2):
+                sharp = 1 <= x and 1 <= y < H // 2 - 1 and 2 * x < W - 9 and any(
+                    edge(2 * x + a, 2 * y + b, limit) for a in (-1, 0) for b in (0, 1))
+                marked += sharp
+                assert all(abs(c - (88 if sharp else colours[0])) <= 1 for c in out[y * W + 2 * x:][:2]), (x, y, sharp)
+        print(f'edges at {zoom} times: {marked} of {W * H // 4}')
     if Gtk.init_check():
         shown = [filters.Filter('Cool').show(bytes(picture), W, H, (0, W, W * H, W)) for _ in range(3)]
         load = Gdk.TextureDownloader.new(shown[1])

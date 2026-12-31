@@ -40,10 +40,13 @@ uniform float part;
 in vec2 at;
 out vec4 pixel;
 
-vec3 camera(vec2 at) {
-    float y = texture(luma, at).r;
-    vec2 c = texture(chroma, at).rg - 128. / 255.;
+vec3 colour(float y, vec2 c) {
+    c -= 128. / 255.;
     return clamp(vec3(y + 1.402 * c.y, y - .344136 * c.x - .714136 * c.y, y + 1.772 * c.x), 0., 1.);
+}
+
+vec3 camera(vec2 at) {
+    return colour(texture(luma, at).r, texture(chroma, at).rg);
 }
 
 void give(vec3 rgb) {
@@ -94,6 +97,26 @@ void main() {
     vec3 light = colours * (gain * (inverse(colours) * pow(rgb, vec3(2.2))));
     float white = smoothstep(.9, 1., min(rgb.r, min(rgb.g, rgb.b)));
     give(mix(pow(clamp(light, 0., 1.), vec3(1 / 2.2)), rgb, white));
+}'''
+# The stock camera's rule: a pair of columns, from an odd one on, and of rows is green if one of its four places is an edge.
+PEAKING = START + b'''
+uniform float limit;
+
+float light(ivec2 place) {
+    return texelFetch(luma, place, 0).r * 255.;
+}
+
+bool edge(ivec2 p) {
+    float a = light(p + ivec2(-1, -1)), b = light(p + ivec2(0, -1)), c = light(p + ivec2(1, -1)), d = light(p + ivec2(-1, 0)),
+          e = light(p + ivec2(1, 0)), f = light(p + ivec2(-1, 1)), g = light(p + ivec2(0, 1)), h = light(p + ivec2(1, 1));
+    return abs(c + e + h - a - d - f) + abs(f + g + h - a - b - c) > limit + .5;
+}
+
+void main() {
+    ivec2 cell = ivec2(at * vec2(textureSize(chroma, 0))) * 2;
+    bool sharp = cell.x >= 2 && cell.y >= 2 && all(lessThan(cell, textureSize(luma, 0) - ivec2(9, 2)))
+        && (edge(cell) || edge(cell + ivec2(-1, 0)) || edge(cell + ivec2(0, 1)) || edge(cell + ivec2(-1, 1)));
+    give(colour(texture(luma, at).r, sharp ? vec2(88. / 255.) : texture(chroma, at).rg));
 }'''
 # Red and blue, from cold to warm
 GAINS = ((.89, 1.16), (.93, 1.11), (.965, 1.06), (.995, 1.01), (1.005, 1.005), (1.045, .91), (1.075, .86), (1.11, .81), (1.15, .76))
@@ -381,6 +404,22 @@ class Food(Look):
             own.draw(target, w, h, FOOD, halves[0], part=part, **final)
         if self.blur:
             own.delete(*halves)
+
+
+class Peaking(Look):
+    """Marks the sharp edges, for the focus by hand. tone: Pro's tables for brightness and colour, which come first."""
+
+    def __init__(self, zoom=1, tone=None):
+        self.limit, self.tone = int(200 - 10 * (zoom - 1)), tone
+
+    def show(self, pixels, width, height, planes):
+        if self.tone:
+            pixels = pixels[:planes[2]].translate(self.tone[0]) + pixels[planes[2]:].translate(self.tone[1])
+        return super().show(pixels, width, height, planes)
+
+    def paint(self, own, parts, _width, _height, photo=False):
+        for part, target, w, h in parts:
+            own.draw(target, w, h, PEAKING, 0, part=part, limit=self.limit)
 
 
 class Film:

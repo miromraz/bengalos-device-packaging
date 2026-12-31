@@ -22,6 +22,11 @@ def hyperlapse_available():
     return available() and HELPER.with_name('hyperlapse-v1').is_file()
 
 
+def speeds_available():
+    """8x to 64x"""
+    return hyperlapse_available() and HELPER.with_name('hyperlapse-speeds-v1').is_file()
+
+
 def auto_available():
     return hyperlapse_available() and HELPER.with_name('hyperlapse-auto-v1').is_file()
 
@@ -111,11 +116,13 @@ def drive(child, view, seconds, on_frame, stop, hyperlapse=False, ahead=9):
         raise ValueError('Missing gyro recording results')
     inputs, crops, warps, count = map(int, report.groups())
     target = target_frames(seconds, on_frame, hyperlapse)
-    expected = (count + 3) // 4 if hyperlapse else count
+    expected = count
     if hyperlapse == 'auto':
         expected = selected_frames(data, count)
     elif hyperlapse == 'night':
         expected = night_frames(data, count)
+    elif hyperlapse:
+        expected = -(-count // int(hyperlapse[1:]))
     if hyperlapse:
         summary = f'hyperlapse {count} sources {expected} encoded'.encode()
         if summary not in data.splitlines() or any(abs(t - i / 30) > 1e-8 for i, t in enumerate(pts)):
@@ -136,7 +143,8 @@ def capture(raw, seconds, on_frame, stop, hyperlapse=False, camera='main'):
         fds = raw.fileno(), remote.fileno()
         mode = []
         if hyperlapse:
-            mode.append('--hyperlapse' if hyperlapse is True else f'--{hyperlapse}-hyperlapse')
+            mode.append('--hyperlapse' if hyperlapse == 'x4' else f'--hyperlapse={hyperlapse[1:]}' if hyperlapse[0] == 'x'
+                        else f'--{hyperlapse}-hyperlapse')
         with sp.Popen([sys.executable, '-IB', SUPER if camera == 'wide' else HELPER, str(target), *map(str, fds), *mode],
                       env=dict(os.environ, LIBCAMERA_CAMSS_FACE_DETECT='0'),
                       pass_fds=fds, stdin=sp.DEVNULL, stdout=sp.PIPE, start_new_session=True) as child:
@@ -150,7 +158,7 @@ def capture(raw, seconds, on_frame, stop, hyperlapse=False, camera='main'):
                         os.killpg(child.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-    if len(pts) < (8 if hyperlapse else 10):
+    if len(pts) < (2 if hyperlapse else 10):
         return False
     packets = json.loads(sp.check_output([
         'ffprobe', '-v', 'error', '-f', 'matroska', '-protocol_whitelist', 'file',

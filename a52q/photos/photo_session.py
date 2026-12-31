@@ -2,6 +2,7 @@
 """A live shot always needs a verified RAW. An unavailable auxiliary stream can keep previewing."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta
 import math
 import os
@@ -18,6 +19,8 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
+
+import pro
 
 HERE = Path(__file__).resolve().parent
 LIB = HERE / 'session'
@@ -176,6 +179,18 @@ class Session:
     def focus(self, spot):
         """Samsung's focus and exposure follow this point of the sensor's picture, None: they choose."""
         self.command('focus' + ''.join(f' {v:.4f}' for v in spot or ()))
+
+    def adjust(self, settings):
+        """Takes Pro's focus while the camera runs. False: something else has changed, that needs a restart."""
+        if not all(isinstance(s, pro.Shot) for s in (settings, self.settings)) or replace(self.settings, focus=settings.focus) != settings:
+            return False
+        self.settings = settings
+        if settings.focus is None:
+            self.command('set af-mode continuous')
+        else:
+            self.command('set af-mode manual')
+            self.command(f'set lens-position {settings.focus:g}')
+        return True
 
     def press(self, output, tone=None):
         with self.lock:

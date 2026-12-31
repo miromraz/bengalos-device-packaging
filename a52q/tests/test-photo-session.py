@@ -171,16 +171,20 @@ class Buttons(unittest.TestCase):
         """Front's flash: never, always, or in the dark"""
         import a52_photo as ui
 
-        for flash, advice, lit in (0, 'Flash', 0), (1, 'Flash', 1), (1, 'nothing', 0), (1, None, 0), (2, 'nothing', 1):
-            app = Mock(camera='front', capture_mode='photo', closing=False, mode='preview', scenes=None, scanning=None,
+        for flash, advice, lit, mode in ((0, 'Flash', 0, 'photo'), (1, 'Flash', 1, 'photo'), (1, 'nothing', 0, 'photo'), (1, None, 0, 'photo'),
+                                         (2, 'nothing', 1, 'photo'), (0, 'Flash', 1, 'night'), (2, 'nothing', 0, 'night')):
+            app = Mock(camera='front', capture_mode=mode, closing=False, mode='preview', scenes=None, scanning=None,
                        options=dict(flash=flash, heif=True))
             app.flash.side_effect = lambda: ui.Photo.flash(app)
+            app.lights_up.side_effect = lambda mode: ui.Photo.lights_up(app, mode)
             app.session.fallback, app.session.advice = False, advice
             app.white.get_visible.return_value = False
             with patch.object(ui, 'pictures', return_value=Path('folder')), patch.object(ui.GLib, 'timeout_add'):
                 ui.Photo.shoot(app)
             self.assertEqual((app.light.call_count, app.session.press.call_count), (lit, 1 - lit), (flash, advice))
-            if not lit:
+            if lit:
+                app.light.assert_called_with(True, mode == 'night')
+            elif mode == 'photo':
                 self.assertEqual(app.session.press.call_args[0][0].suffix, '.heic')
 
     def test_flower(self):

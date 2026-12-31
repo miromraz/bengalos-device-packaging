@@ -122,8 +122,12 @@ class Palm:
     def __init__(self, then):
         self.then, self.box = then, beauty.Box(ROOT, '/h/hand')
 
+    @property
+    def due(self):
+        return self.wanted and not self.busy and not self.off and time.monotonic() >= self.next
+
     def look(self, pixels, width, height, planes):
-        if self.wanted and not self.busy and not self.off and time.monotonic() >= self.next:
+        if self.due:
             self.busy, self.next = True, time.monotonic() + OFTEN
             threading.Thread(target=self.read, args=(pixels, width, height, planes), daemon=True).start()
 
@@ -135,7 +139,7 @@ class Palm:
             if palms:
                 self.then()
         except (OSError, struct.error) as error:
-            print('palm: selfies only with the button:', error, file=sys.stderr, flush=True)
+            print('palm: only with the button:', error, file=sys.stderr, flush=True)
             self.off = True
         finally:
             self.busy = False

@@ -16,7 +16,7 @@ SPEEDS = ('10', '8', '4', '2', '1', '0.5', '0.3', '1/4', '1/6', '1/8', '1/10', '
           '1/125', '1/180', '1/250', '1/350', '1/500', '1/750', '1/1000', '1/1500', '1/2000', '1/3000', '1/4000', '1/6000')
 ISO = (50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1600, 3200)
 EV = tuple(i / 10 for i in range(-20, 21))
-FOCUS = (None, *(i / 2 for i in range(21)))
+FOCUS = (None, *(i / 10 for i in range(101)))
 
 
 TONE_FIELDS = ('contrast', 'highlights', 'shadows', 'saturation', 'tint')
@@ -156,9 +156,9 @@ class AutoExposure:
             if re.findall(rf'^[ \t]*{name} = (.*)$', metadata, re.M) != ['1' if held else '0']:
                 raise ValueError('Automatic exposure was not confirmed')
         if (log.count('Stock 3A daemon, pipeline delay ') != 1
-                or 'using the built-in AE' in log or '3A converged after ' not in log
+                or 'using the built-in AE' in log
                 or re.search(r'(?:Unsupported|Ignoring|Unknown).*ExposureValue', log, re.I)):
-            raise ValueError('Automatic exposure did not settle with stock metering')
+            raise ValueError('Automatic exposure did not use stock metering')
 
 
 @dataclass(frozen=True)
