@@ -41,6 +41,8 @@ take: a Quick take for 3 s with Main, one with Front where the finger lets go, t
 extra: a start in the last mode, Front, and a photo with the extra shutter button after it was moved.
 palm: Front with an open palm in view, which has to take a selfie after 2 s, then with Show palm switched off, when nothing may happen
 for 4 s. A52_PORTRAIT is then a picture of a palm.
+voice: Main, then Front, with a word instead of the shutter button. A52_PORTRAIT is then the word, raw sound of 16 kHz that is
+mixed into the microphone's. Then a photo with the button and with Voice control off.
 ev: Main as it is, at -1 EV and as it is again, in steady light, where Auto HDR should take HDR photos.
 place: Main with location tags and the watermark. Needs Location switched on in the phone's settings. Says nothing about where it is.
 group: Front with a stand-in for the face detector that sees two people: a selfie with the switch off stays narrow, with it on
@@ -65,8 +67,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif|take|extra')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|dish|auto|palm|ev|place|gif|take|extra|voice')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -160,6 +162,16 @@ if tagged:
 extra = sys.argv[1] == 'extra'
 if extra:
     plan = [('front', 'photo')]
+says = sys.argv[1] == 'voice'
+if says:
+    # Nothing is played aloud: the word is mixed into what the microphone hears, once the file 'say' is there.
+    photo.voice.SOUND = 'sh', '-c', '"$@" | exec python3 -uc "$MIXER"', 'sh', *photo.voice.SOUND
+    os.environ['MIXER'] = """import array, os, sys
+word = open(os.environ['A52_PORTRAIT'], 'rb')
+while raw := sys.stdin.buffer.read(640):
+    said = word.read(640) if os.path.exists(os.environ['XDG_RUNTIME_DIR'] + '/say') else b''
+    sys.stdout.buffer.write(array.array('h', map(sum, zip(array.array('h', raw), array.array('h', said.ljust(640, bytes(1)))))).tobytes())"""
+    plan = [('main', 'photo'), ('front', 'photo'), ('main', 'photo')]
 hint = sys.argv[1] == 'hint'
 if hint:
     plan = [('main', 'photo'), ('main', 'night')]
@@ -709,6 +721,7 @@ def finish(new):
           f'longest preview gap {max(late, default=0):.2f} s, opened {opened}x', flush=True)
     results.append(good)
     shot = None
+    (tmp / 'say').unlink(missing_ok=True)
 
 
 def touch(step):
@@ -765,6 +778,8 @@ def drive():
                 app.editor.keys[len(results) == 0].emit('clicked')
             return True
         if shot:
+            if says and len(results) < 2 and files() == shot[1] and time.monotonic() - shot[0] < 6:
+                return True
             if 'asked' in base:
                 base['done'] = time.monotonic() - base.pop('asked')
             if app.pulled and time.monotonic() - shot[0] > 2 + taking:
@@ -969,7 +984,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':
@@ -1035,6 +1050,17 @@ def drive():
                 assert app.finder.level.place, 'the tilt sensor says nothing'
                 height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
                 shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)
+            if says and app.options['voice'] == (len(results) == 2):
+                app.option_keys['voice', len(results) < 2].set_active(True)
+                hold[0] = time.monotonic()
+                return True
+            if says and len(results) < 2:
+                assert app.voice.parts and all(part.poll() is None for part in app.voice.parts), 'nobody listens'
+                if base.get('said') != len(results):
+                    base['said'], shot = len(results), (time.monotonic(), files())
+                    (tmp / 'say').touch()
+                return True
+            assert not says or not app.voice.parts, 'still listening'
             shot = time.monotonic(), files()
             if len(results) in bursts and taking:
                 app.film(SimpleNamespace(set_state=lambda state: None))

@@ -15,6 +15,7 @@ import time
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
+gi.require_version('Graphene', '1.0')
 from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 import gst_run
@@ -36,6 +37,7 @@ if SESSION:
     import qr
     import scan
     import scene
+    import voice
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
 LENSES = {
@@ -204,7 +206,7 @@ class Photo(Gtk.Application):
         self.next_zoom = 1
         self.timer = 0
         self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, words='', pull='burst', flash=0, heif=False, filter=None, strength=10,
-                            nights=0, floating=False, at=[.86, .63], keep=False, last=None)
+                            nights=0, floating=False, at=[.86, .63], keep=False, last=None, voice=False)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
             self.used = None, 0
@@ -212,6 +214,7 @@ class Photo(Gtk.Application):
         self.gif = None         # a GIF or a Quick take that is being made
         self.locked = False     # a Quick take goes on without the finger
         self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if SESSION and (scene.ROOT / 'h/hand').is_file() else None
+        self.voice = voice.Voice(lambda: GLib.idle_add(self.told)) if SESSION and (voice.ROOT / 'h/voice').is_file() else None
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
         self.held = None
         self.dishes = scene.Dish(lambda *found: GLib.idle_add(self.show_dish, *found)) if SESSION and (scene.ROOT / 'h/food').is_file() else None
@@ -230,7 +233,7 @@ class Photo(Gtk.Application):
                                     mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
                                     words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst', heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
-                                    floating=stored.get('floating') is True, keep=stored.get('keep') is True, last=stored.get('last'),
+                                    floating=stored.get('floating') is True, voice=stored.get('voice') is True, keep=stored.get('keep') is True, last=stored.get('last'),
                                     at=[max(0, min(1, float(v))) for v, _ in zip(stored.get('at', self.options['at']), 'xy', strict=True)],
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
@@ -244,7 +247,7 @@ class Photo(Gtk.Application):
         if self.window:
             self.window.present()
             return
-        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)      # as on stock: a white one colours selfies
+        Gtk.Settings.get_default().set_property('gtk-interface-color-scheme', Gtk.InterfaceColorScheme.DARK)      # as on stock: a white one colours selfies
         self.window = Gtk.ApplicationWindow(application=self, title='A52 Photo')
         self.window.set_default_size(360, 640)
         self.window.connect('close-request', self.close)
@@ -415,7 +418,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -434,6 +437,7 @@ class Photo(Gtk.Application):
                 *([('scenes', 'Scene optimizer', (False, True), ['Off', 'On'])] if self.scenes else []),
                 ('group', 'Wide group selfie', (False, True), ['Off', 'On']),
                 *([('palm', 'Show palm', (False, True), ['Off', 'On'])] if self.palm else []),
+                *([('voice', 'Voice control', (False, True), ['Off', 'On'])] if self.voice else []),
                 ('mirror', 'Mirror selfies', (False, True), ['Off', 'On']),
                 ('hdr', 'Auto HDR', (False, True), ['Off', 'On']),
                 ('place', 'Location tags', (False, True), ['Off', 'On']),
@@ -498,7 +502,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -552,6 +556,8 @@ class Photo(Gtk.Application):
         self.pose()
         if name == 'mark':
             self.show_options()
+        if name == 'voice':
+            self.notice = 'Say ' + ', '.join(voice.WORDS[:-1]) + ' or ' + voice.WORDS[-1] if value else None
         if name == 'place' and self.session:
             self.where.run(value)
         if self.session and self.session.direct:
@@ -1020,6 +1026,11 @@ class Photo(Gtk.Application):
         if self.palm.wanted and self.mode == 'preview' and not self.timer and not self.closing and self.shutter.get_sensitive() and self.fresh():
             self.count(self.options['timer'] or 2)
 
+    def told(self):
+        """One of the words was said. As on stock it is the same as a tap on the shutter button."""
+        if self.options['voice'] and self.mode == 'preview' and not self.timer and self.capture_mode != 'panorama':
+            self.tap()
+
     def shoot(self):
         if self.mode == 'preview':
             self.capture_tone = self.look()
@@ -1318,6 +1329,8 @@ class Photo(Gtk.Application):
         if self.palm:
             self.palm.wanted = (live and self.options['palm'] and self.mode == 'preview' and not self.timer and self.camera == 'front'
                                 and self.capture_mode in ('photo', 'hdr', 'portrait', None))
+        if self.voice:
+            self.voice.want(bool(live and self.options['voice'] and self.mode in ('preview', 'processing') and not self.closing))
         if self.codes:
             self.codes.wanted = self.options['codes'] and searching
             if self.code_bar.get_visible() and (not self.codes.wanted or time.monotonic() > self.code_until):
