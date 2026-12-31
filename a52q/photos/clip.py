@@ -17,7 +17,7 @@ LIMIT = 3600            # seconds, and never more than the disk has
 PROGRAM = __file__
 STEPS = 128, 32         # what the encoder wants width and height to be a multiple of
 TURNS = {1: 0, 6: -90, 3: 180, 8: 90}       # Exif's word to degrees to the left
-SOUND = 'pulsesrc ! audio/x-raw,rate=48000,channels=2 ! queue max-size-time=3000000000 ! audioconvert ! voaacenc bitrate=128000 ! aacparse ! queue name=sound ! mux.'
+SOUND = 'pulsesrc ! audio/x-raw,format=S16LE,rate=48000,channels=2 ! queue name=microphone max-size-time=3000000000 ! audioconvert ! voaacenc bitrate=256000 ! aacparse ! queue name=sound ! mux.'
 ENCODER = 'v4l2h264enc extra-controls="controls,video_bitrate=13000000,video_gop_size=30"'
 
 

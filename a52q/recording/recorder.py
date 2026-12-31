@@ -27,8 +27,8 @@ CAMERAS = {
 }
 
 MAIN = '/base/soc@0/' + CAMERAS['main'][1]
-AUDIO = '''pulsesrc ! audio/x-raw,rate=48000,channels=2 ! queue max-size-time=3000000000 !
-        audioconvert ! voaacenc bitrate=128000 ! aacparse ! queue ! mux.'''
+AUDIO = '''pulsesrc ! audio/x-raw,format=S16LE,rate=48000,channels=2 ! queue name=microphone max-size-time=3000000000 !
+        audioconvert ! voaacenc bitrate=256000 ! aacparse ! queue ! mux.'''
 
 PREVIEW = '''queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true !
     video/x-raw,framerate=12/1 ! videoconvertscale !

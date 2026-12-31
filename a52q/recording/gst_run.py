@@ -3,6 +3,8 @@ import ctypes as c
 import sys
 import time
 
+import microphone
+
 
 class Error(c.Structure):
     _fields_ = [('domain', c.c_uint), ('code', c.c_int), ('message', c.c_char_p)]
@@ -93,7 +95,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
     state = bind('element_set_state', c.c_int, ptr, c.c_int)
     poll = bind('bus_timed_pop_filtered', ptr, ptr, c.c_uint64, c.c_uint)
     release = bind('object_unref', None, ptr)
-    bus = msg = sink = photo_sink = None
+    bus = msg = sink = photo_sink = voice = None
     debug = c.c_char_p()
     glib = c.CDLL("libglib-2.0.so.0")
     pipe = parse(description.encode(), c.byref(err))
@@ -101,6 +103,7 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         # A missing element can leave a non-null partial pipeline.
         if err or not pipe:
             raise RuntimeError(err.contents.message.decode() if err else 'empty pipeline')
+        voice = microphone.Voice(pipe, bind)
         bus = bind('element_get_bus', ptr, ptr)(pipe)
         if direct:
             on_frame.attach(pipe)
@@ -162,6 +165,8 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
         if pipe:
             state(pipe, 1)  # NULL
             release(pipe)
+        if voice:
+            voice.close()
         if photo_sink:
             release(photo_sink)
         if sink:
