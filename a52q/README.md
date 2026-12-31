@@ -368,6 +368,10 @@ Choose one of the stock camera’s filters beside the white balance and its stre
 
 [filters.py](photos/filters.py) changes each picture in the camera’s own buffer on the graphics chip before the encoder and the window get it. On 30 December this took 10 ms per picture. In the [window test](tests/test-video-filter.py) on Main and Front, all 517 and 515 pictures arrived at 30 per second while the filter changed four times.
 
+### Smoother skin in video
+
+The button with the person beside **HEVC** opens a slider from 0 to 8. As on the stock camera it starts at 0, Front and the back cameras keep their own level until you close the app, and it works where filters do. It can change while recording, and photos taken during the clip are smoothed too. [beauty.py](photos/beauty.py) hands each picture to Samsung’s own video library in the same closed box as [the photo settings](#jpeg-photos), before the encoder and the window get it. Its files are not included here, and without them the button is missing. On the phone a 1080p clip with it runs at 30 pictures a second on Main and Front, 17 ms for each picture. Tested with a painted portrait; a real face and a comparison with Samsung’s app remain open.
+
 ### Super Slow motion
 
 Choose **Super slow** in the size menu of the Main camera and open the camera. Hold the phone still and tap **Record** when something happens. The app keeps the 0.4 seconds after the tap at 240 pictures per second, with up to a second at normal speed before and after them. It then makes three pictures between any two of the slow part and saves a silent 720p clip of about 15 seconds, which shows the moment 32 times slower. This takes about as long as the clip. It needs good light, best daylight, because no picture can stay open for longer than 1/240 s.

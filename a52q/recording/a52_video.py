@@ -11,6 +11,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, GLib, Gtk
 
+import beauty
 import camera_view
 import filters
 import finder
@@ -49,7 +50,8 @@ class Video(Gtk.Application):
         self.shots = None
         self.photo_note = ''
         self.finder = self.direct = None
-        self.film = filters.Film()
+        self.film = beauty.Film()
+        self.smooth = {}        # by lens on the back or Front, as on the stock camera
         self.next_zoom = 1
 
     def do_activate(self):
@@ -107,6 +109,20 @@ class Video(Gtk.Application):
         formats = Gtk.Box(spacing=16, halign=Gtk.Align.CENTER)
         formats.append(self.hevc)
         formats.append(self.pro)
+        self.skin = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, beauty.STRONGEST, 1)
+        self.skin.update_property([Gtk.AccessibleProperty.LABEL], ['Smoother skin'])
+        self.skin.set_round_digits(0)
+        self.skin.set_draw_value(True)
+        self.skin.set_value_pos(Gtk.PositionType.RIGHT)
+        self.skin.set_size_request(220, 42)
+        self.skin.connect('value-changed', self.choose_skin)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        inner.append(Gtk.Label(label='Smoother skin'))
+        inner.append(self.skin)
+        self.face = Gtk.MenuButton(icon_name='avatar-default-symbolic', popover=Gtk.Popover(child=inner),
+                                   visible=(beauty.ROOT / 'system/vendor').is_dir())
+        self.face.update_property([Gtk.AccessibleProperty.LABEL], ['Smoother skin'])
+        formats.append(self.face)
         self.reset = Gtk.Button(label='Reset')
         self.reset.connect('clicked', self.reset_pro)
         formats.append(self.reset)
@@ -371,6 +387,10 @@ class Video(Gtk.Application):
         for widget in (self.balance_label, self.balance):
             widget.set_visible(main and len(self.presets) > 1)
         self.filter.set_sensitive(self.filterable)
+        self.face.set_sensitive(self.filterable)
+        level = self.smooth.get(self.lens == 'front', 0)
+        self.film.level = level if self.filterable else 0
+        self.skin.set_value(level)
         self.strength.set_visible(self.look() is not None)
         self.pro.set_visible(bool(PRO) and main)
         self.pro.set_sensitive(enabled and not (self.take.get_active() or self.gyro or self.fps))
@@ -432,6 +452,10 @@ class Video(Gtk.Application):
     def look(self):
         name = self.filter.get_selected()
         return filters.Filter(filters.names()[name - 1], self.strength.get_value()) if name and self.filterable else None
+
+    def choose_skin(self, *_):
+        self.smooth[self.lens == 'front'] = round(self.skin.get_value())
+        self.adjust()
 
     def adjust(self, *_):
         """Pro settings and filters work at once, also in a recording."""
@@ -582,7 +606,7 @@ class Video(Gtk.Application):
         return True
 
     def take_photo(self, *_):
-        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request(self.zoom_bar.zoom, self.look()):
+        if self.mode == 'recording' and self.first is not None and self.shots and self.shots.request(self.zoom_bar.zoom, self.film.photo()):
             self.shutter.set_sensitive(False)
             self.photo_note = 'Saving photo…'
 
@@ -732,7 +756,7 @@ class Video(Gtk.Application):
             def frame(data):
                 self.frame = data
 
-            if direct and self.filter.get_visible() and not isinstance(direct, super_slow.Moment):
+            if direct and (self.filter.get_visible() or self.face.get_visible()) and not isinstance(direct, super_slow.Moment):
                 self.film.open()
                 direct.work = self.film
             if isinstance(direct, super_slow.Moment):

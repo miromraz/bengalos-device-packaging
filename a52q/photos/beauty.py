@@ -1,20 +1,33 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The beauty engine of the stock camera app, in a closed box: for faces in the viewfinder and the photo."""
+"""The beauty engines of the stock camera app, in a closed box: for faces in the viewfinder, the photo and the video."""
 import ctypes
+import fcntl
 import mmap
 import os
 from pathlib import Path
 import select
+import struct
 import subprocess
 import sys
 
 import filters
-import portrait
 
+SYNC = 0x40086200       # DMA_BUF_IOCTL_SYNC
 ROOT = Path.home() / '.local/lib/a52-beauty/root'
 LEVELS = 'Smoothness', 'Skin tone', 'Jawline', 'Eyes'       # 0 to STRONGEST
 STRONGEST = 8
 STOCK = {'front': [2, 0, 0, 0], 'back': [0, 0, 0, 0]}       # the stock app's choice in Europe
+
+
+def sandbox(root, program, *numbers):
+    """The private programs run without network or devices."""
+    return ['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', root, '/', '--dev', '/dev',
+            '--proc', '/proc', '--clearenv', program, *map(str, numbers)]
+
+
+def change(root, program, fds, *numbers):
+    """Changes the photo in place."""
+    subprocess.run(sandbox(root, program, *fds, *numbers), pass_fds=fds, stdin=subprocess.DEVNULL, check=True, timeout=20)
 
 
 class Live:
@@ -26,7 +39,7 @@ class Live:
         os.truncate(self.file, size)
         self.map = mmap.mmap(self.file, size)
         self.pixels = (ctypes.c_char * size).from_buffer(self.map)
-        self.process = subprocess.Popen(portrait.sandbox(ROOT, '/h/beauty', self.file, width, height, *side), bufsize=0,
+        self.process = subprocess.Popen(sandbox(ROOT, '/h/beauty', self.file, width, height, *side), bufsize=0,
                                         pass_fds=(self.file,), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def __call__(self, levels, pixels):
@@ -34,6 +47,10 @@ class Live:
         if self.off:
             return pixels
         self.map[:] = pixels        # the ctypes array would copy byte by byte
+        return self.pixels if self.run(levels) else pixels
+
+    def run(self, levels):
+        """Changes the picture in 'map', false if that failed."""
         try:
             self.process.stdin.write(bytes(levels))
             if not select.select([self.process.stdout], [], [], 3)[0] or not self.process.stdout.read(1):
@@ -41,8 +58,7 @@ class Live:
         except OSError as error:
             print('beauty: viewfinder without it:', error, file=sys.stderr, flush=True)
             self.off = True
-            return pixels
-        return self.pixels
+        return not self.off
 
     def close(self):
         self.process.kill()
@@ -89,7 +105,57 @@ class Beauty(filters.Look):
         small = 2 if os.path.getsize(path) == width * height * 3 // 8 else 1    # in little light it gets its size later
         try:
             with open(path, 'r+b') as photo:
-                portrait.blur(ROOT, '/h/beauty', (photo.fileno(),), width // small, height // small, *self.side, *self.levels, self.iso)
+                change(ROOT, '/h/beauty', (photo.fileno(),), width // small, height // small, *self.side, *self.levels, self.iso)
+        except (OSError, subprocess.SubprocessError) as error:
+            print('beauty: photo without it:', error, file=sys.stderr, flush=True)
+        if self.then:
+            self.then.apply_nv12(path, width, height)
+
+
+class Film(filters.Film):
+    """Also smooths the skin in a video, before the filter. 'level' may be set at any time, 0 to STRONGEST."""
+    level, live = 0, None
+
+    def __call__(self, file, width, height, luma, luma_row, chroma, chroma_row):
+        if self.level and luma_row == chroma_row:
+            self.live = self.live or Live(luma_row, height)
+            size = luma_row * height
+            if not self.live.off:
+                try:
+                    fcntl.ioctl(file, SYNC, struct.pack('=Q', 3))       # start reading and writing
+                    with mmap.mmap(file, chroma + size // 2) as picture, memoryview(picture) as pixels:
+                        self.live.map[:size] = pixels[luma:luma + size]
+                        self.live.map[size:] = pixels[chroma:]
+                        if self.live.run([self.level]):
+                            pixels[luma:luma + size] = self.live.map[:size]
+                            pixels[chroma:] = self.live.map[size:]
+                    fcntl.ioctl(file, SYNC, struct.pack('=Q', 7))       # end
+                except (OSError, ValueError) as error:
+                    print('beauty: video without it:', error, file=sys.stderr, flush=True)
+                    self.live.off = True
+        super().__call__(file, width, height, luma, luma_row, chroma, chroma_row)
+
+    def clear(self):
+        if self.live:
+            self.live.close()
+        self.live = None
+        super().clear()
+
+    def photo(self):
+        """What changes a photo during the recording, or None"""
+        return Snap(self.level, self.look) if self.level else self.look
+
+
+class Snap:
+    """Smoother skin for a photo during a video, then the filter"""
+
+    def __init__(self, level, then):
+        self.level, self.then = level, then
+
+    def apply_nv12(self, path, width, height):
+        try:
+            with open(path, 'r+b') as photo:
+                change(ROOT, '/h/beauty', (photo.fileno(),), width, height, self.level)
         except (OSError, subprocess.SubprocessError) as error:
             print('beauty: photo without it:', error, file=sys.stderr, flush=True)
         if self.then:

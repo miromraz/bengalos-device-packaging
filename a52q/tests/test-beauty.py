@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Beauty of A52 Photo. Without arguments: the way of a picture through beauty.py, with a stand-in for the engine.
+Beauty of A52 Photo and A52 Video. Without arguments: the way of a picture through beauty.py, with a stand-in for the engine.
 test-beauty.py PICTURE: also the engine on the phone, with any upright picture of one face.
 """
 import os
@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 import gi
 gi.require_version('Gdk', '4.0')
@@ -19,7 +20,6 @@ from gi.repository import Gtk
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'photos'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'recording'))
 import beauty
-import portrait
 
 seen = []
 
@@ -63,7 +63,7 @@ b.show(bytes(48), W, H, (0, W, W * H, W))
 assert seen[3:5] == ['closed', (W, H, 0, 0)], seen[3:5]
 beauty.Live = live
 
-blur, portrait.blur = portrait.blur, lambda root, program, fds, *numbers: seen.append(numbers)
+change_photo, beauty.change = beauty.change, lambda root, program, fds, *numbers: seen.append(numbers)
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / 'still.bin'
     for size, inside in ((8, 8), (4, 4)):       # as large as the photo will be, or half of it
@@ -72,7 +72,47 @@ with tempfile.TemporaryDirectory() as tmp:
         b.iso = 400
         b.apply_nv12(path, 8, 8)
         assert seen == [(inside, inside, 0, 0, 2, 0, 1, 0, 400), (path, 8, 8)], seen
-portrait.blur = blur
+        seen.clear()
+        beauty.Snap(3, Next()).apply_nv12(path, size, size)
+        assert seen == [(size, size, 3), (path, size, size)], seen
+beauty.change = change_photo
+
+
+
+def video(film, picture, width, height, gap=0):
+    """One picture of a video in a buffer like the camera's, with room between the planes. Returns it changed."""
+    size, file = width * height, os.memfd_create('buffer')
+    try:
+        os.write(file, picture[:size] + bytes(gap) + picture[size:])
+        film(file, width, height, 0, width, size + gap, width)
+        done = os.pread(file, size * 2, 0)
+        assert done[size:size + gap] == bytes(gap)
+        return done[:size] + done[size + gap:]
+    finally:
+        os.close(file)
+
+
+class Room:
+    """In place of beauty.Live for a video: every byte plus the level"""
+    off = False
+
+    def __init__(self, *numbers):
+        self.map = bytearray(numbers[0] * numbers[1] * 3 // 2)
+
+    def run(self, levels):
+        self.map[:] = bytes(v + levels[0] for v in self.map)
+        return not self.off
+
+
+beauty.fcntl = SimpleNamespace(ioctl=lambda *_: 0)       # these are not the camera's buffers
+beauty.Live, film = Room, beauty.Film()
+plain = bytes(range(48))
+assert video(film, plain, W, H, 16) == plain and not film.live and film.photo() is None
+film.level = 3
+assert video(film, plain, W, H, 16) == bytes(v + 3 for v in plain) and film.photo().level == 3
+film.live.off = True
+assert video(film, plain, W, H, 16) == plain
+beauty.Live = live
 print('the way of a picture: ok')
 
 if Gtk.init_check():        # without a filter the window gets the picture as it is
@@ -137,4 +177,22 @@ if len(sys.argv) > 1:
     times = sorted(times[1:])
     print(f'viewfinder: {times[len(times) // 2]:.1f} ms, 95 % below {times[len(times) * 95 // 100]:.1f}, longest {times[-1]:.1f}')
     assert times[len(times) // 2] < 25
+    w, h, film, times = 1920, 1080, beauty.Film(), []
+    view = picture(w, h, True)
+    for film.level in (1, 4, 8):
+        for _ in range(40):
+            start = time.monotonic()
+            shown = video(film, view, w, h)
+            times.append((time.monotonic() - start) * 1e3)
+            time.sleep(max(0, 1 / 30 - time.monotonic() + start))
+        print(f'video, level {film.level}: {change(view, shown, w, h):.1f} % changed')
+        assert not film.live.off and shown != view
+    film.live.close()
+    times = sorted(times[1:])
+    print(f'video: {times[len(times) // 2]:.1f} ms with the test\'s own copies, 95 % below {times[len(times) * 95 // 100]:.1f}')
+    with tempfile.NamedTemporaryFile(dir=os.environ['XDG_RUNTIME_DIR']) as still:
+        still.write(view)
+        still.flush()
+        beauty.Snap(8, None).apply_nv12(still.name, w, h)
+        assert Path(still.name).read_bytes() != view
 print('PASS')

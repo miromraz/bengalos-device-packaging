@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 
+from beauty import change as blur, sandbox
 import photo_session
 
 ROOT = Path.home() / '.local/lib/a52-portrait/root'
@@ -254,17 +255,6 @@ def mark(pixels, width, height, spot):
         else:
             out[start:start + 6] = out[start + 2 * half * 3 - 3:start + 2 * half * 3 + 3] = b'\xff' * 6
     return bytes(out)
-
-
-def sandbox(root, program, *numbers):
-    """The private blur programs run without network or devices."""
-    return ['bwrap', '--die-with-parent', '--unshare-all', '--ro-bind', root, '/', '--dev', '/dev',
-            '--proc', '/proc', '--clearenv', program, *map(str, numbers)]
-
-
-def blur(root, program, fds, *numbers):
-    """Changes the photo in place."""
-    subprocess.run(sandbox(root, program, *fds, *numbers), pass_fds=fds, stdin=subprocess.DEVNULL, check=True, timeout=20)
 
 
 class Live:
