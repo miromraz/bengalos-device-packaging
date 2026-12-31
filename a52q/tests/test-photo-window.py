@@ -34,8 +34,8 @@ has to get 0.4 EV less.
 hands: Pro with nothing, the shutter, ISO and both by hand. What is by hand has to be in the photo, and in steady light the other two
 expose like the first, as far as the camera can.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
-group: Front with a stand-in for the face detector that sees two people: the first selfie has to be wide, a second one that was made
-narrow by hand stays narrow.
+group: Front with a stand-in for the face detector that sees two people: a selfie with the switch off stays narrow, with it on
+the next one has to be wide, a third one that was made narrow by hand stays narrow.
 hint: Main Photo in a dark room, which has to offer Night, then that mode through the button.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
@@ -140,7 +140,7 @@ if hint:
     plan = [('main', 'photo'), ('main', 'night')]
 group = sys.argv[1] == 'group'
 if group:
-    plan = [('front', 'photo')] * 2
+    plan = [('front', 'photo')] * 3
 
     class Two(socketserver.StreamRequestHandler):
         def handle(self):
@@ -173,6 +173,7 @@ photo.OPTIONS.unlink(missing_ok=True)
 if heif:
     photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": false, "heif": true}')
 app = photo.Photo()
+app.options['group'] = not group
 results, frames, started = [], [], [time.monotonic(), False]
 shot = None
 opened = 0
@@ -464,7 +465,10 @@ def finish(new):
         else:
             size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
                                             '-of', 'csv=p=0', output], text=True, timeout=12).strip()
-        good = (output.suffix == '.heic') == (heif and mode != 'hdr') and size == (shapes[len(results)][2] if shapes else ('4000,3000', '3264,2448')[len(results)] if group else FULL[lens] if full or lights and not mode else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+        wide = app.window.measure(photo.Gtk.Orientation.HORIZONTAL, -1).minimum
+        high = app.window.measure(photo.Gtk.Orientation.VERTICAL, app.window.get_width()).minimum
+        assert not app.window.get_width() or wide <= app.window.get_width() and high <= app.window.get_height(), (wide, high)
+        good = (output.suffix == '.heic') == (heif and mode != 'hdr') and size == (shapes[len(results)][2] if shapes else ('3264,2448', '4000,3000', '3264,2448')[len(results)] if group else FULL[lens] if full or lights and not mode else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
     if heif and good:
         size += f' {output.suffix}, {output.stat().st_size >> 10} KB'
     if full:
@@ -835,16 +839,26 @@ def drive():
             return True
         if group and app.mode == 'preview' and app.fresh() and app.camera == 'front':
             narrow = photo.photo_session.NARROW
-            if not results and app.zoom_bar.zoom == narrow:
-                hold[0] = time.monotonic()
-                return True             # must not last
-            if results and settled[0] != len(results):
-                assert app.zoom_bar.zoom == 1
+            if settled[0] != len(results):
                 settled[0] = len(results)
-                app.zoom_bar.set(narrow)
+                if not results:
+                    app.menu.get_ancestor(photo.Gtk.Popover).popup()
+                elif len(results) == 1:
+                    menu = app.menu.get_ancestor(photo.Gtk.Popover)
+                    size, room = [(widget.get_width(), widget.get_height()) for widget in (menu, app.window)]
+                    print('menu:', *size, 'window:', *room, 'all rows:', round(app.menu.get_vadjustment().get_upper()))
+                    assert all(200 < a <= b for a, b in zip(size, room))
+                    menu.popdown()
+                    app.option_keys['group', True].set_active(True)
+                else:
+                    assert app.zoom_bar.zoom == 1
+                    app.zoom_bar.set(narrow)
                 hold[0] = time.monotonic()
                 return True
-            assert app.zoom_bar.zoom == (narrow if results else 1)
+            if not results and app.session.group is not True or len(results) == 1 and app.zoom_bar.zoom == narrow:
+                hold[0] = time.monotonic()
+                return True             # must not last
+            assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
         if (zooms or full or group or flower or hands or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
             return True

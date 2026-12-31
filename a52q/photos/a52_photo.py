@@ -160,7 +160,7 @@ class Photo(Gtk.Application):
             self.finder.level = level.Level()
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, flash=0, heif=False, filter=None, strength=10,
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, flash=0, heif=False, filter=None, strength=10,
                             nights=0)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
@@ -178,7 +178,8 @@ class Photo(Gtk.Application):
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
                 self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
-                                    pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False, heif=stored.get('heif') is True,
+                                    pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False,
+                                    group=stored.get('group') is not False, heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
@@ -311,7 +312,7 @@ class Photo(Gtk.Application):
         self.white = Gtk.Box(visible=False)     # the flash of Front
         self.white.add_css_class('white')
         css = Gtk.CssProvider()
-        css.load_from_string('.white { background: white; }')
+        css.load_from_string('.white { background: white; } .narrow > button { padding-left: 8px; padding-right: 8px; }')
         Gtk.StyleContext.add_provider_for_display(self.window.get_display(), css, 600)
         over = Gtk.Overlay(child=box)
         self.code = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=22)
@@ -347,7 +348,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, flash, format, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, flash, format, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -364,10 +365,12 @@ class Photo(Gtk.Application):
                 ('codes', 'QR codes', (False, True), ['Off', 'On']),
                 *([('pages', 'Documents', (False, True, 'auto'), ['Off', 'On', 'Auto'])] if self.pages else []),
                 *([('scenes', 'Scene optimizer', (False, True), ['Off', 'On'])] if self.scenes else []),
+                ('group', 'Wide group selfie', (False, True), ['Off', 'On']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
                 ('heif', 'Format', (False, True), ['JPEG', 'HEIF'])):
             keys = Gtk.Box(homogeneous=True)
             keys.add_css_class('linked')
+            keys.add_css_class('narrow')
             for value, label in zip(values, labels):
                 key = Gtk.ToggleButton(label=label, active=value == self.options[name])
                 if keys.get_first_child():
@@ -413,13 +416,15 @@ class Photo(Gtk.Application):
             scale.connect('value-changed', self.choose_beauty)
             self.faces.append(scale)
             add(title, scale)
-        menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, flash, format, filter and beauty'])
+        self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, flash, format, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
     def show_options(self, *_):
         """The LED is on the back. Front has the white screen, which cannot tell yet when it is dark enough."""
+        self.menu.set_max_content_height(max(200, self.window.get_height() - 120))
         lens, mode = CHOICES[self.lens.get_selected()][1:]
         for scale, level in zip(self.faces, self.options['front' if lens == 'front' else 'back'] if self.faces else ()):
             scale.handler_block_by_func(self.choose_beauty)
@@ -1132,7 +1137,7 @@ class Photo(Gtk.Application):
         self.offer(self.session.advice if back and live and not self.timer else None)
         if back and live and self.scenes:
             self.expose(self.optimizes() and self.scenes.scene == scene.FLOWER and self.session.advice != 'Night')
-        if live and self.session.group is True and self.mode == 'preview':
+        if live and self.options['group'] and self.session.group is True and self.mode == 'preview':
             # As on stock: a selfie of two or more gets wide, once. After that the angle is up to the user.
             self.session.group = 'done'
             if self.camera == 'front' and self.zoom_bar.zoom == photo_session.NARROW:
