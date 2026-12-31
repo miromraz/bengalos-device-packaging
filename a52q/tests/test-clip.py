@@ -51,6 +51,12 @@ with tempfile.TemporaryDirectory() as folder:
         assert abs(red - 135) < 12 and abs(blue - 58) < 12, (red, blue)
         if corner:
             assert [(x, y) for x in (0, 1) for y in (0, 1) if min(spot(x * wide + 20, y * high + 20)) > 180] == [corner]
+    # Three pictures in each time of a file, as after a wait
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=d=1:r=30', '-c:v', 'libx264', '-bf', '0', '-bsf:v', 'setts=ts=floor(N/3)*100:time_base=1/1000',
+                    f'{folder}/same.mkv'], check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-copyts', '-i', f'{folder}/same.mkv', '-c', 'copy', '-bsf:v', clip.APART, f'{folder}/apart.mp4'], check=True)
+    times = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', f'{folder}/apart.mp4'], text=True).split()
+    assert len(set(times)) == 30, times
     empty = clip.Clip(Path(folder) / 'none.mp4', (1440, 1080), 1, False)
     assert empty.finish() is None and not (Path(folder) / 'none.mp4').exists()
 print('ok')

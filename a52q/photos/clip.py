@@ -19,6 +19,8 @@ STEPS = 128, 32         # what the encoder wants width and height to be a multip
 TURNS = {1: 0, 6: -90, 3: 180, 8: 90}       # Exif's word to degrees to the left
 SOUND = 'pulsesrc ! audio/x-raw,format=S16LE,rate=48000,channels=2 ! queue name=microphone max-size-time=3000000000 ! audioconvert ! voaacenc bitrate=256000 ! aacparse ! queue name=sound ! mux.'
 ENCODER = 'v4l2h264enc extra-controls="controls,video_bitrate=13000000,video_gop_size=30"'
+# Pictures that waited for the recorder can come in the same millisecond, which MP4 does not take.
+APART = r'setts=ts=if(eq(N\,0)\,TS\,max(TS\,PREV_OUTDTS+1))'
 
 
 def pipeline(w, h, target):
@@ -138,7 +140,7 @@ class Clip:
                                         '-of', 'csv=p=0', capture], capture_output=True, text=True, timeout=20, check=True).stdout.strip(',\n ')
                 subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', '-display_rotation:v:0', str(TURNS[self.orientation]),
                                 '-i', capture, '-ss', first, '-c', 'copy', '-bsf:v', f'h264_metadata=crop_right={self.size[0] - self.part[0]}:crop_bottom='
-                                f'{self.size[1] - self.part[1]}:video_full_range_flag=1:matrix_coefficients=6:transfer_characteristics=13:colour_primaries=1', '-color_range:v', 'pc', '-colorspace:v', 'smpte170m',
+                                f'{self.size[1] - self.part[1]}:video_full_range_flag=1:matrix_coefficients=6:transfer_characteristics=13:colour_primaries=1,{APART}', '-color_range:v', 'pc', '-colorspace:v', 'smpte170m',
                                 '-color_trc:v', 'iec61966-2-1', '-color_primaries:v', 'bt709', '-movflags', '+faststart', *self.tags, clip],
                                timeout=120, check=True)
                 with open(clip, 'rb') as done:
