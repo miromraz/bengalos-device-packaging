@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as folder:
                 part = (w / zoom, w / zoom * to[1] / to[0]) if to else (w, h)
                 up = part[::-1] if orientation in (6, 8) else part
                 away = turn((w - part[0]) / 2, (h - part[1]) / 2)
-                spots = [turn(i % w, i // w) for i in range(w * h) if data[i] > 180]
+                spots = [turn(i % w, i // w) for i in range(w * h) if data[i] > (180 if min(part) > 360 else 130)]        # letters of 5 pixels are pale
                 left, top = min(turn(0, 0)[0], turn(w - 1, h - 1)[0]), 0
                 # inside the part that is kept, in upright pixels
                 x0, y0 = ((h if orientation in (6, 8) else w) - up[0]) / 2, ((w if orientation in (6, 8) else h) - up[1]) / 2
