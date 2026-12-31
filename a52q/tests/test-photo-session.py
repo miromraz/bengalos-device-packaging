@@ -30,7 +30,7 @@ class Buttons(unittest.TestCase):
     def test_press_switch_close(self):
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scenes=None, scanning=None, options=dict(timer=2, flash=0))
+        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scenes=None, scanning=None, options=dict(timer=2, flash=0, heif=False))
         app.shoot.side_effect = lambda: ui.Photo.shoot(app)
         app.cancel.side_effect = lambda: ui.Photo.cancel(app)
         app.session.fallback = False
@@ -100,6 +100,53 @@ class Buttons(unittest.TestCase):
             app.halt.assert_called_once_with('shutter', 'Hold still…')
             app.session.press.assert_not_called()
 
+    def test_white_screen(self):
+        """Front's flash: never, always, or in the dark"""
+        import a52_photo as ui
+
+        for flash, advice, lit in (0, 'Flash', 0), (1, 'Flash', 1), (1, 'nothing', 0), (1, None, 0), (2, 'nothing', 1):
+            app = Mock(camera='front', capture_mode='photo', closing=False, mode='preview', scenes=None, scanning=None,
+                       options=dict(flash=flash, heif=True))
+            app.flash.side_effect = lambda: ui.Photo.flash(app)
+            app.session.fallback, app.session.advice = False, advice
+            app.white.get_visible.return_value = False
+            with patch.object(ui, 'pictures', return_value=Path('folder')), patch.object(ui.GLib, 'timeout_add'):
+                ui.Photo.shoot(app)
+            self.assertEqual((app.light.call_count, app.session.press.call_count), (lit, 1 - lit), (flash, advice))
+            if not lit:
+                self.assertEqual(app.session.press.call_args[0][0].suffix, '.heic')
+
+    def test_hints(self):
+        """Macro only from Main, Night from Main and Ultra-wide and only in three viewfinders until it is used"""
+        import a52_photo as ui
+
+        app = Mock(camera='main', hint=None, counted=False, options=dict(nights=1), mode='preview')
+        app.scan_key.get_visible.return_value = app.editor.get_visible.return_value = False
+        app.keep_options.side_effect = app.options.update
+
+        def offer(advice):
+            ui.Photo.offer(app, advice)
+            return app.hint
+        with patch.object(ui, 'CHOICES', (('', 'main', 'photo'), ('', 'main', 'night'), ('', 'wide', 'night'), ('', 'macro', None))):
+            self.assertEqual([offer(None), offer('Macro'), offer('nothing')], [None, ('macro', None), None])
+            self.assertEqual([offer('Night'), offer(None), offer('Night')], [('main', 'night'), None, ('main', 'night')])
+            self.assertEqual(app.options['nights'], 2)
+            app.hint_key.set_label.assert_called_with('Use Night mode')
+            app.scan_key.get_visible.return_value = True
+            self.assertIsNone(offer('Night'))
+            app.scan_key.get_visible.return_value = app.counted = False
+            app.camera = 'wide'
+            self.assertEqual([offer('Macro'), offer('Night')], [None, ('wide', 'night')])
+            app.counted = False
+            self.assertIsNone(offer('Night'))       # the fourth viewfinder
+            app.camera, app.options['nights'] = 'front', 0
+            self.assertEqual([offer('Macro'), offer('Night')], [None, None])
+            app.camera = 'wide'
+            offer('Night')
+            ui.Photo.take_hint(app)
+            app.lens.set_selected.assert_called_once_with(2)
+            self.assertEqual(app.options['nights'], 0)
+
 
 class Capture(unittest.TestCase):
     def setUp(self):
@@ -139,6 +186,19 @@ class Capture(unittest.TestCase):
             return
         self.assertTrue(self.session.press(self.output))
         return struct.unpack('=Q', self.camera.recv(8))[0]
+
+    def test_advice(self):
+        self.task = self.runner.submit(self.session.loop, self.pipe, self.log, self.frames.append,
+                                       self.stop, self.worker)
+        for text, advice in (('[1] INFO IPACamss camss.cpp:9 Stock suggests Night\n', 'Night'),
+                             ('other\nStock sees a group\nStock suggests Macro\nStock suggests nothing\n', 'nothing')):
+            self.log.write(text.encode())
+            self.log.flush()
+            deadline = time.monotonic() + 5
+            while self.session.advice != advice and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertEqual((self.session.advice, self.session.group), (advice, advice == 'nothing'))
+        self.drain()
 
     def reply(self, stamp, log, times=1, first=None, gain=2):
         self.log.write(log.encode())
@@ -270,7 +330,7 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         def pause(*args):
             blocked.set()
             release.wait(3)
-            original(*args)
+            return original(*args)
 
         self.session.core['publish'] = pause
         self.reply(stamp, fixtures['THREE'])

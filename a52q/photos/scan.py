@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 Documents, as in the stock camera app: a page in the viewfinder gets an outline and a Scan button, its corners can be
-corrected in the photo, and then it is cut out and straightened. Samsung's own libraries do both in a closed box.
+corrected in the photo, and then it is cut out and straightened. Its text can be read too. Samsung's own libraries do all
+of it in a closed box.
 """
 import math
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -26,6 +28,7 @@ VIEW, PHOTO, STRAIGHTEN = range(3)      # what docscan.c is asked for
 FOUND, MISSED = .3, 1          # seconds until the next look, which keeps a fast core busy for half a second
 SIDE = 1440                             # enough of a photo to see its page and corners
 STILL, STEADY = 2, 20           # seconds and pixels: how long the page has to stay in place to be scanned by itself
+HINT = 'Drag the corners to adjust the scan area'
 WHOLE = [(.05, .05), (.95, .05), (.95, .95), (.05, .95)]
 
 
@@ -145,7 +148,13 @@ class Editor(Gtk.Box):
         drag.connect('drag-begin', self.grab)
         drag.connect('drag-update', self.drag)
         self.view.add_controller(drag)
-        self.text = Gtk.Label(label='Drag the corners to adjust the scan area')
+        self.words = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                  top_margin=12, bottom_margin=12, left_margin=12, right_margin=12)
+        self.page = Gtk.ScrolledWindow(child=self.words, vexpand=True, visible=False)
+        self.text = Gtk.Label(label=HINT)
+        self.reader = Gtk.Button(label='Extract text', halign=Gtk.Align.CENTER, visible=(ROOT / 'h/ocr').is_file())
+        self.reader.set_size_request(140, 48)
+        self.reader.connect('clicked', self.read)
         keys = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER, margin_bottom=20)
         self.keys = []
         for label, call in (('Cancel', self.cancel), ('Save scan', self.save)):
@@ -154,8 +163,9 @@ class Editor(Gtk.Box):
             key.connect('clicked', call)
             keys.append(key)
             self.keys.append(key)
-        self.keys[1].add_css_class('suggested-action')
-        for widget in (self.view, self.text, keys):
+        self.keys[-1].add_css_class('suggested-action')
+        self.keys.append(self.reader)
+        for widget in (self.view, self.page, self.text, self.reader, keys):
             self.append(widget)
 
     def place(self, x, y):
@@ -180,6 +190,7 @@ class Editor(Gtk.Box):
         """photo: a hidden file only for this, deleted at the end. corners: from the viewfinder, for a page that is not found again."""
         self.photo, self.sheet = photo, None
         self.view.set_paintable(None)
+        self.show_words(None)
         self.set_visible(True)
         self.busy('Looking for the page…')
         threading.Thread(target=self.load, args=(photo, corners), daemon=True).start()
@@ -211,12 +222,48 @@ class Editor(Gtk.Box):
             return
         self.sheet = sheet
         self.view.set_paintable(sheet)
-        self.text.set_text('Drag the corners to adjust the scan area')
+        self.ready(HINT)
+
+    def ready(self, text):
+        self.text.set_text(text)
         for key in self.keys:
             key.set_sensitive(True)
 
+    def show_words(self, words):
+        """The text of the page in place of the page, or the page again"""
+        self.words.get_buffer().set_text(words or '')
+        self.page.set_visible(bool(words))
+        self.view.set_visible(not words)
+        self.reader.set_label('Copy text' if words else 'Extract text')
+
+    def read(self, *_):
+        if self.page.get_visible():
+            text = self.words.get_buffer()
+            self.get_clipboard().set(text.get_text(*text.get_bounds(), False))
+            self.text.set_text('Text copied')
+        else:
+            self.busy('Reading…')
+            threading.Thread(target=self.extract, args=(self.photo, list(self.sheet.corners)), daemon=True).start()
+
+    def extract(self, photo, corners):
+        words = ''
+        try:
+            words = text_of(cut(self.scanner, photo, corners)).strip()
+        except (OSError, ValueError, struct.error, subprocess.SubprocessError, GLib.Error) as error:
+            print('scan:', error, file=sys.stderr, flush=True)
+            self.scanner.close()
+        GLib.idle_add(self.extracted, words)
+
+    def extracted(self, words):
+        self.show_words(words)
+        self.ready('Touch and hold to select a part' if words else 'No text found')
+
     def cancel(self, *_):
-        self.finish(None)
+        if self.page.get_visible():
+            self.show_words(None)
+            self.text.set_text(HINT)
+        else:
+            self.finish(None)
 
     def save(self, *_):
         self.busy('Saving…')
@@ -240,14 +287,26 @@ class Editor(Gtk.Box):
         self.done(output)
 
 
-def straighten(scanner, photo, corners, output):
-    """Writes the page between these corners, with the photo's details, as large as in the photo."""
+def cut(scanner, photo, corners):
+    """The page between these corners, straightened, as large as in the photo"""
     whole = GdkPixbuf.Pixbuf.new_from_file(str(photo)).apply_embedded_orientation()
     width, height, pixels = scanner.look(STRAIGHTEN, whole.get_width(), whole.get_height(), rgb(whole), corners)
     if not width:
         raise ValueError('no page between these corners')
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes(pixels), GdkPixbuf.Colorspace.RGB, False, 8, width, height, width * 3)
+
+
+def text_of(page):
+    """What it says, a line for each line. As on stock, the reader knows English, German, Polish and others, but not Czech."""
+    asked = subprocess.run(beauty.sandbox(ROOT, '/h/ocr'), input=struct.pack('<2i', page.get_width(), page.get_height()) + rgb(page),
+                           stdout=subprocess.PIPE, check=True, timeout=120)
+    return asked.stdout.decode(errors='replace')
+
+
+def straighten(scanner, photo, corners, output):
+    """Writes the page between these corners with the photo's details."""
+    page = cut(scanner, photo, corners)
     part = output.with_name(output.name + '.part')
-    page = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes(pixels), GdkPixbuf.Colorspace.RGB, False, 8, width, height, width * 3)
     good, jpeg = page.save_to_bufferv('jpeg', ['quality'], ['100'])
     if not good:
         raise ValueError('no JPEG')

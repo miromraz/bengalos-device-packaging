@@ -141,6 +141,8 @@ class Session:
         self.channel = None
         self.details = {}
         self.history = ''
+        self.advice = None      # the mode that stock would suggest
+        self.group = False      # two faces or more for a while
         self.core = runpy.run_path(str(HERE / 'a52-photo'))
         self.pending = None
 
@@ -257,7 +259,7 @@ class Session:
                 # offset zero even when the sender left its fd at EOF.
                 (Path(tmp) / 'still.bin').symlink_to(f'/proc/self/fd/{raw.fileno()}')
                 details['validated'] = time.monotonic_ns()
-                self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
+                output = self.core['publish'](Path(tmp), stage, output, camera, w, h, orientation,
                                      exposure, iso, getattr(self.settings, 'ev', None), when, tone, details, raw.fileno(),
                                      details['zoom'], shape and picture_size(camera, mode, shape, details['zoom']), flash)
                 details['saved'] = time.monotonic_ns()
@@ -320,7 +322,7 @@ class Session:
         hello = False
         first_rgb = None
         unzoomed = 0
-        position = 0
+        position = heard = 0
         future = None
         last = time.monotonic()
         while True:
@@ -356,6 +358,12 @@ class Session:
                 if len(pixels) == SIZE:
                     shown = bytes(pixels)
                     pixels.clear()
+            if (size := os.fstat(log.fileno()).st_size) > heard:
+                news = os.pread(log.fileno(), size - heard, heard)
+                for word in re.findall(rb'Stock suggests (\w+)', news):
+                    self.advice = word.decode()
+                self.group = self.group or b'Stock sees a group' in news
+                heard = size
             if shown:
                 last = time.monotonic()
                 if first_rgb is None:

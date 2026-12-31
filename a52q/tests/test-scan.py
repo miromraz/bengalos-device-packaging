@@ -29,9 +29,15 @@ while head := into.read(44):
         out.write(struct.pack('<2i', r - l, b - t) + b''.join(data[(y * w + l) * 3:(y * w + r) * 3] for y in range(t, b)))
     out.flush()
 '''
+READER = '''
+import struct, sys
+w, h = struct.unpack('<2i', sys.stdin.buffer.read(8))
+assert len(sys.stdin.buffer.read()) == w * h * 3
+sys.stdout.buffer.write(f'{w} x {h}\\nStraße\\n'.encode())
+'''
 # As the real box: it may not end with the thread that asked first.
 beauty.sandbox = lambda root, program: [*(['bwrap', '--die-with-parent', '--dev-bind', '/', '/'] if shutil.which('bwrap') else []),
-                                        sys.executable, '-c', PROGRAM]
+                                        sys.executable, '-c', READER if program == '/h/ocr' else PROGRAM]
 
 
 def near(one, other):
@@ -86,7 +92,7 @@ def test_photo():
         jpeg = picture.save_to_bufferv('jpeg', [], [])[1]
         body = b'Exif\0\0II' + struct.pack('<HI', 42, 8) + struct.pack('<H', 1) + struct.pack('<HHIHH', 274, 3, 1, 6, 0) + bytes(4)
         photo.write_bytes(jpeg[:2] + b'\xff\xe1' + struct.pack('>H', len(body) + 2) + body + jpeg[2:])
-        loop, results = GLib.MainLoop(), []
+        loop, results, read = GLib.MainLoop(), [], []
         editor = scan.Editor(scan.Scanner(), lambda path: (results.append(path), loop.quit()))
         GLib.timeout_add_seconds(20, loop.quit)
 
@@ -95,6 +101,17 @@ def test_photo():
                 return True
             assert editor.sheet.size == (300, 400), 'not upright'
             assert near(editor.sheet.corners, [(.2, .1), (.8, .1), (.8, .7), (.2, .7)]), editor.sheet.corners
+            if not editor.keys[2].get_sensitive():
+                return True         # reads
+            if not read:
+                read.append(editor.keys[2].get_label())
+                editor.keys[2].emit('clicked')
+                return True
+            text = editor.words.get_buffer()
+            assert read == ['Extract text'] and editor.page.get_visible() and not editor.view.get_visible(), 'no text'
+            assert text.get_text(*text.get_bounds(), False) == '180 x 240\nStraße' and editor.keys[2].get_label() == 'Copy text'
+            editor.cancel()
+            assert editor.view.get_visible() and not editor.page.get_visible() and editor.get_visible(), 'not back at the page'
             editor.save()
             return False
 

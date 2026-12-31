@@ -98,7 +98,7 @@ class ToneTest(unittest.TestCase):
                     self.assertEqual(image.getexif().get_ifd(34665)[34855], 400)
                     for a, b in zip(preview[:3], image.getpixel((40, 40))):
                         self.assertLessEqual(abs(a - b), 3)
-                (self.folder / 'frame.jpg').unlink()
+                (self.folder / 'frame').unlink()
 
 
 if __name__ == '__main__':

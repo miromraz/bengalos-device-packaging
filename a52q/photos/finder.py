@@ -143,9 +143,10 @@ class Finder(GObject.Object, Gdk.Paintable):
     """
     Upright picture. Front is mirrored. 'spot' is the touched point, 0 to 1 from the top left.
     size: the part of the sensor's picture that counts, in the middle and from row 'top' on. grid: lines at the thirds.
+    level: draws the level that comes with them.
     circle: the sharp part of Food, middle and diameter in units of the width. page: the corners of a document.
     """
-    top, grid, circle, page = 0, False, None, None
+    top, grid, level, circle, page = 0, False, None, None, None
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
@@ -204,6 +205,8 @@ class Finder(GObject.Object, Gdk.Paintable):
             for third in (1, 2):
                 snapshot.append_color(colour, Graphene.Rect().init(third * width / 3, 0, 1, height))
                 snapshot.append_color(colour, Graphene.Rect().init(0, third * height / 3, width, 1))
+            if self.level:
+                self.level.draw(snapshot, width, height, self.mirror)
         if self.circle:
             x, y, side = (v * width for v in self.circle)
             mark = Gsk.RoundedRect()

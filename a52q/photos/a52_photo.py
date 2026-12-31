@@ -25,6 +25,7 @@ if SESSION:
     import beauty
     import filters
     import finder
+    import level
     import my_filter
     import photo_session
     import portrait
@@ -155,9 +156,12 @@ class Photo(Gtk.Application):
         self.last = None
         self.spot = self.point = None
         self.finder = finder.Finder() if SESSION else None
+        if SESSION:
+            self.finder.level = level.Level()
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, flash=0, filter=None, strength=10)
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, flash=0, heif=False, filter=None, strength=10,
+                            nights=0)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
             self.used = None, 0
@@ -172,8 +176,8 @@ class Photo(Gtk.Application):
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
                 self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
-                                    pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False,
-                                    flash=max(0, min(2, int(stored.get('flash', 0)))),
+                                    pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False, heif=stored.get('heif') is True,
+                                    flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
                                     filter=stored['filter'] if stored.get('filter') in filters.names() else None,
                                     strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
                 if self.beauty:
@@ -329,7 +333,12 @@ class Photo(Gtk.Application):
         self.scan_key.connect('clicked', self.take_page)
         self.scanning, self.steady, self.waits = None, scan.Steady(), None
         found = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=8)
-        for widget in (self.code_bar, self.scan_key):
+        self.hint_key = Gtk.Button(halign=Gtk.Align.CENTER, visible=False)
+        self.hint_key.add_css_class('osd')
+        self.hint_key.set_size_request(160, 44)
+        self.hint_key.connect('clicked', self.take_hint)
+        self.hint, self.counted = None, False
+        for widget in (self.code_bar, self.scan_key, self.hint_key):
             found.append(widget)
         over.add_overlay(found)
         over.add_overlay(self.white)
@@ -341,7 +350,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, flash, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, flash, format, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -358,7 +367,8 @@ class Photo(Gtk.Application):
                 ('codes', 'QR codes', (False, True), ['Off', 'On']),
                 *([('pages', 'Documents', (False, True, 'auto'), ['Off', 'On', 'Auto'])] if self.pages else []),
                 *([('scenes', 'Scene optimizer', (False, True), ['Off', 'On'])] if self.scenes else []),
-                ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On'])):
+                ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
+                ('heif', 'Format', (False, True), ['JPEG', 'HEIF'])):
             keys = Gtk.Box(homogeneous=True)
             keys.add_css_class('linked')
             for value, label in zip(values, labels):
@@ -407,7 +417,7 @@ class Photo(Gtk.Application):
             self.faces.append(scale)
             add(title, scale)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=grid))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, flash, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, flash, format, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -421,16 +431,16 @@ class Photo(Gtk.Application):
             scale.set_sensitive((lens, mode) in BEAUTY)
         for value in (0, 1, 2):
             self.option_keys['flash', value].set_sensitive(
-                self.lights_up(mode) and lens in ('main', 'front') and (lens == 'main' or value != 1))
+                self.lights_up(mode) and lens in ('main', 'front'))
 
     def lights_up(self, mode):
-        """In Pro the 3A library measures the flash, so exposure and white balance have to be automatic."""
-        return mode in ('photo', None) or mode == 'pro' and self.auto_shutter() and not self.temps[self.pickers[3][0].get_selected()]
+        """In Pro the 3A library measures the flash, so exposure has to be automatic."""
+        return mode in ('photo', None) or mode == 'pro' and self.auto_shutter()
 
     def flash(self):
         """The flash setting where it counts: 1 if it is dark, 2 always"""
         wanted = self.options['flash'] if self.lights_up(self.capture_mode) else 0
-        return wanted if self.camera == 'main' or self.camera == 'front' and wanted == 2 else 0
+        return wanted if self.camera in ('main', 'front') else 0
 
     def light(self, on):
         """The whole screen white and as bright as it gets, as Samsung's camera does for a selfie"""
@@ -547,6 +557,7 @@ class Photo(Gtk.Application):
         self.finder.size = round(w * scale), round(h * scale)
         self.finder.top = (1080 - self.finder.size[1]) // 2
         self.finder.grid = self.options['grid']
+        self.finder.level.run(self.finder.grid)
         self.finder.invalidate_size()
         self.show_food()
 
@@ -843,7 +854,8 @@ class Photo(Gtk.Application):
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
                 return
-            if self.camera == 'front' and self.flash() and not self.white.get_visible():
+            if (self.camera == 'front' and not self.white.get_visible()
+                    and (self.flash() == 2 or self.flash() and self.session.advice == 'Flash')):
                 self.mode = 'processing'
                 self.controls(False)
                 self.session.details = {}
@@ -855,6 +867,8 @@ class Photo(Gtk.Application):
                 self.capture_tone = scene.Tone(self.scenes.scene if self.optimizes() else 0, self.capture_tone)
             try:
                 output = destination(self.camera, self.capture_mode)
+                if self.options['heif'] and self.capture_mode in ('photo', None):       # only there, as on stock
+                    output = output.with_suffix('.heic')
                 if self.scanning:       # hidden until it is straightened
                     output = output.with_name('.' + destination('scan', None).name)
                 accepted = self.session.press(output, self.capture_tone)
@@ -912,6 +926,7 @@ class Photo(Gtk.Application):
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
         self.session = self.notice = self.spot = self.point = self.scanning = None
+        self.counted = False
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
@@ -1061,6 +1076,29 @@ class Photo(Gtk.Application):
             self.scanning = self.finder.page
             self.shoot()
 
+    def offer(self, advice):
+        """The stock app's 'Use Macro mode' and 'Use Night mode'. The second one stops after three viewfinders without a touch."""
+        hint = {'Macro': ('macro', None), 'Night': (self.camera, 'night')}.get(advice)
+        if (self.camera not in (('main',) if advice == 'Macro' else ('main', 'wide')) or hint not in [c[1:] for c in CHOICES]
+                or self.scan_key.get_visible() or self.pages and self.editor.get_visible()):
+            hint = None
+        if hint and advice == 'Night' and not self.counted:
+            if self.options['nights'] < 3:
+                self.counted = True
+                self.keep_options(dict(nights=self.options['nights'] + 1))
+            else:
+                hint = None
+        if hint != self.hint:
+            self.hint = hint
+            self.hint_key.set_label(f'Use {advice} mode' if hint else '')
+            self.hint_key.set_visible(hint is not None)
+
+    def take_hint(self, *_):
+        if self.hint and self.mode == 'preview':
+            if self.hint[1] == 'night':
+                self.keep_options(dict(nights=0))
+            self.lens.set_selected([c[1:] for c in CHOICES].index(self.hint))
+
     def scanned(self, output):
         """The end of the scan, with None if there is none"""
         if output:
@@ -1078,6 +1116,12 @@ class Photo(Gtk.Application):
                                  and (not self.scenes or self.scenes.off or self.scenes.scene == scene.TEXT))
             if self.finder.page and not self.pages.wanted:
                 self.show_page(None)
+        self.offer(self.session.advice if back and live and not self.timer else None)
+        if live and self.session.group is True and self.mode == 'preview':
+            # As on stock: a selfie of two or more gets wide, once. After that the angle is up to the user.
+            self.session.group = 'done'
+            if self.camera == 'front' and self.zoom_bar.zoom == photo_session.NARROW:
+                self.zoom_bar.set(1)
         if self.codes:
             self.codes.wanted = self.options['codes'] and searching
             if self.code_bar.get_visible() and (not self.codes.wanted or time.monotonic() > self.code_until):
@@ -1142,6 +1186,7 @@ class Photo(Gtk.Application):
         self.last = self.frame = None
         if self.finder:
             self.finder.texture = None
+            self.finder.level.run(False)
         if not text and not self.closing and self.window.is_active():
             if self.mode == 'switch':
                 self.open_preview()

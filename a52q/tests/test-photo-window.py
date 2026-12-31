@@ -17,9 +17,9 @@ filter: Main without a filter, in grey with full and half strength, Warm, Front 
 and the JPEG must have the same colours.
 food: Main Food without the blur, with it, then with the circle dragged to another place and made smaller, warm. The JPEG must have
 lost detail around the circle and not in it, and the colours of the viewfinder.
-flash: Main without flash, with it, automatic, then 64 MP with it, for a dark room. Says when the LED is on, how bright the photo is and
+flash: Main without flash, with it, automatic, 64 MP with it, then Pro with it and a white balance by hand, for a dark room. Says when the LED is on, how bright the photo is and
 how that goes along the sensor's lines: a step there is the edge of the flash. It lights the LED.
-selfie: Front without flash, then with the white screen. Needs the phone's own desktop with the screen on and a dark room.
+selfie: Front without flash, with the white screen, then with it because it is dark. Needs the phone's own desktop with the screen on and a dark room.
 beauty: Front as it starts, with the strongest smoothness, then Main without beauty and with it. A52_PORTRAIT, an upright picture of
 a face, goes to the engine instead of the camera's pictures. It must change in the viewfinder, at full speed, and in the photo.
 codes: Main with a QR code in view, once more with the search switched off, then Front, where there is none. A52_PORTRAIT is then a
@@ -28,6 +28,10 @@ page: Main with a sheet of paper in view: a scan, one that is cancelled, then a 
 then a picture of a sheet with its corners at PAGE. It also takes the place of the photo for the scan.
 scene: Main Photo with the scene optimizer, without it, then Main HDR. A52_PORTRAIT is then a picture of a cup and takes the place of
 the photo, too. The first has to be finished for a drink, the second only as HDR, the third as HDR.
+heif: HEIF chosen: Main, Front and Ultra-wide save such files of the full size, Main HDR still a JPEG, as on stock.
+group: Front with a stand-in for the face detector that sees two people: the first selfie has to be wide, a second one that was made
+narrow by hand stays narrow.
+hint: Main Photo in a dark room, which has to offer Night, then that mode through the button.
 front: Front Portrait, then Front. Without a face in view the first must say so and stay plain.
 A52_FACE, a file with an upright 360x480 RGB portrait, goes to the live blur instead of the camera's preview, for the rear
 followed by the rows of the depth camera. Its background must then change.
@@ -35,6 +39,8 @@ followed by the rows of the depth camera. Its background must then change.
 import math
 import os
 import re
+import socketserver
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -43,8 +49,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -107,15 +113,46 @@ if pages:
 scenes = sys.argv[1] == 'scene'
 if scenes:
     plan = [('main', 'photo')] * 2 + [('main', 'hdr')]
+heif = sys.argv[1] == 'heif'
+if heif:
+    plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('main', 'hdr')]
+hint = sys.argv[1] == 'hint'
+if hint:
+    plan = [('main', 'photo'), ('main', 'night')]
+group = sys.argv[1] == 'group'
+if group:
+    plan = [('front', 'photo')] * 2
+
+    class Two(socketserver.StreamRequestHandler):
+        def handle(self):
+            while head := self.rfile.read(52):
+                _, frame, w, h, _, *sensor = struct.unpack('<4s3Ii2I24x', head)
+                self.rfile.read(w * h)
+                people = [(x, 100, x + 400, 500) for x in (300, 1500)]
+                self.wfile.write(struct.pack('<4s3I496xI40i12B', b'A3D2', frame, 0, 1000, 2, *sum(people, ()), *[0] * 32, 90, 90, *[0] * 10))
+                self.wfile.flush()
+
+    detector = socketserver.ThreadingUnixStreamServer(str(tmp / 'a52-two-faces'), Two)
+    detector.daemon_threads = True
+    threading.Thread(target=detector.serve_forever, daemon=True).start()
+    run = photo.photo_session.Session.run
+
+    def seeing_two(self, *args):
+        environment = self.core['environment']
+        self.core = self.core | {'environment': lambda *a: (lambda env, *more: (env | {'LIBCAMERA_CAMSS_FACE_DETECT': str(tmp / 'a52-two-faces')}, *more))(*environment(*a))}
+        run(self, *args)
+    photo.photo_session.Session.run = seeing_two
 # 0: off, 1: if it is dark, 2: always
-lights = dict(flash=[0, 2, 1, 2, 2], selfie=[0, 2]).get(sys.argv[1], [])
+lights = dict(flash=[0, 2, 1, 2, 2], selfie=[0, 2, 1]).get(sys.argv[1], [])
 selfie = sys.argv[1] == 'selfie'
 if lights:
-    plan = [('front', 'photo')] * 2 if selfie else [('main', 'photo')] * 3 + [('main', None), ('main', 'pro')]
+    plan = [('front', 'photo')] * 3 if selfie else [('main', 'photo')] * 3 + [('main', None), ('main', 'pro')]
     LED = Path('/sys/class/leds/white:torch')
 index = {(lens, mode): i for i, (_, lens, mode) in enumerate(photo.CHOICES)}
 photo.OPTIONS = tmp / 'a52-photo-test.json'
 photo.OPTIONS.unlink(missing_ok=True)
+if heif:
+    photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": false, "heif": true}')
 app = photo.Photo()
 results, frames, started = [], [], [time.monotonic(), False]
 shot = None
@@ -351,7 +388,7 @@ def off(corners):
 
 
 def files():
-    return set(folder.glob('*.jpg'))
+    return {*folder.glob('*.jpg'), *folder.glob('*.heic')}
 
 
 def finish(new):
@@ -375,9 +412,16 @@ def finish(new):
         good, size = not new and app.notice == 'No document saved', f'cancelled, scanned by itself after {base["opened"] - shot[0]:.1f} s'
     elif good:
         output, = new
-        size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
-                                        '-of', 'csv=p=0', output], text=True, timeout=12).strip()
-        good = size == (shapes[len(results)][2] if shapes else FULL[lens] if full or lights and not mode else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+        if output.suffix == '.heic':        # GdkPixbuf turns it upright
+            from gi.repository import GdkPixbuf
+            seen = GdkPixbuf.Pixbuf.new_from_file(str(output))
+            size = f'{seen.get_height()},{seen.get_width()}'
+        else:
+            size = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height',
+                                            '-of', 'csv=p=0', output], text=True, timeout=12).strip()
+        good = (output.suffix == '.heic') == (heif and mode != 'hdr') and size == (shapes[len(results)][2] if shapes else ('4000,3000', '3264,2448')[len(results)] if group else FULL[lens] if full or lights and not mode else SIZE[mode] if lens == 'main' else OTHER[lens]) and output.stat().st_mode & 0o777 == 0o600
+    if heif and good:
+        size += f' {output.suffix}, {output.stat().st_size >> 10} KB'
     if full:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = good and rate >= 14 and not app.session.fallback
@@ -414,6 +458,8 @@ def finish(new):
         good = (len(new) == 1 and output.name.startswith('A52-scan-') and output.stat().st_mode & 0o777 == 0o600 and app.notice == 'Document saved'
                 and 2000 < w < 3000 and 2600 < h < 3600 and min(fields[x] for x in range(24)) > 100)
         size += f' {about}, corners off by {base["off"]:.3f}, page seen {base["seen"]:.1f} s after the choice, editor {base["ready"]:.1f} s, saved {base["done"]:.1f} s'
+        if 'words' in base:
+            size += f', read in {base["reads"]:.1f} s: {base["words"]!r}'
     if (codes or pages) and good:
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
         good = rate >= 14
@@ -557,9 +603,20 @@ def drive():
             upright()
         if shot and pages and len(results) < 2 and app.editor.get_visible():
             if app.editor.sheet and app.editor.keys[0].get_sensitive():
-                base['ready'], base['off'] = time.monotonic() - base['opened'], off(app.editor.sheet.corners)
-                base['asked'] = time.monotonic()
+                if 'reads' not in base:
+                    base['ready'] = time.monotonic() - base['opened']
+                base['off'], base['asked'] = off(app.editor.sheet.corners), time.monotonic()
                 assert base['off'] < .02, app.editor.sheet.corners
+                if not results and app.editor.reader.get_visible() and 'words' not in base:
+                    if not app.editor.page.get_visible():
+                        base['reads'] = time.monotonic()
+                        app.editor.keys[2].emit('clicked')
+                        return True
+                    text = app.editor.words.get_buffer()
+                    base['words'] = text.get_text(*text.get_bounds(), False)
+                    base['reads'] = time.monotonic() - base['reads']
+                    app.editor.keys[2].emit('clicked')
+                    assert app.editor.text.get_text() == 'Text copied'
                 app.editor.keys[len(results) == 0].emit('clicked')
             return True
         if shot:
@@ -682,13 +739,32 @@ def drive():
                 app.warmth.set_value(8)
             hold[0] = time.monotonic()
             return True
+        if group and app.mode == 'preview' and app.fresh() and app.camera == 'front':
+            narrow = photo.photo_session.NARROW
+            if not results and app.zoom_bar.zoom == narrow:
+                hold[0] = time.monotonic()
+                return True             # must not last
+            if results and settled[0] != len(results):
+                assert app.zoom_bar.zoom == 1
+                settled[0] = len(results)
+                app.zoom_bar.set(narrow)
+                hold[0] = time.monotonic()
+                return True
+            assert app.zoom_bar.zoom == (narrow if results else 1)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or shapes or looks or food or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or group or shapes or looks or food or smooth or codes or pages or scenes or lights) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (3 if full else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':
                 app.pickers[0][0].set_selected(len(photo.pro.SPEEDS))       # the flash needs automatic exposure
-            app.lens.set_selected(index[lens, mode])
+                app.pickers[3][0].set_selected(len(app.temps) - 1)          # and keeps a white balance set by hand
+            if hint and results:
+                if app.hint_key.get_visible():
+                    assert app.hint_key.get_label() == 'Use Night mode' and app.options['nights']
+                    app.hint_key.emit('clicked')
+                    assert app.lens.get_selected() == index[lens, mode] and not app.options['nights']
+            else:
+                app.lens.set_selected(index[lens, mode])
         elif app.mode == 'idle' and app.shutter.get_sensitive():
             assert opened < 20 and not app.status.get_text().startswith('Preview unavailable')
             opened += 1
@@ -719,6 +795,8 @@ def drive():
             places = [tuple(menu.query_child(widget))[:2] for widget in menu]
             assert len(set(places)) == len(places), 'two choices in one row of the menu'
             if shapes:
+                print(f'level: line {app.finder.level.line}, disc {app.finder.level.disc}, sensor {app.finder.level.place}', flush=True)
+                assert app.finder.level.place, 'the tilt sensor says nothing'
                 height = round(90 * app.finder.size[0] / app.finder.size[1] / 2) * 2
                 shown[0] = drawn(app.finder.size, app.finder.top, height), drawn((1440, 1080), 0, height)
             shot = time.monotonic(), files()
