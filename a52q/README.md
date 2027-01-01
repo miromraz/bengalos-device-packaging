@@ -197,7 +197,7 @@ The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gn
 
 ## JPEG photos
 
-On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. The viewfinder runs whenever the app is in front, as in Samsung’s, and stops when it is not. For a single shot, choose a mode and tap **Take photo**. The viewfinder keeps running. Keep still until it moves again. In the 64 MP and 32 MP modes it stands still for about two seconds in good light. In less light the photo is a normal one, made larger, and the app says so. Samsung's camera does the same. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. The viewfinder runs whenever the app is in front, as in Samsung’s, and stops when it is not. For a single shot, choose a mode and tap **Take photo**. The viewfinder keeps running. Keep still until it moves again. In the 64 MP and 32 MP modes it stands still for about two seconds in good light. In less light the photo is a normal one, made larger, and the app says so. Samsung's camera does the same. Tap the small picture beside the button to open the saved JPEG in Loupe. The round button on the other side changes between the front and the back camera, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
 
 Two quick presses of the power key open the app, as on stock. [a52-camera-key](camera-key/a52-camera-key) does that, a small user service that reads only this key. Its udev rule goes to `/etc/udev/rules.d`, the unit to `~/.config/systemd/user`. On a locked phone the camera waits behind the lock screen.
 

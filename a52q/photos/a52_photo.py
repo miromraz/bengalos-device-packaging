@@ -16,7 +16,7 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
 gi.require_version('Graphene', '1.0')
-from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 import gst_run
 from media_review import Review, shutter_keys
@@ -166,6 +166,42 @@ def save(lens, mode=None, manual=None, tone=None, spot=None):
     return output
 
 
+class Last(Review):
+    """The last photo, small beside the shutter as on stock. A touch opens it."""
+    def __init__(self):
+        super().__init__('View photo', 'Loupe', 'org.gnome.Loupe.desktop')
+        self.small = Gtk.Image(pixel_size=56)
+        self.set_size_request(56, 56)
+        self.set_overflow(Gtk.Overflow.HIDDEN)
+        self.add_css_class('last')
+
+    def saved(self, path):
+        film = path.suffix == '.mp4'
+        self.viewer, self.desktop_id = ('Livi', 'org.sigxcpu.Livi.desktop') if film else ('Loupe', 'org.gnome.Loupe.desktop')
+        title = 'Play clip' if film else 'View photo'
+        self.set_tooltip_text(f'{title} in {self.viewer}')
+        self.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        self.set_icon_name('media-playback-start-symbolic' if film else 'image-x-generic-symbolic')
+        super().saved(path)
+        if not film:
+            threading.Thread(target=self.load, args=(path,), daemon=True).start()
+
+    def load(self, path):
+        try:
+            picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 224, 224, True).apply_embedded_orientation()
+        except GLib.Error:      # HEIF without its loader keeps the icon
+            return
+        size = picture.get_width(), picture.get_height()
+        side = min(size)
+        picture = picture.new_subpixbuf(*((v - side) // 2 for v in size), side, side)
+        GLib.idle_add(self.show_small, path, Gdk.Texture.new_for_pixbuf(picture))
+
+    def show_small(self, path, picture):
+        if path == self.path:
+            self.small.set_from_paintable(picture)
+            self.set_child(self.small)
+
+
 class Floating(Gtk.Button):
     """An extra shutter button that the finger can put anywhere, as in Samsung's app. at: 0 to 1 of the room there is"""
     def __init__(self, at, moved):
@@ -281,8 +317,6 @@ class Photo(Gtk.Application):
         self.window.set_titlebar(bar)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_bottom(16)
-        box.set_margin_start(10)
-        box.set_margin_end(10)
         self.preview = Gtk.Picture(vexpand=True, can_shrink=True)
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         touch = Gtk.GestureClick()
@@ -299,7 +333,7 @@ class Photo(Gtk.Application):
         self.shutter.add_css_class('pill')
         self.shutter.add_css_class('suggested-action')
         self.shutter.connect('clicked', self.tap)
-        self.pulled = False
+        self.pulled = self.spent = False     # spent: one burst for each pull, also when it ends by itself
         pull = Gtk.GestureDrag()
         pull.connect('drag-begin', self.let_go)
         pull.connect('drag-update', self.pull)
@@ -309,8 +343,14 @@ class Photo(Gtk.Application):
         press.connect('pressed', self.film)
         self.shutter.add_controller(press)
         press.group(pull)       # one finger for both
-        self.review = Review('View photo', 'Loupe', 'org.gnome.Loupe.desktop')
+        self.review = Last()
         self.review.connect('clicked', self.view_photo)
+        self.other = Gtk.Button(icon_name='camera-switch-symbolic', tooltip_text='Front or back camera', valign=Gtk.Align.CENTER)
+        self.other.update_property([Gtk.AccessibleProperty.LABEL], ['Front or back camera'])
+        self.other.set_size_request(56, 56)
+        self.other.add_css_class('circular')
+        self.other.connect('clicked', self.turn_around)
+        row = Gtk.CenterBox(start_widget=self.review, center_widget=self.shutter, end_widget=self.other)
         self.panel = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
         self.panel.set_visible(False)
         self.temps = (None, *(p[0] for p in pro.presets()))
@@ -408,12 +448,15 @@ class Photo(Gtk.Application):
         self.select_level()
         self.show_zoom()
         self.show_exposure()
-        for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar, self.status, self.shutter, self.review):
+        for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar, self.status, row):
             box.append(widget)
+            if widget != self.preview:      # that one goes from edge to edge
+                widget.set_margin_start(10)
+                widget.set_margin_end(10)
         self.white = Gtk.Box(visible=False)     # the flash of Front
         self.white.add_css_class('white')
         css = Gtk.CssProvider()
-        css.load_from_string('.white { background: white; } .narrow > button { padding-left: 8px; padding-right: 8px; }')
+        css.load_from_string('.white { background: white; } .narrow > button { padding-left: 8px; padding-right: 8px; } .last { padding: 0; }')
         Gtk.StyleContext.add_provider_for_display(self.window.get_display(), css, 600)
         over = Gtk.Overlay(child=box)
         self.code = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=22)
@@ -468,6 +511,9 @@ class Photo(Gtk.Application):
             grid.attach(Gtk.Label(label=title, xalign=0), 0, row, 1, 1)
             grid.attach(widget, 1, row, 1, 1)
 
+        self.words = Gtk.Entry(text=self.options['words'], placeholder_text=mark.NAME, max_length=mark.LONGEST, width_chars=8, hexpand=True)
+        self.words.update_property([Gtk.AccessibleProperty.LABEL], ['Text of the watermark'])
+        self.words.connect('changed', lambda entry: (self.keep_options(dict(words=entry.get_text().strip())), self.pose()))
         self.option_keys = {}
         for name, title, values, labels in (
                 ('shape', 'Shape', photo_session.SHAPES, photo_session.SHAPES),
@@ -503,6 +549,8 @@ class Photo(Gtk.Application):
                 keys.append(key)
                 self.option_keys[name, value] = key
             add(title, keys)
+            if name == 'serif':
+                add('Its text', self.words)
         keys = Gtk.Box(homogeneous=True)
         keys.add_css_class('linked')
         keys.add_css_class('narrow')
@@ -512,10 +560,6 @@ class Photo(Gtk.Application):
             keys.append(key)
             self.option_keys['kept', name] = key
         add('Keep', keys)
-        self.words = Gtk.Entry(text=self.options['words'], placeholder_text=mark.NAME, max_length=mark.LONGEST, width_chars=8, hexpand=True)
-        self.words.update_property([Gtk.AccessibleProperty.LABEL], ['Text of the watermark'])
-        self.words.connect('changed', lambda entry: (self.keep_options(dict(words=entry.get_text().strip())), self.pose()))
-        add('Its text', self.words)
         names = self.filter_names = [None, *filters.names()]
         if names[1:]:
             self.filter = Gtk.DropDown.new_from_strings(['None', *names[1:]])
@@ -863,6 +907,7 @@ class Photo(Gtk.Application):
     def controls(self, enabled, held=False):
         self.shutter.set_sensitive(enabled or held)     # GTK takes the finger off a button that goes off, even for an instant
         self.lens.set_sensitive(enabled)
+        self.other.set_sensitive(enabled)
         self.panel.set_sensitive(enabled)
         if self.peaking:
             self.peak(False)
@@ -897,8 +942,13 @@ class Photo(Gtk.Application):
         if (self.mode != 'preview' or self.pulls or not self.lens.get_sensitive() or max(abs(x), abs(y)) < 40
                 or abs(fast_y) <= max(abs(fast_x), 50) or math.degrees(math.atan2(abs(y), abs(x))) < 50):
             return
-        choices, other = [c[1:] for c in CHOICES], 'main' if self.camera == 'front' else 'front'
-        same = other, self.capture_mode if self.camera in ('main', 'front') or self.capture_mode else 'photo'
+        self.turn_around()
+
+    def turn_around(self, *_):
+        """The other side, in the same mode if it has that"""
+        _, lens, mode = CHOICES[self.lens.get_selected()]
+        choices, other = [c[1:] for c in CHOICES], 'main' if lens == 'front' else 'front'
+        same = other, mode if lens in ('main', 'front') or mode else 'photo'
         self.lens.set_selected(choices.index(same if same in choices else (other, 'photo')))
 
     def strength(self, *_):
@@ -1104,7 +1154,7 @@ class Photo(Gtk.Application):
         if self.pulled and isinstance(self.gif, clip.Clip) and y < -PULL and not self.locked:
             self.locked = True
             self.status.set_text('Recording · Touch the button to stop')
-        if self.pulled or y < PULL or self.mode != 'preview' or self.timer or not self.fresh() or \
+        if self.pulled or self.spent or y < PULL or self.mode != 'preview' or self.timer or not self.fresh() or \
                 self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
             return
         path, look = destination(self.camera, self.capture_mode), self.look()
@@ -1118,7 +1168,7 @@ class Photo(Gtk.Application):
             self.gif = gif.Gif(path.with_suffix('.gif'), self.finder.size, *self.upright())
         if moving or self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
-            self.pulled = True
+            self.pulled = self.spent = True
             self.mode = 'processing'
             self.controls(False, held=True)
             self.review.set_sensitive(False)
@@ -1148,6 +1198,7 @@ class Photo(Gtk.Application):
                                      dict(turn=self.session.turn, mirror=self.session.mirror))
 
     def let_go(self, *_):
+        self.spent = False
         if self.locked:         # the next touch ends the clip
             self.locked = False
         elif self.pulled:
@@ -1265,9 +1316,6 @@ class Photo(Gtk.Application):
         if output and corners:
             self.editor.open(output, scan.turned(corners, self.session.details['turn']))
         elif output:
-            video = output.suffix == '.mp4'
-            self.review.viewer, self.review.desktop_id = ('Livi', 'org.sigxcpu.Livi.desktop') if video else ('Loupe', 'org.gnome.Loupe.desktop')
-            self.review.set_label('Play clip' if video else 'View photo')
             self.review.saved(output)
         self.notice = ('Saved in ' + output.parent.name if output else
                        'Could not save. Check the light and free space.')
@@ -1551,7 +1599,7 @@ class Photo(Gtk.Application):
                         self.reset_tone()
                         self.halt('tone-error', 'Closing preview…')
                         return True
-                for widget in (self.lens, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar):
+                for widget in (self.lens, self.other, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar):
                     widget.set_sensitive(self.mode == 'preview')
             if self.mode == 'processing':
                 if self.session and 'received' in self.session.details:
