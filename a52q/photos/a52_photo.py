@@ -95,6 +95,7 @@ PULL = 24                   # pixels down on the shutter until a burst starts
 TOUCHED = 3                 # s that a touched place counts for at least, as on stock
 NO_ROOM = 'Could not start. Check the free space.'
 SETTLE = 1000               # ms from the white screen to the photo
+UNUSED = 120                # s without a touch or a photo until the app closes, as on stock
 
 
 def sweep_view():
@@ -268,6 +269,7 @@ class Photo(Gtk.Application):
         self.gif = None         # a GIF or a Quick take that is being made
         self.shot = self.newest = 0     # the numbers of the last capture and of the one that the small picture shows
         self.locked = False     # a Quick take goes on without the finger
+        self.awake, self.active = 0, time.monotonic()       # the screen stays on; the last touch or photo
         self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if SESSION and (scene.ROOT / 'h/hand').is_file() else None
         self.voice = voice.Voice(lambda: GLib.idle_add(self.told)) if SESSION and (voice.ROOT / 'h/voice').is_file() else None
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
@@ -326,6 +328,9 @@ class Photo(Gtk.Application):
         touch = Gtk.GestureClick()
         touch.connect('released', self.aim)
         self.preview.add_controller(touch)
+        anything = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        anything.connect('event', lambda *_: setattr(self, 'active', time.monotonic()))
+        self.window.add_controller(anything)
         hold = Gtk.GestureLongPress()
         hold.connect('pressed', lambda _, x, y: not self.held and self.can_lock() and (hold.set_state(Gtk.EventSequenceState.CLAIMED), self.aim(hold, 1, x, y)))
         self.preview.add_controller(hold)
@@ -1292,6 +1297,7 @@ class Photo(Gtk.Application):
 
     def shoot(self):
         if self.mode == 'preview':
+            self.active = time.monotonic()
             self.capture_tone = self.look()
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
@@ -1366,6 +1372,7 @@ class Photo(Gtk.Application):
 
     def open_preview(self):
         self.sweep = None
+        self.active = time.monotonic()
         self.controls(False)
         _, self.camera, self.capture_mode = CHOICES[self.lens.get_selected()]
         try:
@@ -1594,7 +1601,20 @@ class Photo(Gtk.Application):
             self.review.saved(output)
         self.notice = 'Document saved' if output else 'No document saved'
 
+    def stay(self):
+        """As on stock: the screen stays on while the camera is open, and the app closes when nobody has used it for a while."""
+        on = self.mode != 'idle' and not (self.pages and self.editor.get_visible())
+        if on and not self.awake:
+            self.awake = self.inhibit(self.window, Gtk.ApplicationInhibitFlags.IDLE, 'The camera is open') or -1
+        elif not on and self.awake:
+            if self.awake > 0:
+                self.uninhibit(self.awake)
+            self.awake = 0
+        if on and self.mode == 'preview' and not self.timer and time.monotonic() - self.active > UNUSED:
+            self.window.close()
+
     def display(self):
+        self.stay()
         self.floating.set_visible(self.options['floating'] and self.mode in ('preview', 'processing', 'sweep'))
         self.floating.place()
         back = self.mode == 'preview' and self.camera != 'front' and self.capture_mode in ('photo', None)
