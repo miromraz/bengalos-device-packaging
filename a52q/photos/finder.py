@@ -125,6 +125,17 @@ class ZoomBar(Gtk.Box):
         else:
             self.set(factor * (2 if self.lens == 'wide' else 1))
 
+    def step(self, way):
+        """.1x up or down. Between .5x and 1x is only the change of the lens. Both as on stock."""
+        if not self.get_visible() or not self.get_sensitive():
+            return
+        if self.lens == 'wide' and way > 0:
+            self.press(None, self.steps.index(1))
+        elif self.lens == 'main' and way < 0 and self.zoom == 1:
+            self.press(None, 0)
+        else:
+            self.set((round(self.zoom * 100) + 10 * way) // 10 / 10)
+
     def pinch(self, picture, *touches):
         """Two fingers on this widget. They are none of these gestures of one finger."""
         fingers = Gtk.GestureZoom()

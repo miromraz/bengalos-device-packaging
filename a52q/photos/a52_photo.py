@@ -21,7 +21,7 @@ gi.require_version('Graphene', '1.0')
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 import gst_run
-from media_review import Review, shutter_keys
+from media_review import Review, volume_keys
 
 SESSION = Path(__file__).with_name('session').is_dir()
 if SESSION:
@@ -86,6 +86,7 @@ else:
 WIDTH, HEIGHT = 360, 480
 OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
 TIMERS = 0, 2, 5, 10        # as on the stock camera
+VOLUME = 'shutter', 'zoom', 'sound'      # what its volume keys can do, here and in A52 Video
 KEPT = dict(filter='Filter', angle='Angle', full='64 MP')       # what the app forgets when it is closed, unless told otherwise. As on stock
 # Where the stock camera has beauty. Its Photo mode chooses HDR by itself.
 BEAUTY = {*(('front', mode) for mode in ('photo', 'night', 'hdr', 'portrait', None)),
@@ -260,7 +261,7 @@ class Photo(Gtk.Application):
         self.where = place.Place(lambda text: setattr(self, 'notice', text)) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, high=False, serif=False, words='', pull='burst', flash=0, metering='centre', heif=False, filter=None, strength=10,
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, high=False, serif=False, words='', pull='burst', volume='shutter', flash=0, metering='centre', heif=False, filter=None, strength=10,
                             nights=0, floating=False, at=[.86, .63], keep=False, last=None, voice=False, kept=[], wide=False)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
@@ -289,7 +290,8 @@ class Photo(Gtk.Application):
                                     mirror=stored.get('mirror') is True, place=stored.get('place') is True, palm=stored.get('palm') is not False,
                                     mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
                                     high=stored.get('high') is True, serif=stored.get('serif') is True,
-                                    words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst', heif=stored.get('heif') is True,
+                                    words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst',
+                                    volume=stored['volume'] if stored.get('volume') in VOLUME else 'shutter', heif=stored.get('heif') is True,
                                     flash=max(0, min(2, int(stored.get('flash', 0)))), metering=stored['metering'] if stored.get('metering') in photo_session.METERING else 'centre', nights=max(0, int(stored.get('nights', 0))),
                                     floating=stored.get('floating') is True, voice=stored.get('voice') is True, keep=stored.get('keep') is True, last=stored.get('last'),
                                     at=[max(0, min(1, float(v))) for v, _ in zip(stored.get('at', self.options['at']), 'xy', strict=True)],
@@ -313,7 +315,6 @@ class Photo(Gtk.Application):
         self.window.connect('notify::is-active', self.focus)
         self.window.connect('unmap', self.hidden)
         self.window.connect('realize', self.watch)
-        shutter_keys(self.window, self.tap)
         bar = Gtk.HeaderBar()
         self.lens = Gtk.DropDown.new_from_strings([label for label, _, _ in CHOICES])
         self.lens.connect('notify::selected', self.switch)
@@ -335,6 +336,7 @@ class Photo(Gtk.Application):
         hold.connect('pressed', lambda _, x, y: not self.held and self.can_lock() and (hold.set_state(Gtk.EventSequenceState.CLAIMED), self.aim(hold, 1, x, y)))
         self.preview.add_controller(hold)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens) if SESSION else Gtk.Box(visible=False)
+        self.use_keys = volume_keys(self.window, lambda: self.options['volume'], self.zoom_bar.step if SESSION else None, self.tap, self.burst, self.let_go)
         self.status = Gtk.Label(label='', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -511,7 +513,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -544,6 +546,7 @@ class Photo(Gtk.Application):
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
                 ('metering', 'Metering in Pro', tuple(photo_session.METERING), ['Centre', 'Matrix', 'Spot']),
                 ('pull', 'Pull the shutter', ('burst', 'gif'), ['Burst', 'GIF']),
+                ('volume', 'Volume keys', VOLUME, ['Shutter', 'Zoom', 'Sound']),
                 ('heif', 'Format', (False, True), ['JPEG', 'HEIF']),
                 ('floating', 'Floating shutter', (False, True), ['Off', 'On']),
                 ('keep', 'Start in', (False, True), ['Photo', 'Last mode'])):
@@ -608,7 +611,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -668,6 +671,8 @@ class Photo(Gtk.Application):
         self.pose()
         if name == 'mark':
             self.show_options()
+        if name == 'volume':
+            self.use_keys()
         if name == 'voice':
             self.notice = 'Say ' + ', '.join(voice.WORDS[:-1]) + ' or ' + voice.WORDS[-1] if value else None
         if name == 'place' and self.session:
@@ -1172,34 +1177,38 @@ class Photo(Gtk.Application):
         self.zoom_bar.set(zoom)
 
     def pull(self, gesture, _x, y):
-        """As in Samsung's app: the shutter button pulled down and held takes a burst or makes a GIF."""
         if self.pulled and isinstance(self.gif, clip.Clip) and y < -PULL and not self.locked:
             self.locked = True
             self.status.set_text('Recording · Touch the button to stop')
-        if self.pulled or self.spent or y < PULL or self.mode != 'preview' or self.timer or not self.fresh() or \
+        if y >= PULL and not self.spent and self.burst():
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
+
+    def burst(self):
+        """As in Samsung's app: the shutter button pulled down and held, or a volume key held, takes a burst or makes a GIF."""
+        if self.pulled or self.barred() or self.mode != 'preview' or self.timer or not self.fresh() or \
                 self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
-            return
+            return False
         path, look = destination(self.camera, self.capture_mode), self.look()
         look = getattr(look, 'then', look)              # as on stock without beauty
         moving = self.options['pull'] == 'gif'
         if moving and (self.session.full or self.options['filter']):
             self.notice = 'No GIF with ' + ('this many megapixels' if self.session.full else 'a filter')
-            return
+            return False
         if moving:
             self.session.details, self.session.note = {}, None
             try:
                 self.gif = gif.Gif(path.with_suffix('.gif'), self.finder.size, *self.upright())
             except OSError:
                 self.spent, self.notice = True, NO_ROOM
-                return
+                return False
         if moving or self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
-            gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
             self.pulled = self.spent = True
             self.shot += 1
             self.mode = 'processing'
             self.controls(False, held=True)
             self.review.set_sensitive(False)
             self.status.set_text('Making a GIF until you let go' if moving else 'Taking photos until you let go')
+        return self.pulled
 
     def film(self, gesture, *_):
         """As in Samsung's app: the shutter button held down records a clip, with the finger pushed up it goes on without it."""
@@ -1256,8 +1265,11 @@ class Photo(Gtk.Application):
         self.status.set_text(text)
         self.stop.set()
 
+    def barred(self):
+        return not self.shutter.get_sensitive() or self.closing or self.pages and self.editor.get_visible()
+
     def tap(self, *_):
-        if not self.shutter.get_sensitive() or self.closing or self.pages and self.editor.get_visible():
+        if self.barred():
             return
         if self.mode == 'idle':
             self.open_preview()

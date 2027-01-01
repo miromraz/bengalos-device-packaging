@@ -37,6 +37,7 @@ class Buttons(unittest.TestCase):
         app.session.fallback = False
         app.shutter.get_sensitive.return_value = True
         app.fresh.return_value = True
+        app.barred = lambda: ui.Photo.barred(app)
         app.controls.side_effect = lambda value: app.shutter.get_sensitive.configure_mock(return_value=value)
         app.hidden.side_effect = lambda: ui.Photo.hidden(app)
         app.halt.side_effect = lambda *args: ui.Photo.halt(app, *args)
@@ -114,13 +115,16 @@ class Buttons(unittest.TestCase):
         import a52_photo as ui
 
         app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, options=dict(pull='burst', filter=None))
-        app.end_hold = lambda: ui.Photo.end_hold(app)
+        app.end_hold, app.burst, app.barred = lambda: ui.Photo.end_hold(app), lambda: ui.Photo.burst(app), lambda: False
         app.upright = lambda: ui.Photo.upright(app)
         with patch.object(ui, 'pictures', return_value=Path('folder')):
             ui.Photo.pull(app, Mock(), 90, 9)
             for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(session=Mock(spec=['press'])):
                 with patch.multiple(app, **change):
                     ui.Photo.pull(app, Mock(), 0, 90)
+            app.barred = lambda: True
+            self.assertFalse(ui.Photo.burst(app))
+            app.barred = lambda: False
             app.session.hold.assert_not_called()
             finger = Mock()
             ui.Photo.pull(app, finger, 0, 90)
@@ -157,6 +161,61 @@ class Buttons(unittest.TestCase):
         self.assertEqual(later.call_args[0], (app.saved, None, app.shot))         # no picture came
         app.session.hold.assert_called_once()
         app.session.release.assert_called_once()
+
+    def test_volume_keys(self):
+        """A volume key takes a photo on release, held down a burst. Where that is not possible it is a photo all the same."""
+        import media_review
+        from gi.repository import Gdk
+
+        up, down, use = Gdk.KEY_AudioRaiseVolume, Gdk.KEY_AudioLowerVolume, 'shutter'
+        for burst in True, False:
+            window, app = Mock(), Mock()
+            app.hold.return_value = burst
+            with patch.object(media_review.Gtk, 'EventControllerKey') as keys:
+                media_review.volume_keys(window, lambda: use, app.zoom, app.shoot, app.hold, app.let_go)
+            on = {call[0][0]: call[0][1] for call in (*keys.return_value.connect.call_args_list, *window.connect.call_args_list)}
+            press, release, front = on['key-pressed'], on['key-released'], on['notify::is-active']
+            did = lambda: ([name for name, *_ in app.method_calls], app.reset_mock())[0]
+            self.assertFalse(press(None, Gdk.KEY_a))
+            self.assertTrue(press(None, up))
+            release(None, up)
+            self.assertEqual(did(), ['shoot'])
+            for key in up, up, up:
+                press(None, key)
+            release(None, up)
+            self.assertEqual(did(), ['hold', 'let_go' if burst else 'shoot'])
+            press(None, up)
+            press(None, down)       # another key is no repeat
+            self.assertEqual(did(), [])
+            press(None, down)
+            window.is_active.return_value = False
+            front()                 # the release goes elsewhere
+            self.assertEqual(did(), ['hold', 'let_go'] if burst else ['hold'])
+            press(None, down)
+            self.assertEqual(did(), [])
+            window.is_active.return_value = True
+            for use, done in ('sound', []), ('zoom', ['zoom', 'zoom']), ('shutter', ['hold', 'let_go' if burst else 'shoot']):
+                window.reset_mock()
+                front()
+                self.assertEqual([press(None, down), press(None, down)], [use != 'sound'] * 2)
+                release(None, down)
+                self.assertEqual(did(), done)
+                surface = window.get_surface.return_value
+                self.assertEqual((surface.restore_system_shortcuts.called, surface.inhibit_system_shortcuts.called), (use == 'sound', use != 'sound'))
+
+    def test_zoom_steps(self):
+        """The volume keys zoom by .1x, and between .5x and 1x they change the lens."""
+        import finder
+
+        bar, said = finder.ZoomBar(Mock(), lambda zoom: said.append(zoom)), []
+        bar.set_visible(True)
+        for lens, zoom, way, after, swapped in (('main', 1, 1, 1.1, []), ('main', 1.25, 1, 1.3, []), ('main', 1.25, -1, 1.1, []), ('main', 10, 1, 10, []),
+                                                ('main', 1.1, -1, 1, []), ('main', 1, -1, 1, [1]), ('wide', 1, 1, 1, [1]), ('wide', 1, -1, 1, []),
+                                                ('front', 1, -1, 1, []), ('front', 1, 1, 1.1, [])):
+            bar.lens, bar.zoom = lens, zoom
+            said.clear()
+            bar.step(way)
+            self.assertEqual((bar.zoom, said), (after, swapped), (lens, zoom, way))
 
     def test_next_photo(self):
         """The next photo can start while the last one is merged. The small picture shows the newest, whichever is ready first."""
@@ -255,7 +314,7 @@ class Buttons(unittest.TestCase):
         for lens in ('front', 'wide', 'macro'):
             app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scenes=None, scanning=None, options=dict(timer=0))
             app.shoot.side_effect = lambda: ui.Photo.shoot(app)
-            app.session.fallback = True
+            app.session.fallback, app.barred = True, lambda: False
             ui.Photo.tap(app)
             app.halt.assert_called_once_with('shutter', 'Hold still…')
             app.session.press.assert_not_called()

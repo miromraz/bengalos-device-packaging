@@ -7,24 +7,52 @@ gi.require_version('GioUnix', '2.0')
 from gi.repository import Gdk, Gio, GioUnix, GLib, Gtk
 
 
-def shutter_keys(window, shoot):
-    """The volume keys are the shutter while the window is in front, as on the stock camera."""
+def volume_keys(window, use, zoom, shoot, hold=None, let_go=None):
+    """What the volume keys do while the window is in front, as on the stock camera. use() is shutter, zoom or sound.
+    zoom(1) or zoom(-1) is one step. A shutter key held down calls hold(), and if that took it let_go() in the end.
+    Gives back what to call when use() has changed."""
     volume = Gdk.KEY_AudioRaiseVolume, Gdk.KEY_AudioLowerVolume
+    down = held = None
+
+    def press(_, key, *_rest):
+        nonlocal down, held
+        if key not in volume or use() == 'sound':
+            return False
+        if use() == 'zoom':
+            zoom(1 if key == volume[0] else -1)
+        elif key != down:
+            down, held = key, None
+        elif held is None:      # It repeats
+            held = bool(hold and hold())
+        return True
 
     def release(_, key, *_rest):
-        if key in volume:
-            shoot()
+        nonlocal down, held
+        if key in volume and use() == 'shutter':
+            taken, down, held = held, None, None
+            let_go() if taken else shoot()
         elif key == Gdk.KEY_PowerOff:       # The desktop does not see this key then either
             Gio.bus_get_sync(Gio.BusType.SESSION).call(
                 'org.gnome.ScreenSaver', '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'Lock', None, None,
                 Gio.DBusCallFlags.NONE, 2000, None, None)
 
     keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-    keys.connect('key-pressed', lambda _, key, *_rest: key in volume)
+    keys.connect('key-pressed', press)
     keys.connect('key-released', release)
     window.add_controller(keys)
-    # Asked for earlier, the desktop keeps the keys.
-    window.connect('notify::is-active', lambda *_: window.is_active() and window.get_surface().inhibit_system_shortcuts(None))
+
+    def front(*_):
+        nonlocal down, held
+        if window.is_active():      # Asked for earlier, the desktop keeps the keys
+            surface = window.get_surface()
+            surface.restore_system_shortcuts() if use() == 'sound' else surface.inhibit_system_shortcuts(None)
+        else:                       # The release goes to another window
+            taken, down, held = held, None, None
+            if taken:
+                let_go()
+
+    window.connect('notify::is-active', front)
+    return front
 
 
 class Review(Gtk.Button):

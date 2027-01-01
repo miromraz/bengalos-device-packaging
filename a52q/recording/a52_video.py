@@ -21,7 +21,7 @@ import camera_view
 import filters
 import finder
 from frame_picker import FramePicker, pictures
-from media_review import Review, shutter_keys
+from media_review import Review, volume_keys
 import gst_run
 import gyro_record
 import hfr
@@ -49,7 +49,8 @@ KEPT = Path(GLib.get_user_config_dir()) / 'a52-video.json'      # whether Super 
 def photo_option(name, usual=False):
     """One choice for photos and videos, as in Samsung's camera: the one in the menu of A52 Photo"""
     try:
-        return json.loads((Path(GLib.get_user_config_dir()) / 'a52-photo.json').read_text())[name] is True
+        value = json.loads((Path(GLib.get_user_config_dir()) / 'a52-photo.json').read_text())[name]
+        return value if isinstance(value, str) else value is True
     except (OSError, ValueError, KeyError, TypeError):
         return usual
 
@@ -90,7 +91,6 @@ class Video(Gtk.Application):
         self.window.connect('notify::is-active', self.focus)
         self.window.connect('unmap', self.hidden)
         self.window.connect('realize', self.watch_surface)
-        shutter_keys(self.window, self.press)
         bar = Gtk.HeaderBar()
         self.camera = Gtk.DropDown.new_from_strings([c[0] for c in recorder.CAMERAS.values()])
         self.camera.set_tooltip_text('Camera')
@@ -173,6 +173,7 @@ class Video(Gtk.Application):
         touch.connect('released', self.aim)
         self.picture.add_controller(touch)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens)
+        volume_keys(self.window, lambda: photo_option('volume', 'shutter'), self.zoom_bar.step, self.press)
         self.zoom_bar.pinch(self.picture, touch)
         self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
         self.speed = Gtk.DropDown.new_from_strings(['Auto'] + [f'{s} s' for s in SPEEDS])
