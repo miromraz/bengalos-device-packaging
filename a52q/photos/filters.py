@@ -6,8 +6,11 @@ A filter is a table of 64 x 64 x 64 colours, kept as a PNG picture of 8 x 8 tile
 tile, blue counts the tiles. These files belong to the stock camera and are not part of this package.
 """
 import ctypes
+import functools
 import mmap
 import os
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -237,7 +240,7 @@ class Chip:
     def table(self, file, made):
         if (file, made) not in self.tables:
             picture = GdkPixbuf.PixbufLoader()
-            picture.write(file.read_bytes())
+            picture.write(content(file, made))
             picture.close()
             picture = picture.get_pixbuf().add_alpha(False, 0, 0, 0)
             if (picture.get_width(), picture.get_height(), picture.get_rowstride()) != (512, 512, 2048):
@@ -371,14 +374,66 @@ class Look:
             raise OSError(f'the graphics chip failed: {problem:#x}')
 
 
+@functools.lru_cache(maxsize=16)
+def content(path, _made):
+    return path.read_bytes()
+
+
 class Filter(Look):
     def __init__(self, name, level=STRONGEST):
         self.name, self.level = name, level
         self.file = file(name), file(name).stat().st_mtime_ns       # a new filter can get an old name
+        if is_own(name):
+            content(*self.file)     # it can be renamed or deleted before the photo is ready
 
     def paint(self, own, parts, _width, _height, photo=False):
         for part, target, w, h in parts:
             own.draw(target, w, h, FILTER, own.table(*self.file), part=part, level=self.level / STRONGEST)
+
+
+class Samples:
+    """
+    Small pictures of what the camera sees, one with each filter, for the list. look() gets every picture of the viewfinder.
+    found(pictures) is called from another thread while names are 'wanted': RGBA of SIZE by name, None is the one without a filter.
+    """
+    SIZE = 96, 72
+    EVERY = .3
+    wanted, level, busy, last = (), STRONGEST, False, 0
+
+    def __init__(self, found):
+        self.found = found
+
+    def look(self, *picture):
+        if self.wanted and not self.busy and time.monotonic() - self.last >= self.EVERY:
+            self.busy, self.last = True, time.monotonic()
+            threading.Thread(target=self.read, args=(tuple(self.wanted), self.level, *picture), daemon=True).start()
+
+    def read(self, *picture):
+        try:
+            self.found(self.make(*picture))
+        finally:
+            self.busy = False
+
+    def make(self, names, level, pixels, width, height, planes):
+        plain = Filter(next(filter(None, names)), 0)
+        with chip() as own:
+            own.load(ctypes.cast(pixels, ctypes.c_void_p).value, width, height, planes)
+            # In two steps: each takes only four of the pixels below one of its own.
+            sizes = (width // 4, height // 4), (width // 8, height // 8)
+            between = [own.texture(*size, kind) for size, kind in zip(sizes, (R8, RG8))]
+            last = own.texture(*self.SIZE, RGBA8)
+            whole, made = own.inputs, {}
+            try:
+                plain.paint(own, [(part, target, *size) for part, target, size in zip((1, 2), between, sizes)], width, height)
+                own.inputs = between
+                for name in names:
+                    (Filter(name, level) if name else plain).paint(own, [(0, last, *self.SIZE)], width, height)
+                    made[name] = ctypes.create_string_buffer(self.SIZE[0] * self.SIZE[1] * 4)
+                    own.gl('ReadPixels', 0, 0, *self.SIZE, RGBA8[1], BYTE, made[name])
+            finally:
+                own.inputs = whole
+                own.delete(*between, last)
+        return {name: picture.raw for name, picture in made.items()}
 
 
 class Food(Look):

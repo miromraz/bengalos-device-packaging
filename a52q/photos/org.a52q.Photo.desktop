@@ -7,3 +7,16 @@ Icon=camera-photo-symbolic
 Terminal=false
 Categories=Graphics;Photography;
 StartupNotify=true
+Actions=Selfie;Video;Portrait;
+
+[Desktop Action Selfie]
+Name=Take selfie
+Exec=a52-photo-ui selfie
+
+[Desktop Action Video]
+Name=Record video
+Exec=gtk-launch org.a52q.Video
+
+[Desktop Action Portrait]
+Name=Take portrait
+Exec=a52-photo-ui portrait

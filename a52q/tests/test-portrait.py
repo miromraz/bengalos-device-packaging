@@ -64,13 +64,15 @@ with tempfile.TemporaryDirectory() as tmp:
     size = W * H * 3
     helper.write_text(f"""#!{sys.executable}
 import sys
-for _ in range(2):
+for state in 11, 0:
     level, *_ = sys.stdin.buffer.read(1 + {size})
+    print('a word of the library\\nguide', state, file=sys.stderr, flush=True)
     sys.stdout.buffer.write(bytes([level]) * {size})
     sys.stdout.buffer.flush()
 """)
     live = portrait.Live(tmp, '/h/x', 1)
-    assert [live(bytes((level,)), bytes(size)) for level in (7, 0, 5, 5)] == [b'\7' * size] + [bytes(size)] * 3
+    assert live.state is None
+    assert [(live(bytes((level,)), bytes(size)), live.state) for level in (7, 0, 5, 5)] == [(b'\7' * size, 11)] + [(bytes(size), 0)] + [(bytes(size), None)] * 2      # without the program nobody knows
     assert live.off and live.process.poll() is not None
     live.close()
     helper.unlink()
@@ -81,12 +83,19 @@ for _ in range(2):
 s = portrait.Portrait(None)
 assert s.show(b'plain') == b'plain'
 with tempfile.TemporaryFile() as s.rows:
-    s.live = lambda head, pixels: (struct.unpack('<3H', head), pixels, os.pread(s.rows.fileno(), 9, 0))
+    class Echo:
+        state = None
+        def __call__(self, head, pixels):
+            return struct.unpack('<3H', head), pixels, os.pread(s.rows.fileno(), 9, 0)
+    s.live = Echo()
     now = time.monotonic() - s.LATE
-    s.depth = SimpleNamespace(error=None, stride=3232, recent=[(now + t, name) for t, name in ((-.09, b'old'), (.01, b'now'), (.08, b'new'))])
+    s.depth = SimpleNamespace(error=None, stride=3232, dark=True, recent=[(now + t, name) for t, name in ((-.09, b'old'), (.01, b'now'), (.08, b'new'))])
     assert s.show(b'p') == ((240, 180, portrait.LEVEL), b'p', b'now')
     s.spot, s.level = (1, .25), 7
     assert s.show(b'p') == ((479, 90, 7), b'p', b'now')
+    for s.live.state, s.depth.dark, guide in (None, True, None), (0, True, 0), (1, True, 31), (1, False, 1), (11, False, 11):
+        s.show(b'p')
+        assert s.guide == guide and (guide is None or portrait.GUIDES[guide])
     s.depth.recent = [(now - 1, b'old')]
     assert s.show(b'p') == b'p'
     s.depth = SimpleNamespace(error=OSError('gone'), recent=[(now, b'now')])

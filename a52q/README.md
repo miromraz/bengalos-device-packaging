@@ -212,13 +212,13 @@ Two quick presses of the power key open the app, as on stock. [a52-camera-key](c
 | Main Night · 16 MP | Hold still for a longer exposure sequence. Night combines twelve frames, or six if memory is low. In good light the camera combines six frames as HDR. |
 | Main HDR · 16 MP | For still subjects in good light. The December extension enables this option. Allow several seconds for six frames. If the merge fails, try Main Photo. |
 | Main Portrait · 16 MP | Stay 1 to 1.5 m from the subject. The depth camera helps blur what is behind it. Touch the preview to choose what stays sharp and set **Blur** from 0 to 7. |
-| Front Portrait · 8 MP | A selfie with a blurred background, which the preview shows live. Hold the phone upright and look at the camera. Set **Blur** from 0 to 7. |
+| Front Portrait · 8 MP | A selfie with a blurred background, which the preview shows live. Hold the phone upright and look at the camera. Set **Blur** from 0 to 7. The two keys above choose the narrow or the wide angle, and a wide photo has 12 MP. |
 | Main Pro · 16 MP | Set shutter speed, ISO, focus and white balance by hand, each on its own, or leave them on **Auto**. Edges in focus turn green while your finger is on the focus slider. Adjust five tone settings during preview. |
-| Main Panorama | Tap **Start sweep**. Turn slowly in one direction: left, right, up or down. A strip over the viewfinder shows the panorama so far, and a frame shows where the next picture goes. It turns yellow when the phone leaves the way. Tap **Finish**, or go on until it stops at 330°. |
+| Main Panorama | Tap **Start sweep**. Turn slowly in one direction: left, right, up or down. A strip over the viewfinder shows the panorama so far, and a frame shows where the next picture goes. It turns yellow when the phone leaves the way. Tap **Finish**, or go on until it stops at 330°. Touch **0.5×** for the ultra-wide camera, which stops at 320°. |
 
 Main and Front look for faces in the automatic modes if the private Samsung face service is running. As in Samsung’s app, faces then count for exposure, white balance and focus. On 29 December a test picture of a face reached the photo in Photo, Night, HDR, Portrait and Front, and metering raised the gain from 18.8 to 20.2. A real face has not been photographed yet. The preview draws no frames around faces. A52 Video does the same in normal recordings. With the test face, clips from all four cameras at up to 4K kept every picture, and so did 55 seconds of 1080p on Main. Slow motion, 1080p60 and the stabilized modes record without face search.
 
-In **Main Photo**, use **Brightness** to adjust automatic exposure from −2 to +2 EV in steps of 0.1. **Main Pro** shares that setting while **Shutter** or **ISO** is on **Auto**. Set **Brightness** to **0 EV** to remove the adjustment. The preview keeps running while you change it. The camera meters the scene again at capture. An explicit EV request records the signed compensation in EXIF. The automatic path leaves out the manual ISO tag.
+Touch the picture in Photo, Night or HDR, on any camera, and a slider with a sun comes up below the ring. It makes the photo darker or brighter, from −2 to +2 EV in steps of 0.1, and hides three seconds after its last use. The next touch starts from 0 again, as on stock. **Main Pro** has the same range under **Brightness** while **Shutter** or **ISO** is on **Auto**. The preview keeps running while you change it. The camera meters the scene again at capture. An explicit EV request records the signed compensation in EXIF. The automatic path leaves out the manual ISO tag.
 
 On 27 December, the [exposure test](tests/test-photo-ev.py) on December review27 compared −1 and +1 EV in each mode using automated controls on a private display. Both previews and both pairs of 4624 × 3468 JPEGs responded in the expected direction. All four files decoded and carried the requested compensation. The [helper tests](tests/test-photo-pro.py) covered all nine settings offline. Exact calibration and the remaining seven settings on the phone are unverified.
 
@@ -277,6 +277,33 @@ About once a second it also looks for a document. A yellow outline marks the pag
 **Format** in the same menu offers **HEIF** in place of JPEG for Photo, as Samsung's *High efficiency pictures* does. It is off at first. [heif.py](photos/heif.py) cuts the picture into squares of 512 pixels, the phone's video encoder compresses them, and the file keeps the camera data. On the phone that took 0.7 s for 16 MP. A test picture came out at 1.1 MB where our JPEG needs 2.2 MB, with the same error (52.7 and 53.2 dB). If the encoder fails, the photo is saved as JPEG. HDR and Night photos stay JPEG.
 
 **Grid lines** come with a level, as in Samsung's app. A line in the middle stays with the horizon and turns yellow when the phone is straight within 2 degrees, upright or on its side. When the phone looks straight down, a disc shows which way it leans. Front has only the disc. [level.py](photos/level.py) reads the tilt sensor through `ssccli` and only while the lines are on. The line was checked on the phone held upright. The disc has only been checked with made-up values. **A52 Video** follows the same choice and shows both while recording, except in Gyro, Super Steady, Hyperlapse, slow motion and at 60 pictures a second. A 12-second 1080p clip with them kept 30 pictures a second.
+
+**Smaller things from Samsung's app**, since 1 January:
+
+- The countdown shows large numbers in the picture, which turn with the phone.
+- On Macro, **Flash** On lights the lamp for as long as the mode is open. There is no Auto there.
+- Front Portrait has the white screen as its flash.
+- A clip from the held shutter button is lit by the lamp when **Flash** is On. Push up to lock it, and a **Lamp** key appears.
+- Portrait takes the shape chosen in the menu, on both sides.
+- Front and the back cameras each keep their own shape, timer, flash and filter, and their own 32 or 64 MP, also over other modes.
+- A QR code with a phone number, a message, an e-mail, a place, a contact, an event or a Wi-Fi network gets a button that hands it to the app for it, if there is one. Codes with * and # are only shown, as they can divert calls. **From a picture** in the menu reads a code from a saved picture.
+- On a keyboard or a remote shutter, Enter takes the photo, plus and minus zoom. A52 Video does the same.
+- A long press on the app's icon offers a selfie, a portrait or a video at once.
+- **Reset settings** in the menu puts everything back after a question. Deleting a filter asks too, and a filter of your own can get a name.
+- **Main Pro** keeps its values until **Reset**. An exposure of a second or longer counts down. A touch on the name of a control says what it does.
+- Portrait says what is wrong: too close or too far, too dark, or no face. **Ready** in yellow means that the background will be blurred. The blur program of 1 January or later is needed for that.
+- The list of filters shows what the camera sees with each of them.
+- Three tips come up once or a few times: the palm for a selfie, keeping the selfie angle, and the burst.
+- **Portrait**, **Photo**, **Video** and **More** stand in a row above the shutter button. Touch one, or swipe sideways on the picture. **Video** opens A52 Video, **More** opens the list with the other modes and then shows the one in use.
+- The keys and the small picture turn with the phone.
+- **Panorama** works with the ultra-wide camera too, up to 320 degrees: touch **0.5×**.
+- For a filter from a picture you choose the part that gives its colours.
+- Flash, timer and picture shape stand at the top. Each touch goes on to the next setting; the menu still has them all. The camera list shows only the picture size while it is closed.
+- Pull the zoom keys sideways with one finger, or rest on them, and they become a scale that zooms smoothly. It holds for a moment at each key and goes after five seconds. A52 Video has it too.
+- The watermark has the model name, the date and the time each by itself, with three forms of the date and two of the time.
+- Drop the second shutter on the fixed one to put it away.
+- With less than 500 MB free the app takes no photo and says so. When fewer than 300 photos fit, it tells how many are left.
+- The small picture beside the button is the newest photo or clip of both apps, also right after the start.
 
 **Show palm** in the menu lets you take a selfie without touching the phone: hold an open palm up to Front, and the photo follows two seconds later. Since 1 January that works in Front Portrait too. In A52 Video a palm starts a Front recording the same way, and the same switch applies. The app does not look for palms while it records. The search runs in the same closed box as the scene detector, with Samsung’s own files, which are not included here. On 31 December a drawn picture of a palm took the photo after 3.7 s, and [a clip](tests/test-video-palm.py) started 4.4 s after it came into view. A real hand still has to be tried.
 

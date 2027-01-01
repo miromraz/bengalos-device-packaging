@@ -66,6 +66,17 @@ with tempfile.TemporaryDirectory() as folder:
     pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(table)), GdkPixbuf.Colorspace.RGB, False, 8, 512, 512, 1536)
     pixbuf.savev(folder + '/vivid_cool.sel', 'png', [], [])
     assert filters.names() == ['Cool']
+    # The small pictures for the list: two halves of the picture, without and with the filter
+    w, h = 1440, 1080
+    halves = (200, 110, 150), (60, 140, 120)
+    lying = b''.join(bytes([half[0]]) * (w // 2) for half in halves) * h + b''.join(bytes(half[1:]) * (w // 4) for half in halves) * (h // 2)
+    made = filters.Samples(None).make((None, 'Cool'), 10, lying, w, h, (0, w, w * h, w))
+    across, down = filters.Samples.SIZE
+    for name, level in ((None, 0), ('Cool', 10)):
+        for half, x in zip(halves, (across // 4, across * 3 // 4)):
+            at = (down // 2 * across + x) * 4
+            want = [255 * v for v in filtered(*(v / 255 for v in half), level)]
+            assert len(made[name]) == across * down * 4 and all(abs(a - b) <= 2 for a, b in zip(made[name][at:at + 3], want)), (name, x, made[name][at:at + 4], want)
     for level in (0, 4, 10):
         photo = Path(folder) / 'still.bin'
         photo.write_bytes(picture)

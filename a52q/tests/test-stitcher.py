@@ -98,6 +98,11 @@ with tempfile.TemporaryDirectory() as tmp:
     box, _, frame, off = s.places(360, 640)
     assert abs(off - .3) < .001 and frame[1] > box[1]       # too low
 
+    wide = panorama.Stitcher(None, 'wide')
+    wide.way, wide.angle = panorama.RIGHT, 320
+    box, strip, frame, _ = wide.places(360, 640)
+    assert abs(frame[2] - 340 * 72.8 / 320) < .01 and abs(strip[2] - box[2]) < 5     # as far as it goes
+
     def rules(*told, since=0):
         s = panorama.Stitcher(None)
         s.newest = time.monotonic() - since

@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Portrait viewfinder and shutter for the installed A52 still camera."""
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
+from fractions import Fraction
 import itertools
 import json
 import math
@@ -73,6 +74,8 @@ import panorama
 STITCHER = SESSION and panorama.STOCK.is_file()
 if STITCHER or panorama.LIB.is_file():
     CHOICES += (('Main Panorama', 'main', 'panorama'),)
+if STITCHER:
+    CHOICES += (('Ultra-wide Panorama', 'wide', 'panorama'),)
 if SESSION:
     CHOICES += (('Main Food · 16 MP', 'main', 'food'),)
 CHOICES += (('Ultra-wide · 12 MP', 'wide', None),
@@ -89,12 +92,32 @@ OPTIONS = Path(GLib.get_user_config_dir()) / 'a52-photo.json'
 TIMERS = 0, 2, 5, 10        # as on the stock camera
 VOLUME = 'shutter', 'zoom', 'sound'      # what its volume keys can do, here and in A52 Video
 KEPT = dict(filter='Filter', angle='Angle', full='64 MP')       # what the app forgets when it is closed, unless told otherwise. As on stock
+# Said this often and then no more, as on stock
+TIPS = dict(palm=(1, 'Show your palm to take a selfie'), angle=(3, 'Like this angle? Choose Angle beside Keep in the menu'),
+            burst=(1, 'Pull the shutter button down for a burst'))
 # Where the stock camera has beauty. Its Photo mode chooses HDR by itself.
 BEAUTY = {*(('front', mode) for mode in ('photo', 'night', 'hdr', 'portrait', None)),
           ('main', 'photo'), ('main', 'hdr'), ('main', 'portrait'), ('wide', None), ('wide', 'hdr')}
 SCREEN = Path('/sys/class/backlight/ae94000.dsi.0')
+STYLE = ('.white { background: white; } .narrow > button { padding-left: 8px; padding-right: 8px; } .last { padding: 0; }'
+         ' .help > button { padding: 0 4px; min-height: 0; font-weight: normal; } .guide { padding: 4px 12px; } .ready { color: #f8e45c; }'
+         ' .fast { padding: 4px 3px; min-width: 32px; font-weight: normal; }'
+         ' .turns label, .turns image { transition: transform .3s; }'
+         + ''.join(f' .turn{turn} .turns label, .turn{turn} .turns image {{ transform: rotate({angle}deg); }}' for turn, angle in ((90, -90), (180, 180), (270, 90))))
+HELP = {'Shutter': 'How long the picture is exposed. Short times freeze what moves, long ones collect more light and blur it.',
+        'ISO': 'How much the light is amplified. Low numbers give clean pictures, high ones help in the dark but add noise.',
+        'White balance': 'The colour of the light around you, so that white looks white. Higher numbers make the picture warmer, lower ones cooler.',
+        'Focus': 'Auto follows what you point at or touch. With the slider you set the distance yourself, and sharp edges turn green.',
+        'Brightness': 'How bright the automatic exposure makes the picture. High values can wash it out.'}
+BESIDE = [.86, .63]         # where the floating shutter is at first
 PULL = 24                   # pixels down on the shutter until a burst starts
+LAMP = Path('/sys/class/leds/white:torch/brightness')
+VIDEO = 'org.a52q.Video.desktop'
+SPARE = 500 << 20           # bytes that stay free, as on stock
+FEW = 300                   # photos that still fit from which on the app says so, as on stock
+STARTS = dict(selfie=('front', 'photo'), portrait=('main', 'portrait'))     # what the launcher can ask for
 TOUCHED = 3                 # s that a touched place counts for at least, as on stock
+USUAL = 'photo', None, 'night', 'hdr', 'portrait'        # modes in which a touch can also change the brightness
 NO_ROOM = 'Could not start. Check the free space.'
 SETTLE = 1000               # ms from the white screen to the photo
 UNUSED = 120                # s without a touch or a photo until the app closes, as on stock
@@ -111,9 +134,9 @@ def sweep_view():
         max-buffers=1 wait-on-eos=false'''
 
 
-def wide_view():
-    # As many pixels as stock takes, 3264x2448 there. This camera has no such stream with 30 pictures a second.
-    return f'''libcamerasrc name=camera camera-name="/base/soc@0/{LENSES['main']}" !
+def wide_view(lens):
+    # As many pixels as stock takes, 3264x2448 there. Main has no such stream with 30 pictures a second.
+    return f'''libcamerasrc name=camera camera-name="/base/soc@0/{LENSES[lens]}" !
         video/x-raw,format=NV12,width=3840,height=2176,framerate=30/1 !
         appsink name=view sync=false drop=true max-buffers=1 wait-on-eos=false'''
 
@@ -147,6 +170,18 @@ def pictures():
 
 def videos():
     return Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or Path.home() / 'Videos')
+
+
+def newest():
+    """What was saved last, here or by A52 Video. Stock's small picture shows that after a start."""
+    found = {}
+    for path in (path for folder in (pictures(), videos()) for path in folder.glob('A52-*')):
+        try:
+            if path.suffix in ('.jpg', '.heic', '.gif', '.mp4'):
+                found[path] = path.stat().st_mtime
+        except OSError:
+            pass
+    return max(found, key=found.get, default=None)
 
 
 def destination(lens, mode):
@@ -189,18 +224,34 @@ class Last(Review):
         self.update_property([Gtk.AccessibleProperty.LABEL], [title])
         self.set_icon_name('media-playback-start-symbolic' if film else 'image-x-generic-symbolic')
         super().saved(path)
-        if not film:
-            threading.Thread(target=self.load, args=(path,), daemon=True).start()
+        threading.Thread(target=self.load, args=(path,), daemon=True).start()
+
+    def look(self):
+        """For something newer, as another app can save or delete too"""
+        threading.Thread(target=lambda before=self.path: GLib.idle_add(self.found, before, newest()), daemon=True).start()
+
+    def found(self, before, path):
+        if self.path == before != path:
+            if path:
+                self.saved(path)
+            else:
+                self.path = None
+                self.set_visible(False)
 
     def load(self, path):
         try:
-            picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 224, 224, True).apply_embedded_orientation()
-        except GLib.Error:      # HEIF without its loader keeps the icon
+            if path.suffix in ('.mp4', '.heic'):
+                small = Gdk.Texture.new_from_bytes(GLib.Bytes.new(subprocess.run(
+                    ['ffmpeg', '-nostdin', '-v', 'error', '-i', path, '-frames:v', '1', '-vf', 'scale=224:224:force_original_aspect_ratio=increase,crop=224:224',
+                     '-c:v', 'png', '-f', 'image2pipe', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20).stdout))
+            else:
+                picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 224, 224, True).apply_embedded_orientation()
+                size = picture.get_width(), picture.get_height()
+                side = min(size)
+                small = Gdk.Texture.new_for_pixbuf(picture.new_subpixbuf(*((v - side) // 2 for v in size), side, side))
+        except (GLib.Error, OSError, subprocess.TimeoutExpired):        # the icon stays
             return
-        size = picture.get_width(), picture.get_height()
-        side = min(size)
-        picture = picture.new_subpixbuf(*((v - side) // 2 for v in size), side, side)
-        GLib.idle_add(self.show_small, path, Gdk.Texture.new_for_pixbuf(picture))
+        GLib.idle_add(self.show_small, path, small)
 
     def show_small(self, path, picture):
         if path == self.path:
@@ -241,10 +292,29 @@ class Floating(Gtk.Button):
         self.place()
 
 
+def explained(name):
+    """The name of a control in Pro. A touch says what it is for."""
+    text = Gtk.Label(label=HELP[name], wrap=True, max_width_chars=28, xalign=0)
+    key = Gtk.MenuButton(child=Gtk.Label(label=name), popover=Gtk.Popover(child=text), has_frame=False)
+    key.add_css_class('help')
+    return key
+
+
+def one_side(stored, filtered=False):
+    """What Front and the back cameras each have for themselves, as on stock"""
+    return dict(shape=stored['shape'] if stored.get('shape') in photo_session.SHAPES else '3:4', timer=stored['timer'] if stored.get('timer') in TIMERS else 0,
+                flash=max(0, min(2, int(stored.get('flash', 0)))), filter=stored['filter'] if filtered and stored.get('filter') in filters.names() else None,
+                strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
+
+
 class Photo(Gtk.Application):
     def __init__(self):
         super().__init__(application_id='org.a52q.Photo')
-        self.window = None
+        self.window = self.first = None
+        self.over = self.shines = self.lamp = False
+        start = Gio.SimpleAction.new('start', GLib.VariantType.new('s'))
+        start.connect('activate', lambda _action, what: self.start(what.get_string()))
+        self.add_action(start)
         self.session = None
         self.notice = None
         self.mode = 'idle'
@@ -255,6 +325,10 @@ class Photo(Gtk.Application):
         self.last = None
         self.spot = self.point = self.metered = None     # metered: in Pro the exposure's place, where it has one of its own
         self.latched = self.locking = False     # the touched place stays, its exposure is to be locked when it has settled
+        self.aimed = 0      # when that was
+        self.ends = 0       # when a long exposure is over
+        self.selfies = 0    # taken with the wide angle
+        self.turned = 0
         self.finder = finder.Finder() if SESSION else None
         if SESSION:
             self.finder.level = level.Level()
@@ -262,8 +336,9 @@ class Photo(Gtk.Application):
         self.where = place.Place(lambda text: setattr(self, 'notice', text)) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, tips=False, mark=0, corner=0, high=False, serif=False, words='', pull='burst', volume='shutter', flash=0, metering='centre', heif=False, filter=None, strength=10,
-                            nights=0, floating=False, at=[.86, .63], keep=False, last=None, voice=False, kept=[], wide=False)
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, tips=False, marks=0, date=0, clock=0, corner=0, high=False, serif=False, words='', pull='burst', volume='shutter', flash=0, metering='centre', heif=False, filter=None, strength=10,
+                            nights=0, floating=False, at=BESIDE, keep=False, last=None, voice=False, kept=[], full=[], wide=False,
+                            selfie=False, other=dict(shape='3:4', timer=0, flash=0, filter=None, strength=10), pro={}, told={})
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
             self.used = None, 0
@@ -278,34 +353,43 @@ class Photo(Gtk.Application):
         self.held, self.moved = None, False      # by the finger that is on the viewfinder
         self.dishes = scene.Dish(lambda *found: GLib.idle_add(self.show_dish, *found)) if SESSION and (scene.ROOT / 'h/food').is_file() else None
         self.tips = suggest.Guide(self.finder.level) if SESSION and (scene.ROOT / 'h/compose').is_file() else None
+        self.samples = filters.Samples(lambda made: GLib.idle_add(self.show_samples, made)) if SESSION and filters.names() else None
         if SESSION:
             self.finder.tips = self.tips
-            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm, self.tips, self.gif) if reader]
+            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm, self.tips, self.gif, self.samples) if reader]
         self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
         if self.beauty:
             self.options.update(beauty.STOCK)
         try:
             stored = json.loads(OPTIONS.read_text())
             if stored['shape'] in photo_session.SHAPES and stored['timer'] in TIMERS:
-                self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
+                self.options.update(pro=dict(stored.get('pro', {})), told=dict(stored.get('told', {})), selfie=stored.get('selfie') is True, other=one_side(stored.get('other', {}), 'filter' in stored.get('kept', ())), grid=stored['grid'] is True, codes=stored.get('codes') is not False,
                                     pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False,
                                     group=stored.get('group') is not False, hdr=stored.get('hdr') is not False,
                                     mirror=stored.get('mirror') is True, place=stored.get('place') is True, palm=stored.get('palm') is not False, tips=stored.get('tips') is True,
-                                    mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
+                                    marks=max(0, min(7, int(stored.get('marks', {1: 1, 2: 6, 3: 7}.get(stored.get('mark'), 0))))),
+                                    date=max(0, min(2, int(stored.get('date', 0)))), clock=max(0, min(1, int(stored.get('clock', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
                                     high=stored.get('high') is True, serif=stored.get('serif') is True,
                                     words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst',
                                     volume=stored['volume'] if stored.get('volume') in VOLUME else 'shutter', heif=stored.get('heif') is True,
-                                    flash=max(0, min(2, int(stored.get('flash', 0)))), metering=stored['metering'] if stored.get('metering') in photo_session.METERING else 'centre', nights=max(0, int(stored.get('nights', 0))),
+                                    metering=stored['metering'] if stored.get('metering') in photo_session.METERING else 'centre', nights=max(0, int(stored.get('nights', 0))),
                                     floating=stored.get('floating') is True, voice=stored.get('voice') is True, keep=stored.get('keep') is True, last=stored.get('last'),
                                     at=[max(0, min(1, float(v))) for v, _ in zip(stored.get('at', self.options['at']), 'xy', strict=True)],
-                                    kept=[name for name in KEPT if name in stored.get('kept', ())], wide=stored.get('wide') is True,
-                                    filter=stored['filter'] if 'filter' in stored.get('kept', ()) and stored.get('filter') in filters.names() else None,
-                                    strength=max(0, min(filters.STRONGEST, int(stored.get('strength', filters.STRONGEST)))))
+                                    kept=[name for name in KEPT if name in stored.get('kept', ())],
+                                    full=[side for side in ('main', 'front') if 'full' in stored.get('kept', ()) and side in stored.get('full', ())], wide=stored.get('wide') is True,
+                                    **one_side(stored, 'filter' in stored.get('kept', ())))
                 if self.beauty:
                     self.options.update({side: [max(0, min(beauty.STRONGEST, int(level))) for level, _ in zip(stored[side], beauty.LEVELS, strict=True)]
                                          for side in beauty.STOCK if side in stored})
         except (OSError, ValueError, KeyError, TypeError, NameError):
             pass
+
+    def start(self, what):
+        """From the launcher: 'Take selfie' or 'Take portrait'"""
+        self.first = STARTS.get(what)
+        choices = [c[1:] for c in CHOICES]
+        if self.window and self.first in choices:
+            self.lens.set_selected(choices.index(self.first))
 
     def do_activate(self):
         if self.window:
@@ -323,7 +407,12 @@ class Photo(Gtk.Application):
         self.lens.connect('notify::selected', self.switch)
         bar.set_title_widget(self.lens)
         if SESSION:
-            bar.pack_end(self.option_menu())
+            self.lens.set_list_factory(self.lens.get_factory())
+            self.lens.set_factory(self.briefly())
+            bar.pack_start(self.quick())
+            options = self.option_menu()
+            options.get_first_child().add_css_class('turns')       # not its menu
+            bar.pack_end(options)
         self.window.set_titlebar(bar)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_bottom(16)
@@ -340,6 +429,11 @@ class Photo(Gtk.Application):
         self.preview.add_controller(hold)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens) if SESSION else Gtk.Box(visible=False)
         self.use_keys = volume_keys(self.window, lambda: self.options['volume'], self.zoom_bar.step if SESSION else None, self.tap, self.burst, self.let_go)
+        self.mode_bar = finder.Modes(self.pick, 'Photo') if SESSION else Gtk.Box(visible=False)
+        if SESSION:
+            self.mode_bar.keys[0].set_visible(any(mode == 'portrait' for _, _, mode in CHOICES))
+            self.video = next((other for other in Gio.AppInfo.get_all() if other.get_id() == VIDEO), None)
+            self.mode_bar.keys[2].set_visible(bool(self.video))
         self.status = Gtk.Label(label='', wrap=True,
                                 justify=Gtk.Justification.CENTER)
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
@@ -365,6 +459,8 @@ class Photo(Gtk.Application):
         self.other.add_css_class('circular')
         self.other.connect('clicked', self.turn_around)
         row = Gtk.CenterBox(start_widget=self.review, center_widget=self.shutter, end_widget=self.other)
+        for widget in (self.review, self.other, self.zoom_bar):
+            widget.add_css_class('turns')
         self.panel = Gtk.Grid(column_spacing=8, row_spacing=6, halign=Gtk.Align.CENTER)
         self.panel.set_visible(False)
         self.temps = (None, *(p[0] for p in pro.presets()))
@@ -378,7 +474,7 @@ class Photo(Gtk.Application):
             picker.connect('notify::selected', self.adjust)
             self.pickers.append((picker, default))
             field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            field.append(Gtk.Label(label=name))
+            field.append(explained(name))
             field.append(picker)
             self.panel.attach(field, i, 0, 1, 1)
         self.peaking = False        # sharp edges are green
@@ -396,11 +492,20 @@ class Photo(Gtk.Application):
         if SESSION:
             finder.held(self.near, self.peak)
         self.ev_bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)
-        self.ev_bar.append(Gtk.Label(label='Brightness'))
+        self.ev_bar.append(explained('Brightness'))
         self.bias = Gtk.DropDown.new_from_strings([f'{v:+g} EV' if v else '0 EV' for v in pro.EV])
         self.bias.set_selected(pro.EV.index(0))
         self.bias.connect('notify::selected', self.adjust)
         self.ev_bar.append(self.bias)
+        self.sun = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, pro.EV[0], pro.EV[-1], .1)
+        self.sun.update_property([Gtk.AccessibleProperty.LABEL], ['Brightness'])
+        self.sun.add_mark(0, Gtk.PositionType.TOP, None)
+        self.sun.set_value(0)
+        self.sun.set_size_request(160, -1)
+        self.sun.set_halign(Gtk.Align.START)
+        self.sun.set_valign(Gtk.Align.START)
+        self.sun.set_visible(False)
+        self.sun.connect('value-changed', self.brighten)
         self.blur = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 7, 1)
         self.blur.update_property([Gtk.AccessibleProperty.LABEL], ['Background blur'])
         self.blur.set_round_digits(0)
@@ -439,7 +544,7 @@ class Photo(Gtk.Application):
         reset = Gtk.Button(label='Reset')
         reset.connect('clicked', self.reset_pro)
         focus_row = Gtk.Box(spacing=6)
-        for widget in (Gtk.Label(label='Focus'), self.auto_focus, self.near):
+        for widget in (explained('Focus'), self.auto_focus, self.near):
             focus_row.append(widget)
         self.panel.attach(focus_row, 0, 1, 3, 1)
         self.tone = pro.Tone()
@@ -462,7 +567,7 @@ class Photo(Gtk.Application):
         self.select_level()
         self.show_zoom()
         self.show_exposure()
-        for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar, self.status, row):
+        for widget in (self.preview, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar, self.status, self.mode_bar, row):
             box.append(widget)
             if widget != self.preview:      # that one goes from edge to edge
                 widget.set_margin_start(10)
@@ -470,7 +575,7 @@ class Photo(Gtk.Application):
         self.white = Gtk.Box(visible=False)     # the flash of Front
         self.white.add_css_class('white')
         css = Gtk.CssProvider()
-        css.load_from_string('.white { background: white; } .narrow > button { padding-left: 8px; padding-right: 8px; } .last { padding: 0; }')
+        css.load_from_string(STYLE)
         Gtk.StyleContext.add_provider_for_display(self.window.get_display(), css, 600)
         over = Gtk.Overlay(child=box)
         self.code = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=22)
@@ -494,30 +599,36 @@ class Photo(Gtk.Application):
         self.hint_key.set_size_request(160, 44)
         self.hint_key.connect('clicked', self.take_hint)
         self.hint, self.counted, self.flower = None, False, False
-        for widget in (self.code_bar, self.scan_key, self.hint_key):
+        self.lamp_key = Gtk.ToggleButton(label='Lamp', halign=Gtk.Align.CENTER, visible=False)      # once a clip goes on without the finger
+        self.lamp_key.add_css_class('osd')
+        self.lamp_key.set_size_request(120, 44)
+        self.lamp_key.connect('toggled', lambda key: (setattr(self, 'lamp', key.get_active()), self.shine()))
+        self.guide, self.guided = Gtk.Label(halign=Gtk.Align.CENTER, visible=False), 0
+        for name in ('osd', 'guide'):
+            self.guide.add_css_class(name)
+        for widget in (self.code_bar, self.scan_key, self.hint_key, self.lamp_key, self.guide):
             found.append(widget)
         over.add_overlay(found)
-        self.floating = Floating(self.options['at'], lambda at: self.keep_options(dict(at=at)))
+        self.floating = Floating(self.options['at'], self.dropped)
         self.floating.connect('clicked', self.tap)
         self.shutter.bind_property('sensitive', self.floating, 'sensitive', GObject.BindingFlags.DEFAULT)
+        over.add_overlay(self.sun)
         over.add_overlay(self.floating)
         over.add_overlay(self.white)
         if self.pages:
             self.editor = scan.Editor(self.pages.scanner, self.scanned)
             over.add_overlay(self.editor)
         self.window.set_child(over)
-        last = self.options['last']
-        if last in (['main', None], ['front', None]) and 'full' not in self.options['kept']:
-            last = [last[0], 'photo']
-        if self.options['keep'] and last in (choices := [list(c[1:]) for c in CHOICES]):
-            self.lens.set_selected(choices.index(last))
+        self.lens.set_selected(self.first_choice())
+        self.change_side(CHOICES[self.lens.get_selected()][1] == 'front')
+        self.set_pro(self.options['pro'])
         self.window.present()
         self.window.get_display().get_dmabuf_formats()      # GTK makes the list at first use, here and not in the camera's thread
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter and beauty. The choice is kept."""
-        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter, beauty and back to the start. The choice is kept."""
+        grid = Gtk.Grid(column_spacing=8, row_spacing=10)
         rows = itertools.count()
 
         def add(title, widget):
@@ -543,7 +654,8 @@ class Photo(Gtk.Application):
                 ('mirror', 'Mirror selfies', (False, True), ['Off', 'On']),
                 ('hdr', 'Auto HDR', (False, True), ['Off', 'On']),
                 ('place', 'Location tags', (False, True), ['Off', 'On']),
-                ('mark', 'Watermark', (0, 1, 2, 3), ['Off', 'A52', 'Date', 'Both']),
+                ('date', 'Its date', (0, 1, 2), ['Long', 'Short', 'Digits']),
+                ('clock', 'Its time', (0, 1), ['24 h', '12 h']),
                 ('corner', 'Its place', (0, .5, 1), ['Left', 'Middle', 'Right']),
                 ('high', 'Its height', (False, True), ['Below', 'Above']),
                 ('serif', 'Its font', (False, True), ['Plain', 'Serif']),
@@ -564,33 +676,31 @@ class Photo(Gtk.Application):
                 key.connect('toggled', self.choose, name, value)
                 keys.append(key)
                 self.option_keys[name, value] = key
+            if name == 'date':
+                add('Watermark', self.several('marks', {1: 'Name', 2: 'Date', 4: 'Time'}, lambda part: self.options['marks'] & part, self.choose_mark))
             add(title, keys)
             if name == 'serif':
                 add('Its text', self.words)
-        keys = Gtk.Box(homogeneous=True)
-        keys.add_css_class('linked')
-        keys.add_css_class('narrow')
-        for name, label in KEPT.items():
-            key = Gtk.ToggleButton(label=label, active=name in self.options['kept'])
-            key.connect('toggled', self.choose_kept, name)
-            keys.append(key)
-            self.option_keys['kept', name] = key
-        add('Keep', keys)
+            if name == 'codes':
+                saved = Gtk.Button(label='From a picture')
+                saved.connect('clicked', lambda _: self.pick_picture('Picture with a QR code', self.read_picture))
+                add('', saved)
+        add('Keep', self.several('kept', KEPT, lambda name: name in self.options['kept'], self.choose_kept))
         names = self.filter_names = [None, *filters.names()]
         if names[1:]:
             self.filter = Gtk.DropDown.new_from_strings(['None', *names[1:]])
             self.filter.set_selected(names.index(self.options['filter']))
             self.filter.set_hexpand(True)
+            self.filter.set_list_factory(self.sampled())
             choice = Gtk.Box(spacing=4)
             choice.append(self.filter)
             self.new_filter, self.no_filter = (Gtk.Button(icon_name=icon, tooltip_text=tip) for icon, tip in (
                 ('list-add-symbolic', 'New filter from a picture'), ('user-trash-symbolic', 'Delete this filter')))
-            for key, act in ((self.new_filter, self.pick_picture), (self.no_filter, self.delete_filter)):
+            for key, act in ((self.new_filter, lambda _: self.pick_picture('Picture to use as a filter', self.cut_filter)), (self.no_filter, self.ask_delete)):
                 key.update_property([Gtk.AccessibleProperty.LABEL], [key.get_tooltip_text()])
                 key.connect('clicked', act)
                 choice.append(key)
             self.new_filter.set_visible(my_filter.ROOT.is_dir())
-            self.no_filter.set_visible(filters.is_own(self.options['filter']))
             self.strong = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, filters.STRONGEST, 1)
             self.strong.update_property([Gtk.AccessibleProperty.LABEL], ['Filter strength'])
             self.strong.set_round_digits(0)
@@ -601,7 +711,17 @@ class Photo(Gtk.Application):
             self.strong.set_sensitive(self.options['filter'] is not None)
             for widget, signal in ((self.filter, 'notify::selected'), (self.strong, 'value-changed')):
                 widget.connect(signal, self.choose_filter, names)
-            add('Filter', choice)
+            self.title = Gtk.Entry(max_length=30, width_chars=8)
+            self.title.update_property([Gtk.AccessibleProperty.LABEL], ['Name of this filter'])
+            self.title.connect('activate', self.rename_filter)
+            away = Gtk.EventControllerFocus()
+            away.connect('leave', self.rename_filter)
+            self.title.add_controller(away)
+            self.name_filter()
+            both = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            both.append(choice)
+            both.append(self.title)
+            add('Filter', both)
             add('Strength', self.strong)
         self.faces = []
         for title in beauty.LEVELS if self.beauty else ():
@@ -613,14 +733,17 @@ class Photo(Gtk.Application):
             scale.connect('value-changed', self.choose_beauty)
             self.faces.append(scale)
             add(title, scale)
+        again = Gtk.Button(label='Reset settings')
+        again.connect('clicked', lambda _: self.ask('Reset camera settings?', 'Reset', self.start_over))
+        grid.attach(again, 0, next(rows), 2, 1)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter, beauty and reset'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
     def show_options(self, *_):
-        """The LED is on the back. Front has the white screen, which cannot tell yet when it is dark enough."""
+        """The LED is on the back, in Macro as a steady light. Front has the white screen."""
         self.menu.set_max_content_height(max(200, self.window.get_height() - 120))
         lens, mode = CHOICES[self.lens.get_selected()][1:]
         for scale, level in zip(self.faces, self.options['front' if lens == 'front' else 'back'] if self.faces else ()):
@@ -629,23 +752,95 @@ class Photo(Gtk.Application):
             scale.handler_unblock_by_func(self.choose_beauty)
             scale.set_sensitive((lens, mode) in BEAUTY)
         for value in (0, 1, 2):
-            self.option_keys['flash', value].set_sensitive(
-                self.lights_up(mode) and lens in ('main', 'front'))
+            self.option_keys['flash', value].set_sensitive(value in self.flashes(lens, mode))
         for (name, _), key in self.option_keys.items():
-            if name in ('corner', 'high', 'serif'):
-                key.set_sensitive(self.options['mark'])
+            if name in ('corner', 'high', 'serif', 'date', 'clock'):
+                key.set_sensitive(self.options['marks'] & {'date': 2, 'clock': 4}.get(name, 7))
             if name == 'metering':
                 key.set_sensitive(mode == 'pro' and None in self.by_hand())
-        self.words.set_sensitive(self.options['mark'] & 1)
+        self.words.set_sensitive(self.options['marks'] & 1)
 
-    def lights_up(self, mode):
+    def briefly(self):
+        """The list of cameras shows only the size while it is closed, the row of modes has the rest."""
+        brief = Gtk.SignalListItemFactory()
+        brief.connect('setup', lambda _, item: item.set_child(Gtk.Label()))
+        brief.connect('bind', lambda _, item: item.get_child().set_text(item.get_item().get_string().rpartition(' · ')[2].removeprefix('Main ')))
+        return brief
+
+    def quick(self):
+        """Flash, timer and shape at the top, as on stock. A touch goes on to the next value."""
+        row, self.fast = Gtk.Box(), {}
+        for name, icon, title in ('flash', 'thunderbolt-symbolic', 'Flash'), ('timer', 'alarm-symbolic', 'Timer'), ('shape', None, 'Shape'):
+            inside, text = Gtk.Box(spacing=2), Gtk.Label()
+            if icon:
+                inside.append(Gtk.Image(icon_name=icon))
+            inside.append(text)
+            key = Gtk.Button(child=inside, has_frame=False, tooltip_text=title)
+            key.add_css_class('turns')
+            key.add_css_class('fast')
+            key.connect('clicked', self.advance, name)
+            self.fast[name] = key, text
+            row.append(key)
+        return row
+
+    def advance(self, _key, name):
+        lens, mode = CHOICES[self.lens.get_selected()][1:]
+        values = dict(flash=self.flashes(lens, mode), timer=TIMERS, shape=photo_session.SHAPES)[name]
+        now = self.options[name] if self.options[name] in values else 0         # Auto is Off in Macro
+        self.option_keys[name, values[(values.index(now) + 1) % len(values)]].set_active(True)
+
+    def show_quick(self):
+        lens, mode = CHOICES[self.lens.get_selected()][1:]
+        flash = self.flashes(lens, mode)
+        for name, text, shown in (('flash', ('Off', 'Auto' if 1 in flash else 'Off', 'On')[self.options['flash']], flash),
+                                  ('timer', f'{self.options["timer"]} s' if self.options['timer'] else 'Off', mode != 'panorama'), ('shape', self.options['shape'], mode != 'panorama')):
+            key, label = self.fast[name]
+            key.set_visible(bool(shown))
+            key.set_sensitive(self.lens.get_sensitive())
+            if label.get_text() != text:
+                label.set_text(text)
+                key.update_property([Gtk.AccessibleProperty.LABEL], [f'{key.get_tooltip_text()} {text}'])
+
+    def flashes(self, lens, mode):
+        """The flash settings that count there"""
+        return () if not self.lights_up(lens, mode) else (0, 1, 2) if lens in ('main', 'front') else (0, 2) if lens == 'macro' else ()
+
+    def lights_up(self, lens, mode):
         """In Pro the 3A library measures the flash, so exposure has to be automatic."""
-        return mode in ('photo', None) or mode == 'pro' and self.by_hand() == (None, None)
+        return mode in ('photo', None) or (lens, mode) == ('front', 'portrait') or mode == 'pro' and self.by_hand() == (None, None)
 
     def flash(self):
         """The flash setting where it counts: 1 if it is dark, 2 always"""
-        wanted = self.options['flash'] if self.lights_up(self.capture_mode) else 0
+        wanted = self.options['flash'] if self.lights_up(self.camera, self.capture_mode) else 0
         return wanted if self.camera in ('main', 'front') else 0
+
+    def shine(self):
+        """In Macro the lamp is on or off, as on stock, and as bright as in A52 Video. A clip from the shutter button begins with the flash setting."""
+        # ponytail: if the app is killed, the lamp stays on until the Torch tile switches it off
+        on = self.camera == 'macro' and self.options['flash'] == 2 and self.mode in ('preview', 'processing') or self.lamp and isinstance(self.gif, clip.Clip)
+        if on != self.shines:
+            self.shines = on
+            try:
+                LAMP.write_text('8' if on else '0')
+            except OSError as error:
+                print(f'The lamp does not obey: {error}', flush=True)
+
+    def room(self):
+        """How many photos still fit, by stock's guess of their size"""
+        try:
+            disk = os.statvfs(pictures().parent)
+        except OSError:
+            return math.inf
+        if not SESSION:
+            return math.inf
+        w, h = photo_session.picture_size(self.camera, self.capture_mode or 'native', self.options['shape'])
+        return max(0, (disk.f_bavail * disk.f_frsize - SPARE) // (w * h // 4500 * 150 // 80 * 1024))
+
+    def crammed(self):
+        if self.room():
+            return False
+        self.notice = 'Not enough storage space'
+        return True
 
     def light(self, on, half=False):
         """The whole screen white and as bright as it gets, as Samsung's camera does for a selfie. In Night it is half white and no brighter."""
@@ -673,8 +868,6 @@ class Photo(Gtk.Application):
         self.keep_options({name: value})
         self.cancel()
         self.pose()
-        if name == 'mark':
-            self.show_options()
         if name == 'volume':
             self.use_keys()
         if name == 'voice':
@@ -682,7 +875,7 @@ class Photo(Gtk.Application):
         if name == 'place' and self.session:
             self.where.run(value)
         if self.session:
-            if self.spot and name == 'shape' and self.session.direct:
+            if self.spot and name == 'shape':
                 self.forget()
             self.shape()
 
@@ -690,24 +883,56 @@ class Photo(Gtk.Application):
         """What the next photo gets besides its look: how the phone is held and where, and two of the choices"""
         if self.session:
             self.session.turn, self.session.mirror, self.session.place = self.hold.turn, self.options['mirror'], self.where
-            kind = self.options['mark']
-            self.session.mark = (kind & 1 and (self.options['words'] or mark.NAME), kind & 2, *(self.options[name] for name in ('corner', 'high', 'serif'))) if kind else None
+            parts = self.options['marks']
+            moment = ' '.join(form for part, form in ((2, mark.DATES[self.options['date']]), (4, mark.TIMES[self.options['clock']])) if parts & part)
+            self.session.mark = (parts & 1 and (self.options['words'] or mark.NAME), moment, *(self.options[name] for name in ('corner', 'high', 'serif'))) if parts else None
             self.session.hdr = self.options['hdr'] and self.capture_mode != 'food'      # as on stock
             self.session.metering = self.options['metering'] if self.capture_mode == 'pro' else None
         for helper in filter(None, (self.beauty, self.scenes, self.palm, self.tips)):
             helper.turn = self.hold.turn
+        if self.finder:
+            self.finder.turn = self.hold.turn
+            self.window.remove_css_class(f'turn{self.turned}')      # the small keys turn with the phone, as on stock
+            self.turned = self.hold.turn
+            self.window.add_css_class(f'turn{self.turned}')
 
     def keep_options(self, changed):
         self.options.update(changed)
         try:
             OPTIONS.parent.mkdir(parents=True, exist_ok=True)
-            OPTIONS.write_text(json.dumps(self.options))
+            part = OPTIONS.with_suffix('.new')      # a full disk leaves the old ones
+            part.write_text(json.dumps(self.options))
+            part.replace(OPTIONS)
         except OSError as error:
             print(f'Options not kept: {error.strerror}', flush=True)
 
+    def several(self, name, choices, chosen, change):
+        """Keys in a row, each on or off by itself"""
+        keys = Gtk.Box(homogeneous=True)
+        keys.add_css_class('linked')
+        keys.add_css_class('narrow')
+        for value, label in choices.items():
+            key = self.option_keys[name, value] = Gtk.ToggleButton(label=label, active=bool(chosen(value)))
+            key.connect('toggled', change, value)
+            keys.append(key)
+        return keys
+
+    def choose_mark(self, key, part):
+        self.keep_options(dict(marks=self.options['marks'] & ~part | part * key.get_active()))
+        self.pose()
+        self.show_options()
+
     def choose_kept(self, key, name):
         self.keep_options(dict(kept=[other for other in KEPT if (key.get_active() if other == name else other in self.options['kept'])],
-                               wide=self.wide()))
+                               wide=self.wide() if self.zoom_bar.steps[0] == 1 else self.options['wide']))
+
+    def dropped(self, at):
+        """As on stock the floating shutter goes away on the fixed one"""
+        found, where = self.floating.compute_bounds(self.shutter)
+        if found and self.shutter.contains(where.get_center().x, where.get_center().y):
+            at = self.floating.at = BESIDE
+            self.option_keys['floating', False].set_active(True)
+        self.keep_options(dict(at=at))
 
     def wide(self):
         """Front has two angles where the zoom starts at 1, and shows the wide one"""
@@ -715,33 +940,59 @@ class Photo(Gtk.Application):
 
     def choose_filter(self, *args):
         name = args[-1][self.filter.get_selected()]
+        if name and not self.options['filter'] and self.scenes and self.options['scenes']:
+            self.notice = 'Scene optimizer turned off to apply filter'
         self.keep_options(dict(filter=name, strength=round(self.strong.get_value())))
         self.strong.set_sensitive(name is not None)
-        self.no_filter.set_visible(filters.is_own(name))
+        self.name_filter()
         self.show_tone()
 
-    def pick_picture(self, *_):
+    def pick_picture(self, title, use):
         pictures = Gtk.FileFilter()
         pictures.add_pixbuf_formats()
-        Gtk.FileDialog(title='Picture to use as a filter', default_filter=pictures).open(self.window, None, self.picked)
+        Gtk.FileDialog(title=title, default_filter=pictures).open(self.window, None, self.picked, use)
 
-    def picked(self, dialog, result):
+    def picked(self, dialog, result, use):
         try:
             picture = dialog.open_finish(result).get_path()
         except GLib.Error:      # nothing chosen
             return
-        self.make_filter(picture)
+        use(picture)
         if self.mode == 'idle':     # the dialog had closed the camera
             self.open_preview()
 
-    def make_filter(self, picture):
+    def read_picture(self, picture):
+        """A code in a saved picture, as in the scanner of Samsung's app"""
+        def read():
+            try:
+                text = qr.in_picture(picture)
+            except (OSError, TypeError, subprocess.SubprocessError):       # TypeError: the picture is on no disk
+                text = None
+            GLib.idle_add(found, text)
+
+        def found(text):
+            if text:
+                self.tell_code(text, True)
+            else:
+                self.notice = "Couldn't read QR code"
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def cut_filter(self, picture):
+        try:
+            my_filter.check(picture)
+            my_filter.Cut(self.window, picture, lambda part: self.make_filter(picture, part)).present()
+        except (ValueError, GLib.Error) as error:
+            self.notice = str(error) if isinstance(error, ValueError) else 'Not a picture'
+
+    def make_filter(self, *picture):
         self.new_filter.set_sensitive(False)
         self.notice = 'Making the filter…'
-        threading.Thread(target=self.mix, args=(picture,), daemon=True).start()
+        threading.Thread(target=self.mix, args=picture, daemon=True).start()
 
-    def mix(self, picture):
+    def mix(self, *picture):
         try:
-            name, notice = my_filter.make(picture), None
+            name, notice = my_filter.make(*picture), None
         except (OSError, ValueError, subprocess.SubprocessError, GLib.Error) as error:
             name, notice = None, str(error) if type(error) is ValueError else 'Could not make the filter'
         GLib.idle_add(self.mixed, name, notice)
@@ -754,9 +1005,90 @@ class Photo(Gtk.Application):
             self.filter.get_model().append(name)
             self.filter.set_selected(len(self.filter_names) - 1)
 
-    def delete_filter(self, *_):
-        place = self.filter.get_selected()
-        name = self.filter_names[place]
+    def ask(self, question, yes, act):
+        def answered(dialog, result):
+            try:
+                if dialog.choose_finish(result):
+                    act()
+            except GLib.Error:      # closed
+                pass
+
+        Gtk.AlertDialog(message=question, buttons=['Cancel', yes], cancel_button=0, default_button=1).choose(self.window, None, answered)
+
+    def start_over(self):
+        self.over = True
+        self.window.close()
+
+    def ask_delete(self, *_):
+        name = self.filter_names[self.filter.get_selected()]
+        self.ask(f'Delete {name}?', 'Delete', lambda: self.delete_filter(name))
+
+    def sampled(self):
+        """The rows of the list of filters: what the camera sees with each of them"""
+        self.tiny, self.rows = {}, []
+
+        def setup(_, item):
+            row = Gtk.Box(spacing=12)
+            row.append(Gtk.Picture(width_request=42, height_request=56))
+            row.append(Gtk.Label(xalign=0, hexpand=True))
+            row.append(Gtk.Image(icon_name='object-select-symbolic'))
+            item.set_child(row)
+            self.rows.append(item)
+
+        def bind(_, item):
+            name = item.get_item().get_string()
+            picture, text, _mark = item.get_child()
+            picture.set_paintable(self.tiny.setdefault(name, finder.Finder(size=filters.Samples.SIZE)))
+            text.set_text(name)
+
+        rows = Gtk.SignalListItemFactory()
+        rows.connect('setup', setup)
+        rows.connect('bind', bind)
+        return rows
+
+    def want_samples(self):
+        """Only while the list is open"""
+        rows = [row for row in self.rows if row.get_item() and row.get_child().get_mapped()]
+        self.samples.wanted, self.samples.level = tuple(self.filter_names) if rows and self.filter_names[1:] else (), self.options['strength']
+        for row in rows:
+            row.get_child().get_last_child().set_opacity(row.get_item() == self.filter.get_selected_item())
+
+    def show_samples(self, made):
+        for name, pixels in made.items():
+            if picture := self.tiny.get(name or 'None'):
+                picture.mirror = self.finder.mirror
+                w, h = self.samples.SIZE
+                picture.show(Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(pixels), w * 4))
+
+    def name_filter(self):
+        name = self.options['filter']
+        own = filters.is_own(name)
+        self.no_filter.set_visible(own)
+        self.title.set_visible(own)
+        self.title.set_text(name if own else '')
+
+    def rename_filter(self, *_):
+        old, new = self.options['filter'], ' '.join(self.title.get_text().replace('/', ' ').split()).lstrip('. ')
+        if not filters.is_own(old) or new == old:
+            return
+        if new in ('', 'None', *dict(filters.STOCK), *filters.names()):
+            self.notice = 'This name is taken' if new else 'A filter needs a name'
+            self.name_filter()
+            return
+        filters.file(old).rename(filters.file(new))
+        place = self.filter_names.index(old)
+        if self.options['other'].get('filter') == old:
+            self.options['other']['filter'] = new
+        self.filter.set_selected(0)
+        self.filter_names[place] = new
+        self.filter.get_model().splice(place, 1, [new])
+        self.filter.set_selected(place)
+        self.notice = None
+
+    def delete_filter(self, name):
+        place = self.filter_names.index(name)
+        if self.options['other'].get('filter') == name:
+            self.options['other']['filter'] = None
         self.filter.set_selected(0)
         del self.filter_names[place]
         self.filter.get_model().remove(place)
@@ -786,7 +1118,7 @@ class Photo(Gtk.Application):
 
     def shape(self):
         """The viewfinder shows the part that the photo will have."""
-        self.session.shape = photo_session.SHAPES[0] if self.capture_mode == 'portrait' else self.options['shape']
+        self.session.shape = self.options['shape']
         w, h = photo_session.picture_size(self.camera, self.capture_mode or 'native', self.session.shape)
         scale = min(1440 / w, 1080 / h)
         self.finder.size = tuple(round(side * scale / 2) * 2 for side in (w, h))     # a clip can only be cut at even places
@@ -888,19 +1220,40 @@ class Photo(Gtk.Application):
             self.timer = 0
         if self.mode == 'preview' and self.capture_mode != 'panorama':
             self.shutter.set_label(self.ready_label())
+            self.show_count(0)
+
+    def show_count(self, seconds):
+        """Large in the viewfinder, as on stock"""
+        if self.finder:
+            self.finder.count, self.finder.since = seconds, time.monotonic()
+
+    def wait_out(self, over):
+        """Seconds left of a long exposure, while there are no new pictures"""
+        left = 0 if over else max(1, math.ceil(self.ends - time.monotonic()))
+        if self.finder:
+            if left != self.finder.count:
+                self.show_count(left)
+            self.finder.invalidate_contents()
+        self.shutter.set_label(f'{left} s' if left else 'Saving…')
+        if not left:
+            self.ends = 0
 
     def tick(self):
         self.left -= 1
+        self.show_count(max(self.left, 0))
         if self.left > 0 or not self.fresh():
             self.shutter.set_label(f'Cancel · {max(self.left, 1)}')
             return True
         self.timer = 0
+        self.shutter.set_label(self.ready_label())
         self.shoot()
         return False
 
     def view_photo(self, *_):
         if self.mode in ('idle', 'preview') and not self.closing:
             self.review.open_saved(self.window, SimpleNamespace(set_text=self.tell))
+            if not self.review.path:
+                self.review.look()
 
     def tell(self, text):
         self.notice = text
@@ -917,8 +1270,10 @@ class Photo(Gtk.Application):
             GLib.timeout_add(300, lambda: not self.seen() and self.hidden())
         elif self.mode == 'idle' and not self.closing:      # as on stock: live whenever the app is in front
             self.open_preview()
+            self.review.look()
 
     def hidden(self, *_):
+        self.keep_options(dict(pro=self.by_pro()))
         if self.mode in ('preview', 'switch', 'shutter', 'sweep', 'processing'):
             self.halt('stop', 'Finishing photo…' if self.mode == 'processing' else 'Closing camera…')
 
@@ -940,6 +1295,7 @@ class Photo(Gtk.Application):
         self.blur_bar.set_sensitive(enabled)
         self.food_bar.set_sensitive(enabled)
         self.zoom_bar.set_sensitive(enabled)
+        self.mode_bar.set_sensitive(enabled)
 
     def set_zoom(self, zoom):
         if self.tips:
@@ -955,6 +1311,8 @@ class Photo(Gtk.Application):
                     self.locking, self.latched = False, self.session.fixed
                     self.spot = self.spot if self.latched else None
                     self.session.focus(None, keep=self.latched)
+                    if not self.latched:
+                        self.even_out()
         if 'angle' in self.options['kept'] and self.zoom_bar.steps[0] == 1 and self.wide() != self.options['wide']:
             self.keep_options(dict(wide=self.wide()))
 
@@ -970,19 +1328,56 @@ class Photo(Gtk.Application):
         return other if other in [c[1:] for c in CHOICES] else None
 
     def swipe(self, gesture, fast_x, fast_y):
-        """Up or down changes between the back and Front, with stock's limits: 40 units, and closer to straight than 50 degrees."""
+        """
+        Up or down changes between the back and Front, with stock's limits: 40 units, and closer to straight than 50 degrees.
+        Left or right goes along the row of modes.
+        """
         x, y = (now - then for now, then in zip(gesture.get_point(gesture.get_last_updated_sequence())[1:], self.landed))
-        if (self.mode != 'preview' or self.pulls or not self.lens.get_sensitive() or max(abs(x), abs(y)) < 40
-                or abs(fast_y) <= max(abs(fast_x), 50) or math.degrees(math.atan2(abs(y), abs(x))) < 50):
+        if self.mode != 'preview' or self.pulls or not self.lens.get_sensitive() or max(abs(x), abs(y)) < 40:
             return
-        self.turn_around()
+        steep = math.degrees(math.atan2(abs(y), abs(x)))
+        if abs(fast_y) > max(abs(fast_x), 50) and steep >= 50:
+            self.turn_around()
+        elif abs(fast_x) > max(abs(fast_y), 50) and steep <= 40:
+            self.mode_bar.next(-1 if x > 0 else 1)
+
+    def pick(self, name):
+        """A key in the row of modes, which stays on the same side of the phone"""
+        if self.mode not in ('preview', 'idle') or not self.lens.get_sensitive():
+            return
+        if name == 'More':
+            self.lens.emit('activate')      # opens the list
+        elif name == 'Video':
+            self.hidden()       # one app at a time has the camera
+            self.video.launch([], self.window.get_display().get_app_launch_context())
+        elif name != self.mode_bar.name:
+            choices, side = [c[1:] for c in CHOICES], 'front' if self.options['selfie'] else 'main'
+            there = self.usual(side) if name == 'Photo' else (side, 'portrait')
+            self.lens.set_selected(choices.index(there) if there in choices else [mode for _, mode in choices].index('portrait'))
+
+    def mode_name(self):
+        _, lens, mode = CHOICES[self.lens.get_selected()]
+        return 'Macro' if lens == 'macro' else {None: 'Photo', 'hdr': 'HDR'}.get(mode) or mode.title()
+
+    def usual(self, side):
+        """What Photo is there: each side keeps its 64 or 32 MP until they are switched off, also over other modes"""
+        return side, None if side in self.options['full'] else 'photo'
+
+    def first_choice(self):
+        last = tuple(self.options['last'] or ())
+        if self.first:
+            last = self.first
+        elif not self.options['keep'] or last in (('main', None), ('front', None)):
+            last = self.usual(last[0] if self.options['keep'] else 'main')
+        choices = [c[1:] for c in CHOICES]
+        return choices.index(last) if last in choices else 0
 
     def turn_around(self, *_):
         """The other side, in the same mode if it has that"""
         _, lens, mode = CHOICES[self.lens.get_selected()]
         choices, other = [c[1:] for c in CHOICES], 'main' if lens == 'front' else 'front'
-        same = other, mode if lens in ('main', 'front') or mode else 'photo'
-        self.lens.set_selected(choices.index(same if same in choices else (other, 'photo')))
+        same = other, mode
+        self.lens.set_selected(choices.index(same if mode not in ('photo', None) and same in choices else self.usual(other)))
 
     def strength(self, *_):
         if self.session and self.capture_mode == 'portrait':
@@ -991,7 +1386,11 @@ class Photo(Gtk.Application):
     def can_lock(self):
         """Where stock locks focus and exposure: Main, in Pro what is not set by hand"""
         return (self.camera == 'main' and self.capture_mode != 'food' and self.session
-                and (self.session.direct or self.capture_mode == 'portrait') and not self.finder.guide and any(self.automatic()))
+                and self.touches() and not self.finder.guide and any(self.automatic()))
+
+    def touches(self):
+        """Whether the camera can follow a finger"""
+        return self.session.direct or self.capture_mode == 'portrait'
 
     def automatic(self):
         """Focus and exposure: whether the camera sees to them"""
@@ -1023,7 +1422,7 @@ class Photo(Gtk.Application):
         After a long press, or a touch of the padlock, they and the white balance stay as they are, until the next touch.
         """
         blurs = (self.camera, self.capture_mode) == ('main', 'portrait')
-        if self.mode != 'preview' or self.closing or self.moved or not self.session or not (blurs or self.session.direct):
+        if self.mode != 'preview' or self.closing or self.moved or not self.session or not self.touches():
             return
         if self.finder.circle:
             place = self.place(x, y)
@@ -1063,7 +1462,7 @@ class Photo(Gtk.Application):
         if self.locking and self.mode == 'preview' and (late or self.session.steady):
             self.locking = False
             self.session.fix(True, True)
-        elif late and not self.latched and self.session.direct and (photo or self.mode == 'preview' and self.session.moved):
+        elif late and not self.latched and (self.session.direct or self.camera == 'front') and (photo or self.mode == 'preview' and self.session.moved):
             self.forget()
 
     def forget(self):
@@ -1074,9 +1473,30 @@ class Photo(Gtk.Application):
         self.even_out()
 
     def even_out(self):
-        """As on stock a touch, and its end, take back the brightness chosen for a usual photo. In Pro it stays."""
-        if self.capture_mode == 'photo':
-            self.bias.set_selected(pro.EV.index(0))
+        """As on stock a touch, and its end, take back the brightness chosen with the slider"""
+        self.sun.set_value(0)
+
+    def brighten(self, *_):
+        """With the slider below the touched place"""
+        self.aimed = time.monotonic()
+        self.adjust()
+
+    def place_sun(self):
+        """Stock's slider for the brightness: 3 s below the touched place, or above where there is no room. With the lock it stays, half there."""
+        age = time.monotonic() - self.aimed
+        shown = bool(self.spot and not self.session.fallback and self.mode == 'preview' and self.capture_mode in USUAL and self.touches() and (self.latched or age < TOUCHED))
+        self.sun.set_visible(shown)
+        if not shown:
+            return
+        self.sun.set_opacity(.5 if self.latched and age > 2 else 1)
+        w, h = self.preview.get_width(), self.preview.get_height()
+        _, _, wide, high = self.shown(0, 0)
+        x, y = w / 2 + (self.spot[0] - .5) * wide, h / 2 + (self.spot[1] - .5) * high
+        tall, away = self.sun.measure(Gtk.Orientation.VERTICAL, -1).natural, wide / 16 + 6
+        y = y + away if y + away + tall <= (h + high) / 2 else y - away - finder.LOCK - tall
+        corner = self.preview.compute_point(self.sun.get_parent(), Graphene.Point().init(max(0, min(w - 160, x - 80)), y))[1]
+        self.sun.set_margin_start(round(corner.x))
+        self.sun.set_margin_top(max(0, round(corner.y)))
 
     def by_hand(self):
         """Shutter and ISO by hand in Pro, None for Auto, the last choice of each"""
@@ -1085,11 +1505,11 @@ class Photo(Gtk.Application):
 
     def show_exposure(self):
         _, lens, mode = CHOICES[self.lens.get_selected()]
-        self.ev_bar.set_visible((lens, mode) == ('main', 'photo') or mode == 'pro' and None in self.by_hand())
+        self.ev_bar.set_visible(not SESSION and (lens, mode) == ('main', 'photo') or mode == 'pro' and None in self.by_hand())
 
     def adjust(self, *_):
         self.show_exposure()
-        if self.mode == 'preview' and self.capture_mode in ('pro', 'photo'):
+        if self.mode == 'preview' and self.capture_mode in ('pro', *USUAL):
             settings = self.settings()
             if self.session and self.session.adjust(settings):
                 self.manual = settings
@@ -1141,10 +1561,30 @@ class Photo(Gtk.Application):
             picker.set_selected(default)
         self.auto_focus.set_active(True)
 
+    def by_pro(self):
+        """All that is set in Pro. As on stock it lasts until Reset, also when the app is closed."""
+        return dict(zip(('shutter', 'iso'), self.by_hand()), kelvin=self.temps[self.pickers[2][0].get_selected()],
+                    focus=None if self.auto_focus.get_active() else round(self.near.get_value(), 1), ev=pro.EV[self.bias.get_selected()], tone=asdict(self.tone))
+
+    def set_pro(self, kept):
+        for name, values, (picker, _) in zip(('shutter', 'iso', 'kelvin'), ((*pro.SPEEDS, None), (*pro.ISO, None), self.temps), self.pickers):
+            if name in kept and kept[name] in values:
+                picker.set_selected(values.index(kept[name]))
+        if kept.get('ev') in pro.EV:
+            self.bias.set_selected(pro.EV.index(kept['ev']))
+        if isinstance(kept.get('focus'), (int, float)):
+            self.near.set_value(kept['focus'])
+            self.auto_focus.set_active(False)
+        try:
+            self.tone = pro.Tone(**kept.get('tone', {}))
+        except (TypeError, ValueError):
+            pass
+        self.select_level()
+
     def settings(self):
         _, lens, mode = CHOICES[self.lens.get_selected()]
         ev = pro.EV[self.bias.get_selected()]
-        if (lens, mode) == ('main', 'photo') and ev:
+        if SESSION and mode in USUAL and (ev := round(self.sun.get_value(), 1)) or (lens, mode) == ('main', 'photo') and not SESSION and ev:
             return pro.AutoExposure(ev)
         if mode != 'pro':
             return None
@@ -1154,7 +1594,13 @@ class Photo(Gtk.Application):
 
     def switch(self, *_):
         _, lens, mode = CHOICES[self.lens.get_selected()]
-        self.keep_options(dict(last=[lens, mode]))
+        self.change_side(lens == 'front')
+        full = self.options['full']
+        if lens in ('main', 'front') and mode in ('photo', None):
+            full = [side for side in ('main', 'front') if (mode is None if side == lens else side in full)]
+        self.keep_options(dict(last=[lens, mode], full=full))
+        if SESSION:
+            self.mode_bar.set(self.mode_name())
         self.panel.set_visible(mode == 'pro')
         self.blur_bar.set_visible(mode == 'portrait')
         self.food_bar.set_visible(mode == 'food')
@@ -1162,23 +1608,38 @@ class Photo(Gtk.Application):
         self.show_exposure()
         if self.mode == 'preview':
             modes = (mode, self.capture_mode)
-            biased = 'photo' in modes and pro.EV[self.bias.get_selected()]
+            biased = 'photo' in modes and pro.EV[self.bias.get_selected()]      # without a session
             if not SESSION and lens == self.camera and not biased and not {'pro', 'panorama'}.intersection(modes):
                 # Only uncompensated automatic Main still modes share the live stream.
                 self.capture_mode = mode
             else:
                 self.halt('switch', 'Switching camera…')
 
+    def change_side(self, front):
+        if not SESSION or front == self.options['selfie']:
+            return
+        new = self.options['other']
+        if new['filter'] not in self.filter_names:      # deleted since
+            new = dict(new, filter=None)
+        self.keep_options(dict(new, selfie=front, other={name: self.options[name] for name in new}))
+        for name in 'shape', 'timer', 'flash':
+            self.option_keys[name, new[name]].set_active(True)
+        if self.filter_names[1:]:
+            self.filter.set_selected(self.filter_names.index(new['filter']))
+            self.strong.set_value(new['strength'])
+
     def show_zoom(self):
-        """A new lens or mode starts at 1×, unless a zoom button asked for the lens. Portrait has no zoom, as on stock."""
+        """A new lens or mode starts at 1×, unless a zoom button asked for the lens. Portrait has no zoom, only Front's angles, as on stock."""
         if not SESSION:
             return
         _, lens, mode = CHOICES[self.lens.get_selected()]
         self.zoom_bar.lens = lens
-        self.zoom_bar.set_visible(mode in ('photo', 'night', 'hdr', 'pro', 'food') or lens in ('wide', 'macro'))
         # Front has its two angles in place of the other lens
-        angles = lens == 'front' and mode in ('photo', 'night', 'hdr')
-        self.zoom_bar.steps = (1, photo_session.NARROW, 2, 4, 10) if angles else finder.ZOOMS
+        angles = lens == 'front' and mode in ('photo', 'night', 'hdr', 'portrait')
+        self.zoom_bar.set_visible(angles or mode in ('photo', 'night', 'hdr', 'pro', 'food') or lens in ('wide', 'macro') or mode == 'panorama' and STITCHER)
+        self.zoom_bar.steps = ((1, photo_session.NARROW, 2, 4, 10) if angles else finder.ZOOMS)[:2 if mode in ('portrait', 'panorama') else None]
+        for place, key in enumerate(self.zoom_bar.keys):
+            key.set_visible(place < len(self.zoom_bar.steps))
         self.zoom_bar.keys[0].set_visible(angles or lens == 'wide' or lens == 'main' and self.beside(lens, mode) is not None)
         wide = self.options['wide'] and 'angle' in self.options['kept']
         zoom, self.next_zoom = (1 if wide else photo_session.NARROW) if angles else self.next_zoom, 1
@@ -1194,7 +1655,7 @@ class Photo(Gtk.Application):
     def burst(self):
         """As in Samsung's app: the shutter button pulled down and held, or a volume key held, takes a burst or makes a GIF."""
         if self.pulled or self.barred() or self.mode != 'preview' or self.timer or not self.fresh() or \
-                self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold'):
+                self.capture_mode not in ('photo', None) or not hasattr(self.session, 'hold') or self.crammed():
             return False
         path, look = destination(self.camera, self.capture_mode), self.look()
         look = getattr(look, 'then', look)              # as on stock without beauty
@@ -1209,6 +1670,9 @@ class Photo(Gtk.Application):
             except OSError:
                 self.spent, self.notice = True, NO_ROOM
                 return False
+        if self.session.full:
+            self.notice = 'No burst with this many megapixels'
+            return False
         if moving or self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
             self.pulled = self.spent = True
             self.shot += 1
@@ -1220,8 +1684,8 @@ class Photo(Gtk.Application):
 
     def film(self, gesture, *_):
         """As in Samsung's app: the shutter button held down records a clip, with the finger pushed up it goes on without it."""
-        if self.pulled or self.mode != 'preview' or self.timer or not self.fresh() or self.session.fallback or \
-                self.capture_mode not in ('photo', None) or not self.finder:
+        if self.pulled or self.mode != 'preview' or self.timer or not self.fresh() or not self.session or self.session.fallback or \
+                self.capture_mode not in ('photo', None) or self.crammed():
             return
         if self.session.full or self.options['filter']:
             self.notice = 'No video with ' + ('this many megapixels' if self.session.full else 'a filter')
@@ -1238,6 +1702,9 @@ class Photo(Gtk.Application):
             return
         self.shot += 1
         self.pulled, self.locked, self.mode = True, False, 'processing'
+        # ponytail: Auto goes by the hint for Night, which needs it darker than stock's lamp does
+        self.lamp_key.set_active(self.camera == 'main' and (self.flash() == 2 or self.flash() == 1 and self.session.advice == 'Night'))
+        self.shine()
         self.controls(False, held=True)
         self.review.set_sensitive(False)
         self.status.set_text('Recording until you let go · Push up to go on without the finger')
@@ -1258,6 +1725,8 @@ class Photo(Gtk.Application):
         if pulled:
             if self.gif:
                 moving, self.gif = self.gif, None
+                self.shine()
+                self.lamp_key.set_visible(False)
                 threading.Thread(target=lambda shot=self.shot: GLib.idle_add(self.saved, moving.finish(), shot)).start()
             else:
                 self.session.release()
@@ -1286,6 +1755,8 @@ class Photo(Gtk.Application):
         elif self.mode == 'processing' and isinstance(self.gif, clip.Clip):      # with a volume key
             self.end_hold()
         elif self.mode == 'preview' and self.fresh() and self.capture_mode == 'panorama':
+            if self.crammed():
+                return
             self.mode = 'sweep'
             self.lens.set_sensitive(False)
             self.shutter.set_label('Finish')
@@ -1302,6 +1773,7 @@ class Photo(Gtk.Application):
 
     def count(self, seconds):
         self.left = seconds
+        self.show_count(seconds)
         self.shutter.set_label(f'Cancel · {self.left}')
         self.timer = GLib.timeout_add(1000, self.tick)
 
@@ -1318,6 +1790,11 @@ class Photo(Gtk.Application):
     def shoot(self):
         if self.mode == 'preview':
             self.active = time.monotonic()
+            if self.crammed():
+                self.scanning = None
+                self.light(False)
+                self.controls(True)
+                return
             self.capture_tone = self.look()
             if self.session is None or self.session.fallback:
                 self.halt('shutter', 'Hold still…')
@@ -1355,6 +1832,10 @@ class Photo(Gtk.Application):
             self.review.set_sensitive(False)
             self.shutter.set_label('Saving…')
             self.status.set_text('Hold still… Saving photo')
+            speed = self.by_hand()[0] if self.capture_mode == 'pro' else None
+            self.ends = time.monotonic() + int(speed) if speed and Fraction(speed) >= 1 else 0      # as on stock
+            if self.ends:
+                self.status.set_text('Hold your phone steady.')
 
     def lit(self):
         """The exposure has followed the white screen by now."""
@@ -1365,13 +1846,16 @@ class Photo(Gtk.Application):
 
     def go_on(self):
         self.light(False)
-        self.release(True)
         self.review.set_sensitive(True)
         if self.mode == 'processing':
             self.mode = 'preview'
             self.controls(True)
             self.shutter.set_label(self.ready_label())
             self.status.set_text(self.notice)
+            if CHOICES[self.lens.get_selected()][1:] != (self.camera, self.capture_mode):       # the launcher asked for another one meanwhile
+                self.halt('switch', 'Switching camera…')
+                return
+        self.release(True)      # the camera takes a new brightness only now
 
     def saved(self, output, shot=None, note=None):
         late = shot not in (None, self.shot)        # finished in the background, and by now the camera does something else
@@ -1387,14 +1871,28 @@ class Photo(Gtk.Application):
             self.notice = note or self.session.note
         if output and not late and getattr(self.session, 'plain', False):
             self.notice = f'Saved without blur, no {self.session.missing} found'
+        if output and not late and self.camera == 'front' and self.wide() and 'angle' not in self.options['kept']:
+            self.selfies += 1
+            if self.selfies in (5, 10):
+                self.mention('angle')
+        if output and output.suffix == '.mp4':
+            self.mention('burst')
         if not late:
             self.go_on()
+
+    def mention(self, tip):
+        times, text = TIPS[tip]
+        told = self.options['told'].get(tip, 0)
+        if told < times:
+            self.notice = text
+            self.keep_options(dict(told={**self.options['told'], tip: told + 1}))
 
     def open_preview(self):
         self.sweep = None
         self.active = time.monotonic()
         self.controls(False)
         _, self.camera, self.capture_mode = CHOICES[self.lens.get_selected()]
+        self.sun.set_value(0)
         try:
             self.manual = self.settings()
         except ValueError:
@@ -1404,6 +1902,8 @@ class Photo(Gtk.Application):
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
         self.session = self.notice = self.spot = self.point = self.metered = self.scanning = None
+        if self.camera == 'front' and self.palm and self.options['palm']:
+            self.mention('palm')
         self.counted = self.flower = self.latched = self.locking = False
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
@@ -1416,14 +1916,15 @@ class Photo(Gtk.Application):
             # Food is a usual photo with an effect.
             self.session = photo_session.Session(self.camera, 'photo' if self.capture_mode == 'food' else self.capture_mode, self.manual,
                                                  lambda output, *more: GLib.idle_add(self.saved, output, *more))
-            self.session.zoom = self.zoom_bar.zoom
             self.dish.middle, self.dish.size = (.5, .5), self.dish.SIZES[1]
             self.shape()
+        if self.session:
+            self.session.zoom = self.zoom_bar.zoom
         if self.hold:
             self.hold.run(True)
             self.where.run(self.options['place'])
         if self.capture_mode == 'panorama':
-            self.sweep = panorama.Stitcher(camera_view.Direct(self.sweep_picture)) if STITCHER else panorama.Sweep()
+            self.sweep = panorama.Stitcher(camera_view.Direct(self.sweep_picture), self.camera) if STITCHER else panorama.Sweep()
         if self.finder:
             self.finder.guide = self.sweep if STITCHER else None
             if self.finder.guide:
@@ -1459,7 +1960,7 @@ class Photo(Gtk.Application):
                 # Phase detection for the focus of Main, as stock
                 os.environ['LIBCAMERA_CAMSS_PD'] = '1'
                 if self.capture_mode == 'panorama' and STITCHER:
-                    gst_run.run(wide_view(), 86400, on_frame=self.sweep.camera, stop=self.stop)
+                    gst_run.run(wide_view(self.camera), 86400, on_frame=self.sweep.camera, stop=self.stop)
                 elif self.capture_mode == 'panorama':
                     gst_run.run(sweep_view(), 120, on_frame=self.sweep_frame, stop=self.stop,
                                 frame_bytes=panorama.W * panorama.H * 3)
@@ -1544,18 +2045,31 @@ class Photo(Gtk.Application):
 
     def show_code(self, text):
         """A QR code is in view. Nothing opens by itself."""
-        if not self.codes.wanted or text == self.used[0] and time.monotonic() < self.used[1]:
+        if not self.codes.wanted or self.code_bar.get_visible() and self.read_saved or text == self.used[0] and time.monotonic() < self.used[1]:
             return
+        self.tell_code(text)
+
+    def tell_code(self, text, saved=False):
+        self.read_saved = saved     # shown even if nothing looks for codes now
         title, self.link, self.content = qr.meaning(text)
         self.used = text, 0
         self.code.set_text(title)
-        self.visit.set_visible(self.link is not None)
+        kind = (self.link or '').partition(':')[0].lower()
+        find = Gio.AppInfo.get_default_for_uri_scheme
+        self.taker = kind and (find(kind) if kind != 'begin' else Gio.AppInfo.get_default_for_type('text/calendar', False))
+        self.visit.set_visible(bool(self.taker))        # as on stock: no button without an app for it
+        self.visit.set_label(qr.ACTS.get(kind, ''))
         self.code_bar.set_visible(True)
         self.code_until = time.monotonic() + 10
 
     def use_code(self, button):
         if button is self.visit:
-            Gtk.UriLauncher.new(self.link).launch(self.window, None, None)
+            link = self.link
+            if link.startswith('BEGIN:'):
+                event = Path(GLib.get_user_runtime_dir()) / 'a52-event.ics'
+                event.write_text(link)
+                link = event.as_uri()
+            self.taker.launch_uris([link], self.window.get_display().get_app_launch_context())
         else:
             self.window.get_clipboard().set(self.content)
         self.code_until = 0
@@ -1609,6 +2123,17 @@ class Photo(Gtk.Application):
             self.hint_key.set_label(f'Use {advice} mode' if hint else '')
             self.hint_key.set_visible(hint is not None)
 
+    def lead(self, state):
+        """Portrait says whether the blur works, and what to do if not. As on stock each answer stays for a second, and with the flash the dark is fine."""
+        if state == 31 and self.flash():
+            state = 0
+        text = portrait.GUIDES.get(state, '')
+        if text and text != self.guide.get_label() and time.monotonic() - self.guided > 1:
+            self.guided = time.monotonic()
+            self.guide.set_label(text)
+            (self.guide.remove_css_class if state else self.guide.add_css_class)('ready')
+        self.guide.set_visible(bool(text))
+
     def take_hint(self, *_):
         if self.hint and self.mode == 'preview':
             if self.hint[1] == 'night':
@@ -1635,6 +2160,10 @@ class Photo(Gtk.Application):
 
     def display(self):
         self.stay()
+        self.shine()
+        if SESSION:
+            self.show_quick()
+        self.place_sun()
         self.floating.set_visible(self.options['floating'] and self.mode in ('preview', 'processing', 'sweep'))
         self.floating.place()
         back = self.mode == 'preview' and self.camera != 'front' and self.capture_mode in ('photo', None)
@@ -1648,6 +2177,8 @@ class Photo(Gtk.Application):
             if self.finder.page and not self.pages.wanted:
                 self.show_page(None)
         self.release()
+        if SESSION:
+            self.lead(getattr(self.session, 'guide', None) if self.mode == 'preview' and self.capture_mode == 'portrait' and not self.timer else None)
         self.offer(self.session.advice if back and live and not self.timer else None)
         if back and live and self.scenes:
             self.expose(self.optimizes() and self.scenes.scene == scene.FLOWER and self.session.advice != 'Night')
@@ -1661,16 +2192,18 @@ class Photo(Gtk.Application):
                                 and not (self.pages and self.editor.get_visible()) and not self.code_bar.get_visible()))
         if self.palm:
             self.palm.wanted = (live and self.options['palm'] and self.mode == 'preview' and not self.timer and self.camera == 'front'
-                                and self.capture_mode in ('photo', 'hdr', 'portrait', None))
+                                and self.capture_mode in ('photo', 'hdr', 'night', 'portrait', None))
         if self.voice:
             try:
                 self.voice.want(bool(live and self.options['voice'] and self.mode in ('preview', 'processing') and not self.closing))
             except OSError as error:
                 print('voice:', error, file=sys.stderr, flush=True)
                 self.voice, self.notice = None, 'No voice control, a program for it is missing'
+        if self.samples:
+            self.want_samples()
         if self.codes:
             self.codes.wanted = self.options['codes'] and searching
-            if self.code_bar.get_visible() and (not self.codes.wanted or time.monotonic() > self.code_until):
+            if self.code_bar.get_visible() and (not (self.codes.wanted or self.read_saved) or time.monotonic() > self.code_until):
                 self.code_bar.set_visible(False)
         if self.mode in ('preview', 'sweep', 'processing'):
             frame = self.frame
@@ -1683,13 +2216,17 @@ class Photo(Gtk.Application):
                         self.reset_tone()
                         self.halt('tone-error', 'Closing preview…')
                         return True
-                for widget in (self.lens, self.other, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar):
+                for widget in (self.lens, self.other, self.zoom_bar, self.panel, self.ev_bar, self.blur_bar, self.food_bar, self.mode_bar):
                     widget.set_sensitive(self.mode == 'preview')
             if self.mode == 'processing':
-                if self.session and 'received' in self.session.details:
+                received = self.session and 'received' in self.session.details
+                if received:
                     self.light(False)
+                if self.ends:
+                    self.wait_out(received)
                 if self.pulled:
                     self.shutter.set_label(str((self.gif or self.session).count))
+                    self.lamp_key.set_visible(self.locked and self.camera == 'main' and isinstance(self.gif, clip.Clip))
                     if self.gif and self.gif.over:
                         self.end_hold()
                 elif not self.scanning and getattr(self.session, 'proceed', bool)():
@@ -1732,6 +2269,8 @@ class Photo(Gtk.Application):
                     hint = 'Hold your camera still'
                 if self.session and self.session.fallback:
                     hint += ' · Camera restarts for photo' + ', without filter and beauty' * (self.look() is not None)
+                if (room := self.room()) <= FEW:
+                    hint = f'{room} photos left · {hint}' if room else 'Not enough storage space'
                 self.status.set_text((self.notice or hint) if fresh else 'Waiting for preview…')
         return True
 
@@ -1771,6 +2310,7 @@ class Photo(Gtk.Application):
             self.hold.run(False)
             self.where.run(False)
         self.mode = 'idle'
+        self.shine()
         self.shutter.set_label('Open camera')
         self.controls(True)
         if output:
@@ -1789,4 +2329,12 @@ class Photo(Gtk.Application):
 
 
 if __name__ == '__main__':
-    raise SystemExit(Photo().run())
+    app = Photo()
+    app.register()
+    for name in sys.argv[1:2]:
+        app.activate_action('start', GLib.Variant('s', name))
+    code = app.run()
+    if app.over:        # with nothing remembered
+        OPTIONS.unlink(missing_ok=True)
+        os.execv(sys.executable, [sys.executable, sys.argv[0]])
+    raise SystemExit(code)

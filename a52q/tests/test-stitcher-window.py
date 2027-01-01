@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Panorama of the installed A52 Photo on the phone, in a private compositor: test-stitcher-window.py FILM.mp4 [DEGREES]
+Panorama of the installed A52 Photo on the phone, in a private compositor: test-stitcher-window.py FILM.mp4|- [DEGREES [wide]]
 The camera runs, but the engine gets the pictures of a 3840x2160 film of a turn in one direction. Without a film the phone lies still.
 """
 import os
@@ -16,7 +16,8 @@ from a52_photo import GLib, Gtk, Gdk, camera_view, finder, panorama
 
 here = Path.cwd()
 assert os.environ['XDG_RUNTIME_DIR'] == str(here) and os.environ['XDG_CONFIG_HOME'] == str(here / 'config')
-film, span = sys.argv[1] if len(sys.argv) > 1 else None, float((sys.argv[2:] or [0])[0])
+film, span, lens, *_ = *sys.argv[1:], *('-', 0, 'main')[len(sys.argv) - 1:]
+film, span = film if film != '-' else None, float(span)
 W, H = panorama.Stitcher.SIZE
 app = photo.Photo()
 shown, spent = [], []
@@ -76,7 +77,7 @@ panorama.Stitcher.fill, finder.direct = fill, direct
 app.register(None)
 app.activate()
 app.window.is_active = lambda: True       # nobody gives it the focus here
-app.lens.set_selected([c[1:] for c in photo.CHOICES].index(('main', 'panorama')))
+app.lens.set_selected([c[1:] for c in photo.CHOICES].index((lens, 'panorama')))
 if app.mode == 'idle':
     app.shutter.emit('clicked')
 wait(lambda: app.mode == 'preview' and app.capture_mode == 'panorama' and app.shutter.get_sensitive())

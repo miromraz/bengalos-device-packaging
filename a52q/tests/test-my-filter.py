@@ -53,6 +53,24 @@ assert my_filter.make(picture(400, 300)) == 'Filter 1' and given.pop() == bytes(
 assert my_filter.make(picture(300, 797, True)) == 'Filter 2' and len(given.pop()) == 256 * 256 * 3
 saved = GdkPixbuf.Pixbuf.new_from_file(str(filters.file('Filter 2')))
 assert (saved.get_width(), saved.get_height(), saved.get_pixels()[:4]) == (512, 512, bytes(range(4)))
+half = GdkPixbuf.Pixbuf.new_from_file(str(picture(400, 600)))
+half.new_subpixbuf(0, 300, 400, 300).fill(0x0a141eff)
+half.savev(data.name + '/half.png', 'png')
+assert my_filter.make(data.name + '/half.png', [.1, .5, .9, 1]) == 'Filter 3' and given.pop() == bytes((10, 20, 30)) * (256 * 256)
+filters.file('Filter 3').unlink()
+
+# The frame: an edge, a corner, the whole from its middle, and never smaller than 300 pixels
+if GLib.getenv('DISPLAY') or GLib.getenv('WAYLAND_DISPLAY'):
+    done = []
+    cut = my_filter.Cut(None, data.name + '/half.png', done.append)
+    cut.shown = lambda: [(200, 10), (300, 0)]
+    for (x, y), (right, below), part in (((208, 150), (-20, 50), (0, 0, .9, 1)), ((12, 3), (10, 30), (.05, .1, .9, 1)), ((105, 160), (-50, 99), (0, .1, .85, 1)),
+                                         ((60, 298), (0, -300), (0, .1, .85, .6)), ((105, 100), (99, 99), (.15, .43, 1, .93))):
+        cut.grab(x, y)
+        cut.pull(right, below)
+        assert all(abs(a - b) < 1e-9 for a, b in zip(cut.part, part)), (cut.part, part)
+    cut.get_titlebar().get_first_child().get_first_child().get_last_child().get_first_child().emit('clicked')
+    assert done == [cut.part]
 for number in range(3, 12):
     my_filter.make(picture(300, 300))
 assert filters.names() == [f'Filter {n}' for n in range(1, 12)]

@@ -27,6 +27,7 @@ CAPTURE, MMAP, ERROR = 9, 1, 0x40           # V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
 GRBG10, GRBG10P = 0x300a, struct.unpack('<I', b'pgAA')[0]
 EXPOSURE, GAIN, VBLANK, HBLANK, RATE = 0x980911, 0x9e0903, 0x9e0901, 0x9e0902, 0x9f0902
 BLACK = 64
+DARK = 3.4e-6       # brightness of the middle grey for one line at gain 1, where Samsung says that there is not enough light
 u32, u64 = C.c_uint32, C.c_uint64
 
 
@@ -213,6 +214,11 @@ class Depth:
         except Exception as error:      # a photo without depth is a normal photo
             self.error = error
 
+    @property
+    def dark(self):
+        """Below Samsung's limit for the preview, an APEX brightness of -2.4"""
+        return bool(self.level) and max(self.level[0], .5) / (self.lines * self.gain) < DARK
+
     def press(self, stamp):
         """Keep the pictures after this moment, in seconds of the monotonic clock."""
         with self.lock:
@@ -251,12 +257,17 @@ def around(photo, luma):
         data[luma:] = memoryview(data[luma:]).cast('H')[::-1].tobytes()
 
 
+# Samsung's numbers and words for what the viewfinder shows
+GUIDES = {0: 'Ready', 1: 'Stay within 1-1.5 m of subject.', 11: 'Get a little closer.', 31: 'Lens blocked or not enough light.', 41: 'Find a face.'}
+
+
 class Live:
     """A private blur program for the preview. After any error the preview goes on without it."""
 
     def __init__(self, root, program, *numbers, fds=()):
         self.command, self.fds = sandbox(root, program, *fds, *numbers), fds
-        self.process, self.off = None, False
+        self.process, self.off, self.state = None, False, None      # see GUIDES
+        self.notes = os.memfd_create('notes')
 
     def __call__(self, head, pixels):
         if self.off:
@@ -265,7 +276,7 @@ class Live:
         try:
             if not self.process:
                 self.process = subprocess.Popen(self.command, pass_fds=self.fds, stdin=subprocess.PIPE,
-                                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                                stdout=subprocess.PIPE, stderr=self.notes)
             timer = threading.Timer(3, self.process.kill)
             timer.start()
             self.process.stdin.write(head + pixels)
@@ -273,6 +284,9 @@ class Live:
             blurred = self.process.stdout.read(len(pixels))
             if len(blurred) != len(pixels):
                 raise OSError('the program ended')
+            # It says so when this changes.
+            if said := re.search(rb'^guide (\d+)\n\Z', os.pread(self.notes, 16, max(0, os.fstat(self.notes).st_size - 16)), re.M):
+                self.state = int(said[1])
             return blurred
         except OSError as error:
             print('portrait: preview without blur:', error, file=sys.stderr, flush=True)
@@ -283,7 +297,9 @@ class Live:
                 timer.cancel()
 
     def close(self):
-        self.off = True
+        if not self.off:
+            os.close(self.notes)
+        self.off, self.state = True, None
         if self.process:
             self.process.kill()
             self.process.communicate()
@@ -292,6 +308,7 @@ class Live:
 class Portrait(photo_session.Session):
     """A Main photo with a blurred background. Without a usable depth picture it stays the plain photo, as on stock."""
     missing = 'depth'
+    guide = None        # see GUIDES
     direct = False
     tone, iso = None, 200       # publish() of a52-photo tells the photo's ISO
     LATE = .135     # seconds from the middle of a preview picture to its arrival here
@@ -309,12 +326,15 @@ class Portrait(photo_session.Session):
         """The preview, blurred with the depth picture closest to it."""
         now, recent = time.monotonic(), list(self.depth.recent) if self.depth and not self.depth.error else ()
         if not recent or now - recent[-1][0] > .5:
+            self.guide = None
             return pixels
         if not self.live:
             self.live = Live(ROOT, '/h/view', self.depth.stride, fds=(self.rows.fileno(),))
         os.pwrite(self.rows.fileno(), min(recent, key=lambda r: abs(r[0] - now + self.LATE))[1], 0)
         x, y = (min(size - 1, int(v * size)) for v, size in zip(self.spot or (.5, .5), (480, 360)))
-        return self.live(struct.pack('<3H', x, y, self.level), pixels)
+        blurred = self.live(struct.pack('<3H', x, y, self.level), pixels)
+        self.guide = 31 if self.live.state and self.depth.dark else self.live.state
+        return blurred
 
     def run(self, pipeline, update, stop):
         with os.fdopen(os.memfd_create('rows'), 'w+b') as self.rows:
@@ -393,6 +413,7 @@ class Portrait(photo_session.Session):
 class Front(photo_session.Session):
     """A Front photo with a blurred background. Without a face it stays the plain photo."""
     missing = 'face'
+    guide = None        # see GUIDES
     direct = False
     tone, iso = None, 200       # publish() of a52-photo tells the photo's ISO
     restart = False
@@ -424,7 +445,14 @@ class Front(photo_session.Session):
             # The pictures are upright and mirrored if the phone is upright: 270.
             self.began = self.turn
             self.live = Live(FRONT_ROOT, '/h/front', 360, 480, (270 - self.began) % 360)
-        return self.live(bytes((self.level,)), pixels)
+            self.before = pixels
+        blurred = self.live(bytes((self.level,)), pixels)
+        # That is the picture before this one, and without a face it stayed as it was. With the slider at 0 it always does.
+        self.guide = None
+        if self.level and not self.live.off:
+            self.guide = 41 if blurred == self.before else 0
+        self.before = pixels
+        return blurred
 
     def press(self, output, tone=None):
         self.tone = tone

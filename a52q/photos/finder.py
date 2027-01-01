@@ -4,12 +4,13 @@ import fcntl
 import mmap
 import os
 import struct
+import time
 
 import gi
 gi.require_version('Gdk', '4.0')
 gi.require_version('Gsk', '4.0')
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk
+from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango, PangoCairo
 
 import camera_view
 from camera_view import HEAD
@@ -88,10 +89,15 @@ def direct(picture):
     return make.build(None, None)
 
 
+# The scale of Samsung's camera: marks 7 units apart, this many from one key to the next. A key's mark holds the finger for 10 units.
+MARK, GAPS, STICKY, STAYS = 7, (8, 8, 8, 10), 10, 5
+
+
 class ZoomBar(Gtk.Box):
     """
     Keys from 0.5x to 10x, counted from the main camera, where Ultra-wide is 0.5. Two fingers on the picture zoom too.
     change(zoom) is of the lens in use, swap(zoom) of the other one, when a key needs that.
+    A finger that moves along the keys, or rests on them, gets a scale instead. It leaves five seconds after the finger.
     """
 
     def __init__(self, change, swap):
@@ -108,15 +114,136 @@ class ZoomBar(Gtk.Box):
             key.connect('clicked', self.press, place)
             self.keys.append(key)
             self.append(key)
+        self.dial, self.leaves = None, 0        # the place on the scale that is in the middle
+        drag = Gtk.GestureDrag(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        hold = Gtk.GestureLongPress(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        drag.connect('drag-begin', self.grab)
+        drag.connect('drag-update', self.pull)
+        drag.connect('drag-end', lambda drag, x, y: (self.pull(drag, x, y), self.let_go()))      # the last way has no update of its own
+        hold.connect('pressed', lambda *_: self.open(drag))
+        self.add_controller(drag)
+        self.add_controller(hold)
+        hold.group(drag)
+
+    def shown(self):
+        return self.zoom / (2 if self.lens == 'wide' else 1)
+
+    def place(self, shown):
+        """Where a zoom is on the scale"""
+        return sum(max(0, min(1, (shown - low) / (high - low))) * gaps * MARK for low, high, gaps in zip(self.steps, self.steps[1:], GAPS))
+
+    def at(self, place):
+        """The zoom at a place on the scale"""
+        for low, high, gaps in zip(self.steps, self.steps[1:], GAPS):
+            if place <= gaps * MARK:
+                return low + (high - low) * place / gaps / MARK
+            place -= gaps * MARK
+        return high
+
+    def grab(self, *_):
+        self.start = self.before = self.place(self.shown())
+        self.stuck = None
+        if self.leaves:
+            GLib.source_remove(self.leaves)
+            self.leaves = 0
+
+    def open(self, drag):
+        if self.slides():
+            drag.set_state(Gtk.EventSequenceState.CLAIMED)      # no key hears of it
+            if self.dial is None:
+                self.dial = self.start
+                for key in self.keys:
+                    key.set_can_target(False)
+                self.queue_draw()
+
+    def let_go(self, *_):
+        if self.dial is not None:
+            self.dial = self.place(self.shown())
+            self.queue_draw()
+            self.leaves = GLib.timeout_add_seconds(STAYS, self.close)
+
+    def close(self):
+        if self.leaves:
+            GLib.source_remove(self.leaves)
+        self.dial, self.leaves = None, 0
+        for key in self.keys:
+            key.set_can_target(True)
+        self.mark()
+        self.queue_draw()
+
+    def pull(self, drag, x, y):
+        if self.dial is None and max(abs(x), abs(y)) < 5 or self.start is None:
+            return
+        self.open(drag)
+        if self.dial is None:
+            return
+        place, one, wide = self.start - x, self.place(1), self.lens == 'wide'
+        if self.stuck is None:
+            passed = [mark for mark in map(self.place, self.steps) if min(self.before, place) < mark < max(self.before, place)]
+            self.stuck = min(passed, key=lambda mark: abs(mark - self.before), default=None)
+        if self.stuck is not None:
+            if abs(place - self.stuck) <= STICKY:
+                place = self.stuck
+            else:
+                off = STICKY if place > self.stuck else -STICKY
+                self.start, place, self.stuck = self.start - off, place - off, None
+        self.before = place
+        both = self.lens in ('main', 'wide') and self.keys[0].get_visible() and not self.fixed
+        self.dial = max(0 if both or wide else one, min(self.place(5 if wide else 10), place))
+        self.queue_draw()
+        if both and (self.dial <= 0 and not wide or self.shown() < 1):       # as on stock nothing happens on the way from .5x to 1x
+            if self.dial >= one or not wide:
+                self.start = None
+                self.soon(lambda: self.press(None, self.steps.index(1) if wide else 0))
+        else:
+            zoom = max(1, self.at(self.dial) * (2 if wide else 1))
+            self.soon(lambda: self.set(zoom))
+
+    def do_snapshot(self, snapshot):
+        if self.dial is None:
+            Gtk.Box.do_snapshot(self, snapshot)
+            return
+        w, h = self.get_width(), self.get_height()
+        back = Gsk.RoundedRect()
+        back.init_from_rect(Graphene.Rect().init(0, 0, w, h), h / 2)
+        snapshot.push_rounded_clip(back)
+
+        def paint(tint, *area):
+            colour = Gdk.RGBA()
+            colour.parse(tint)
+            snapshot.append_color(colour, Graphene.Rect().init(*area))
+
+        paint('rgba(0,0,0,.6)', 0, 0, w, h)
+        keys = [round(self.place(step)) for step in self.steps]
+        for mark in range(0, keys[-1] + 1, MARK):
+            away = mark - self.dial
+            tall = 12 if mark in keys else 7
+            paint(f'rgba(255,255,255,{max(0, 1 - 2 * abs(away) / w) * (1 if mark in keys else .6):.2f})', w / 2 + away - 1, h - 5 - tall, 2, tall)
+        paint('#ffd54a', w / 2 - 1.5, h - 21, 3, 16)
+        text = self.create_pango_layout(f'{self.shown():.1f}×')
+        snapshot.translate(Graphene.Point().init((w - text.get_pixel_size().width) / 2, 1))
+        white = Gdk.RGBA()
+        white.parse('white')
+        snapshot.append_layout(text, white)
+        snapshot.pop()
 
     def set(self, zoom):
         self.zoom = min(max(zoom, 1), 10)
-        shown = self.zoom / (2 if self.lens == 'wide' else 1)
+        if self.dial is not None and len(self.steps) < 3:       # another mode, without a scale
+            self.close()
+        elif self.dial is None:     # another text moves the keys, and with them where a finger is
+            self.mark()
+        elif self.leaves:
+            self.dial = self.place(self.shown())
+            self.queue_draw()
+        self.change(self.zoom)
+
+    def mark(self):
+        shown = self.shown()
         here = max((f for f in self.steps if f <= shown + .001), default=self.steps[0])
         for key, factor in zip(self.keys, self.steps):
             key.set_active(factor == here)
             key.set_label(f'{shown if factor == here else factor:.1f}'.removesuffix('.0') + '×')
-        self.change(self.zoom)
 
     def press(self, _key, place):
         factor = self.steps[place]
@@ -125,13 +252,17 @@ class ZoomBar(Gtk.Box):
         else:
             self.set(factor * (2 if self.lens == 'wide' else 1))
 
+    def slides(self):
+        """Not with only the two angles of a Front portrait"""
+        return self.get_visible() and self.get_sensitive() and len(self.steps) > 2
+
     def step(self, way):
         """.1x up or down. Between .5x and 1x is only the change of the lens. Both as on stock."""
-        if not self.get_visible() or not self.get_sensitive():
+        if not self.slides():
             return
-        if self.lens == 'wide' and way > 0:
+        if self.lens == 'wide' and way > 0 and not self.fixed:
             self.press(None, self.steps.index(1))
-        elif self.lens == 'main' and way < 0 and self.zoom == 1:
+        elif self.lens == 'main' and way < 0 and self.zoom == 1 and self.keys[0].get_visible():
             self.press(None, 0)
         else:
             self.set((round(self.zoom * 100) + 10 * way) // 10 / 10)
@@ -145,15 +276,44 @@ class ZoomBar(Gtk.Box):
         picture.add_controller(fingers)
 
     def follow(self, _fingers, scale):
+        self.soon(lambda zoom=self.start * scale: self.set(zoom))
+
+    def soon(self, act):
         """Fingers move faster than the camera answers: only the newest place counts, once all that is waiting was read."""
         if not self.wanted:
             GLib.idle_add(self.reach)
-        self.wanted = self.start * scale
+        self.wanted = act
 
     def reach(self):
-        wanted, self.wanted = self.wanted, None
-        if self.get_visible() and self.get_sensitive():
-            self.set(wanted)
+        act, self.wanted = self.wanted, None
+        if self.slides():
+            act()
+
+
+class Modes(Gtk.Box):
+    """The row of modes of Samsung's camera. pick(name) is called for a touch. The last key stands for all the others, and shows the one in use."""
+    NAMES = 'Portrait', 'Photo', 'Video', 'More'
+
+    def __init__(self, pick, name):
+        super().__init__(halign=Gtk.Align.CENTER, spacing=4)
+        self.pick, self.keys = pick, [Gtk.ToggleButton(label=label, has_frame=False) for label in self.NAMES]
+        for key, label in zip(self.keys, self.NAMES):
+            key.connect('clicked', lambda _, label=label: (self.set(self.name), pick(label)))       # only a change of the mode moves the mark
+            self.append(key)
+        self.set(name)
+
+    def set(self, name):
+        self.name = name
+        for key, label in zip(self.keys, self.NAMES):
+            key.set_active(label == name or label == 'More' and name not in self.NAMES)
+        self.keys[-1].set_label('More' if name in self.NAMES else name)
+
+    def next(self, way):
+        """A swipe to the left is 1, to the right -1."""
+        shown = [(key.get_active(), label) for key, label in zip(self.keys, self.NAMES) if key.get_visible()]
+        place = [active for active, _ in shown].index(True) + way
+        if 0 <= place < len(shown):
+            self.pick(shown[place][1])
 
 
 def held(widget, change):
@@ -201,8 +361,10 @@ class Finder(GObject.Object, Gdk.Paintable):
     circle: the sharp part of Food, middle and diameter in units of the width. page: the corners of a document.
     guide: draws where the panorama goes. lock: a padlock above the touched point, True: closed, None: none.
     light: a circle with a sun, where the exposure is measured. tips: shot suggestions, which take the level's place.
+    count: the seconds until the photo, shown from 'since' on and upright for a phone turned by 'turn'.
     """
     top, grid, level, circle, page, guide, lock, tips = 0, False, None, None, None, None, None, None
+    count = since = turn = 0
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
@@ -210,7 +372,7 @@ class Finder(GObject.Object, Gdk.Paintable):
         self.mirror, self.size = mirror, size
 
     def show(self, texture, owner=None, upright=False):
-        """upright: it is no picture as the sensor gives it."""
+        """upright: it is not turned like the sensor's own, but shows as much."""
         self.texture, self.owner, self.upright = texture, owner, upright
         self.invalidate_contents()
 
@@ -234,6 +396,31 @@ class Finder(GObject.Object, Gdk.Paintable):
         """The middle of the padlock in a picture of this size. It stays inside."""
         return self.spot[0] * width, max(self.spot[1] * height - width / 16 - LOCK / 2, LOCK / 2)
 
+    def number(self, snapshot, width):
+        """The countdown. Size, place and movement are those of Samsung's camera."""
+        since = time.monotonic() - self.since
+        text = Pango.Layout.new(PangoCairo.FontMap.get_default().create_context())
+        font = Pango.FontDescription('Sans Bold')
+        font.set_absolute_size(69 * Pango.SCALE)
+        text.set_font_description(font)
+        text.set_text(str(self.count))
+        ink, _ = text.get_pixel_extents()
+        size = 1 - (1 - min(1, since / .4)) ** 4.7
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(width / 2, 30 + 38))
+        snapshot.rotate(-self.turn)
+        snapshot.scale(size, size)
+        snapshot.push_opacity(max(0, min(1, (1 - since) / .2)))
+        for away, tint in ((1, 'rgba(0,0,0,.3)'), (0, '#fcfcfc')):
+            colour = Gdk.RGBA()
+            colour.parse(tint)
+            snapshot.save()
+            snapshot.translate(Graphene.Point().init(away - ink.x - ink.width / 2, away - ink.y - ink.height / 2))
+            snapshot.append_layout(text, colour)
+            snapshot.restore()
+        snapshot.pop()
+        snapshot.restore()
+
     def do_get_intrinsic_width(self):
         return self.size[1]
 
@@ -248,7 +435,10 @@ class Finder(GObject.Object, Gdk.Paintable):
             return
         snapshot.save()
         if self.upright:
-            snapshot.append_texture(self.texture, Graphene.Rect().init(0, 0, width, height))
+            wide, tall = width * 1080 / self.size[1], height * 1440 / self.size[0]      # the whole picture of the sensor
+            snapshot.push_clip(Graphene.Rect().init(0, 0, width, height))
+            snapshot.append_texture(self.texture, Graphene.Rect().init((width - wide) / 2, (height - tall) / 2, wide, tall))
+            snapshot.pop()
         elif self.mirror:
             snapshot.translate(Graphene.Point().init(width, height))
             snapshot.rotate(90)
@@ -273,6 +463,8 @@ class Finder(GObject.Object, Gdk.Paintable):
                 self.level.draw(snapshot, width, height, self.mirror)
         if self.tips:
             self.tips.draw(snapshot, width, height)
+        if self.count:
+            self.number(snapshot, width)
         if self.circle:
             x, y, side = (v * width for v in self.circle)
             mark = Gsk.RoundedRect()

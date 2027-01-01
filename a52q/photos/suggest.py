@@ -161,8 +161,9 @@ class Guide:
             disc(0, 0, 17.27 * scale, 16.93 * scale, shade('white', .7 * round(10 * (.2 + .6 * max(0, 1 - far))) / 10))
             if since < 2.2:
                 text = Pango.Layout.new(PangoCairo.FontMap.get_default().create_context())
-                text.set_font_description(Pango.FontDescription('Sans'))
-                text.get_font_description().set_absolute_size(11 * Pango.SCALE)
+                font = Pango.FontDescription('Sans')
+                font.set_absolute_size(11 * Pango.SCALE)
+                text.set_font_description(font)
                 text.set_text('Best shot')
                 snapshot.rotate(-self.turn)
                 snapshot.translate(Graphene.Point().init(-text.get_pixel_size().width / 2, 22))

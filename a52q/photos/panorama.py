@@ -60,15 +60,16 @@ class Stitcher:
     over the viewfinder are those of that app. It lays the guide out for a screen that is 360 units wide.
     """
     SIZE = W, H = 3840, 2160
-    ANGLES = ACROSS, ALONG = 65, 39.4       # of the longer and the shorter side of the picture
-    WIDEST = 330                            # degrees
+    ANGLES = dict(main=(65, 39.4), wide=(105.3, 72.8))      # of the longer and the shorter side of the picture
     MOST, PATIENCE = 800, 20                # pictures, and seconds without a new one
     LOST = 'Pan slowly in any direction.'
     PLAIN = "Can't create panorama. Not enough detail in scene."
 
-    def __init__(self, camera):
+    def __init__(self, camera, lens='main'):
         """camera: a camera_view.Direct, whose pictures go to observe()"""
-        self.camera = camera
+        self.camera, self.lens = camera, lens
+        self.across, self.along = self.ANGLES[lens]
+        self.widest = 320 if lens == 'wide' else 330        # degrees
         self.count = self.way = self.astray = self.searched = 0
         self.at, self.strip, self.angle, self.slow = (0, 0), None, 0, 0
         self.over, self.problem, self.process = False, self.LOST, None
@@ -82,7 +83,7 @@ class Stitcher:
         file = os.memfd_create('panorama')
         os.truncate(file, 2 * self.size)
         self.map = mmap.mmap(file, 2 * self.size)
-        self.process = subprocess.Popen(beauty.sandbox(ROOT, '/h/pano', file, *self.SIZE, (90 + turn) % 360, *self.ANGLES),
+        self.process = subprocess.Popen(beauty.sandbox(ROOT, '/h/pano', file, *self.SIZE, (90 + turn) % 360, self.across, self.along),
                                         pass_fds=(file,), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         os.close(file)
         self.light, self.newest = self.camera.hold(), time.monotonic()
@@ -164,23 +165,23 @@ class Stitcher:
         self.strip = make.build()
         along, across = (height, width) if self.way > UP else (width, height)
         shape = self.W / self.H if self.way > UP else self.H / self.W       # of a picture, across the way
-        self.angle = round(along / across * shape * (self.ALONG if self.way > UP else self.ACROSS))
-        if self.angle >= self.WIDEST:
+        self.angle = round(along / across * shape * (self.along if self.way > UP else self.across))
+        if self.angle >= self.widest:
             self.over = True
 
     @property
     def hint(self):
         if time.monotonic() < self.slow:
             return 'Move slowly'
-        return f'{self.angle}° of {self.WIDEST}°' if self.strip else self.LOST
+        return f'{self.angle}° of {self.widest}°' if self.strip else self.LOST
 
     def places(self, width, height):
         """Box, grown picture and the frame for the next one, each x, y, width and height, and how far off the way the phone is"""
         unit, side = width / 360, self.way > UP
         length = 340 * unit if side else height - 110 * unit
-        step = length * (self.ALONG if side else self.ACROSS) / self.WIDEST       # one picture
+        step = length * (self.along if side else self.across) / self.widest       # one picture
         thick = step * (self.W / self.H if side else self.H / self.W)
-        done, edge = length * self.angle / self.WIDEST, 2 * unit
+        done, edge = length * self.angle / self.widest, 2 * unit
         start = ((width if side else height) - length) / 2
         across = ((height if side else width) - thick) / 2
         x, y = self.at[0] / self.W, self.at[1] / self.H         # to the bottom and to the right, seen upright
@@ -240,7 +241,7 @@ class Stitcher:
         core = runpy.run_path(str(Path(__file__).with_name('a52-photo')))
         time_us, gain = self.light
         header = core['exif']({0: 1, 90: 6, 180: 3, 270: 8}[turn], time_us and round(time_us),
-                              gain and round(gain * core['LENS']['main'][2]), place=place)
+                              gain and round(gain * core['LENS'][self.lens][2]), camera=self.lens, place=place)
         return publish(folder, jpeg[:2] + header + jpeg[2:], titled())
 
     def close(self):

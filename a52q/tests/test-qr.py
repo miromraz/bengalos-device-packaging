@@ -3,7 +3,9 @@
 """QR codes of A52 Photo: codes turned, small and in padded rows, and what is made of their text. Needs libzbar."""
 from pathlib import Path
 import random
+import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'photos'))
@@ -48,9 +50,31 @@ for text, want in (('https://example.org/a52?x=1', ('example.org/a52', 'https://
                    ('http://b\u00fccher.example/', ('xn--bcher-kva.example/', *['http://b\u00fccher.example/'] * 2)),
                    ('javascript:alert(1)', ('javascript:alert(1)', None, 'javascript:alert(1)')),
                    ('file:///etc/passwd', ('file:///etc/passwd', None, 'file:///etc/passwd')),
-                   ('WIFI:T:WPA;S:My\\;Net;P:a\\:b\\\\c;;', ('Wi-Fi My;Net', None, 'a:b\\c')),
+                   ('WIFI:T:WPA;S:My\\;Net;P:a\\:b\\\\c;;', ('Wi-Fi My;Net', 'WIFI:T:WPA;S:My\\;Net;P:a\\:b\\\\c;;', 'a:b\\c')),
+                   ('tel:+1 555-0100', ('+1 555-0100', 'tel:+15550100', '+1 555-0100')),
+                   ('tel:*21*5550100#', ('tel:*21*5550100#', None, 'tel:*21*5550100#')),      # would divert all calls
+                   ('SMSTO:5550100:See you & me', ('5550100 See you & me', 'sms:5550100?body=See%20you%20%26%20me', 'See you & me')),
+                   ('sms:5550100?body=a%20b', ('5550100 a b', 'sms:5550100?body=a%20b', 'a b')),
+                   ('mailto:a@example.org?subject=x', ('a@example.org', 'mailto:a@example.org?subject=x', 'a@example.org')),
+                   ('MATMSG:TO:a@example.org;SUB:x\\;y;BODY:z;;', ('a@example.org', 'mailto:a@example.org?subject=x%3By&body=z', 'a@example.org')),
+                   ('geo:48.8584,2.2945?q=tower', ('48.8584, 2.2945', 'geo:48.8584,2.2945', '48.8584,2.2945')),
+                   ('geo:1,2.3.4', ('geo:1,2.3.4', None, 'geo:1,2.3.4')),
+                   ('MECARD:N:Doe,John;TEL:5550100;EMAIL:a@example.org;;', ('John Doe (5550100)', 'tel:5550100', '5550100')),
+                   ('BEGIN:VCARD\r\nN:Doe;John;;;\r\nTEL;TYPE=CELL:555\r\n 0100\r\nEND:VCARD', ('John Doe (5550100)', 'tel:5550100', '5550100')),
+                   ('BEGIN:VCARD\nEND:VCARD', ('BEGIN:VCARD END:VCARD', None, 'BEGIN:VCARD\nEND:VCARD')),
+                   ('BEGIN:VEVENT\nSUMMARY:Lunch\\, late\nDTSTART;TZID=Europe/Paris:20270105T120000\nEND:VEVENT',
+                    ('Lunch, late 2027-01-05', '\r\n'.join(('BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//A52 Photo//EN', 'BEGIN:VEVENT', 'SUMMARY:Lunch\\, late',
+                                                          'DTSTART;TZID=Europe/Paris:20270105T120000', 'END:VEVENT', 'END:VCALENDAR', '')), 'Lunch, late')),
                    ('two\nlines', ('two lines', None, 'two\nlines')), ('https://[bad', ('https://[bad', None, 'https://[bad'))):
     assert qr.meaning(text) == want, (text, qr.meaning(text))
+
+with tempfile.TemporaryDirectory() as folder:       # a saved picture, the code small in a large one
+    for size, big in ((6, (1440, 1080)), (4, (4000, 3000))):
+        picture = Path(folder) / 'code.png'
+        pixels, width, height, start, row = plane(size, 1, *big, row=big[0])
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', f'{width}x{height}', '-i', '-', picture],
+                       input=pixels[start:], check=True)
+        assert qr.in_picture(picture) == 'https://example.org/a52', size
 
 found = []
 reader = qr.Reader(found.append)

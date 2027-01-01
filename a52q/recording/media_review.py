@@ -7,15 +7,31 @@ gi.require_version('GioUnix', '2.0')
 from gi.repository import Gdk, Gio, GioUnix, GLib, Gtk
 
 
+# Keys of a keyboard or a remote shutter, as Samsung's camera takes them
+TAKE = Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_WebCam
+NEARER, FARTHER = (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add), (Gdk.KEY_minus, Gdk.KEY_KP_Subtract)
+
+
 def volume_keys(window, use, zoom, shoot, hold=None, let_go=None):
     """What the volume keys do while the window is in front, as on the stock camera. use() is shutter, zoom or sound.
     zoom(1) or zoom(-1) is one step. A shutter key held down calls hold(), and if that took it let_go() in the end.
+    The keys above do the same as long as no menu or text field is in use.
     Gives back what to call when use() has changed."""
     volume = Gdk.KEY_AudioRaiseVolume, Gdk.KEY_AudioLowerVolume
     down = held = None
 
+    def typing():
+        focus = window.get_focus()
+        return isinstance(focus, (Gtk.Editable, Gtk.TextView)) or focus and focus.get_ancestor(Gtk.Popover)
+
     def press(_, key, *_rest):
         nonlocal down, held
+        if key in (*TAKE, *NEARER, *FARTHER) and not typing():
+            if key in TAKE:
+                down, held = key, None
+            elif zoom:
+                zoom(1 if key in NEARER else -1)
+            return True
         if key not in volume or use() == 'sound':
             return False
         if use() == 'zoom':
@@ -28,7 +44,7 @@ def volume_keys(window, use, zoom, shoot, hold=None, let_go=None):
 
     def release(_, key, *_rest):
         nonlocal down, held
-        if key in volume and use() == 'shutter':
+        if key in volume and use() == 'shutter' or key in TAKE and key == down:
             taken, down, held = held, None, None
             let_go() if taken else shoot()
         elif key == Gdk.KEY_PowerOff:       # The desktop does not see this key then either

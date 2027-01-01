@@ -30,7 +30,7 @@ class Buttons(unittest.TestCase):
     def test_press_switch_close(self):
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, shot=0, pages=None, scenes=None, scanning=None, options=dict(timer=2, flash=0, heif=False))
+        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, shot=0, pages=None, scenes=None, scanning=None, crammed=lambda: False, options=dict(full=[], timer=2, flash=0, heif=False))
         app.shoot.side_effect = lambda: ui.Photo.shoot(app)
         app.cancel.side_effect = lambda: ui.Photo.cancel(app)
         app.count.side_effect = lambda seconds: ui.Photo.count(app, seconds)
@@ -82,7 +82,7 @@ class Buttons(unittest.TestCase):
         """The shutter held down records until the finger leaves. Pushed up, it records until the next touch."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, options=dict(filter=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, crammed=lambda: False, options=dict(filter=None))
         app.session.full = app.session.fallback = False
         app.end_hold, app.upright, app.where.now.return_value = lambda: ui.Photo.end_hold(app), lambda: (6, False), (48.8584, 2.2945, None, 0)
         with patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: setattr(self, 'args', args), finish=lambda self: None))), \
@@ -108,17 +108,36 @@ class Buttons(unittest.TestCase):
             self.assertTrue(app.gif and app.pulled)
             ui.Photo.let_go(app)
             self.assertTrue(app.gif is None and not app.pulled)
+        # The lamp burns during the clip if the flash is on, and a key switches it once the finger is gone
+        with tempfile.TemporaryDirectory() as folder, patch.object(ui, 'LAMP', Path(folder) / 'lamp'), patch.object(ui.GLib, 'idle_add'), \
+                patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: None, finish=lambda self: None))):
+            app.shines = False
+            app.flash, app.shine = lambda: app.options['flash'], lambda: ui.Photo.shine(app)
+            app.lamp_key.set_active.side_effect = lambda on: setattr(app, 'lamp', bool(on))
+            for side, flash, advice, light in (('main', 2, None, '8'), ('main', 1, 'Night', '8'), ('main', 1, None, None), ('main', 0, 'Night', None), ('front', 2, None, None)):
+                app.camera, app.mode, app.session.advice = side, 'preview', advice
+                app.options['flash'] = flash
+                ui.LAMP.unlink(missing_ok=True)
+                ui.Photo.film(app, Mock())
+                self.assertEqual(ui.LAMP.read_text() if ui.LAMP.exists() else None, light, (side, flash, advice))
+                ui.Photo.let_go(app)
+                self.assertEqual(ui.LAMP.read_text() if ui.LAMP.exists() else None, light and '0', (side, flash, advice))
         app.session.hold.assert_not_called()
 
     def test_pull(self):
         """Down on the shutter starts one burst, letting go ends it. Other modes, a timer and a short pull do not."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, options=dict(pull='burst', filter=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, crammed=lambda: False, options=dict(pull='burst', filter=None))
         app.end_hold, app.burst, app.barred = lambda: ui.Photo.end_hold(app), lambda: ui.Photo.burst(app), lambda: False
         app.upright = lambda: ui.Photo.upright(app)
         with patch.object(ui, 'pictures', return_value=Path('folder')):
             ui.Photo.pull(app, Mock(), 90, 9)
+            ui.Photo.pull(app, Mock(), 0, 90)       # with 64 MP
+            self.assertIn('megapixels', app.notice)
+            app.session.full = False
+            with patch.object(app, 'crammed', lambda: True):
+                ui.Photo.pull(app, Mock(), 0, 90)
             for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(session=Mock(spec=['press'])):
                 with patch.multiple(app, **change):
                     ui.Photo.pull(app, Mock(), 0, 90)
@@ -170,6 +189,7 @@ class Buttons(unittest.TestCase):
         up, down, use = Gdk.KEY_AudioRaiseVolume, Gdk.KEY_AudioLowerVolume, 'shutter'
         for burst in True, False:
             window, app = Mock(), Mock()
+            window.get_focus.return_value = None
             app.hold.return_value = burst
             with patch.object(media_review.Gtk, 'EventControllerKey') as keys:
                 media_review.volume_keys(window, lambda: use, app.zoom, app.shoot, app.hold, app.let_go)
@@ -177,6 +197,17 @@ class Buttons(unittest.TestCase):
             press, release, front = on['key-pressed'], on['key-released'], on['notify::is-active']
             did = lambda: ([name for name, *_ in app.method_calls], app.reset_mock())[0]
             self.assertFalse(press(None, Gdk.KEY_a))
+            for key in Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_WebCam:
+                self.assertTrue(press(None, key) and press(None, key))
+                release(None, key)
+                self.assertEqual(did(), ['shoot'])
+            self.assertTrue(press(None, Gdk.KEY_plus) and press(None, Gdk.KEY_KP_Subtract))
+            self.assertEqual(app.zoom.call_args_list, [((1,),), ((-1,),)])
+            self.assertEqual(did(), ['zoom', 'zoom'])
+            window.get_focus.return_value = Mock()      # in a menu
+            self.assertFalse(press(None, Gdk.KEY_Return) or press(None, Gdk.KEY_minus))
+            release(None, Gdk.KEY_Return)
+            self.assertEqual(did(), [])
             self.assertTrue(press(None, up))
             release(None, up)
             self.assertEqual(did(), ['shoot'])
@@ -217,6 +248,66 @@ class Buttons(unittest.TestCase):
             bar.step(way)
             self.assertEqual((bar.zoom, said), (after, swapped), (lens, zoom, way))
 
+    def test_zoom_scale(self):
+        """One finger pulls a scale along: each key's mark holds it for 10 units, and the lens changes only at .5x and 1x."""
+        import finder
+
+        bar, said = finder.ZoomBar(Mock(), lambda zoom: said.append(zoom)), []
+        bar.set_visible(True)
+
+        def pull(lens, zoom, *ways, fixed=False):
+            bar.lens, bar.zoom, bar.fixed = lens, zoom, fixed
+            said.clear()
+            bar.grab()
+            for way in ways:
+                bar.pull(Mock(), way, 0)
+                if bar.wanted:
+                    bar.reach()
+            shown = bar.dial
+            bar.let_go()
+            return round(bar.zoom, 3), said[:], shown
+
+        self.assertEqual([(bar.place(zoom), bar.at(bar.place(zoom))) for zoom in (.5, 1, 2, 3, 4, 10)],
+                         [(0, .5), (56, 1), (112, 2), (140, 3), (168, 4), (238, 10)])
+        self.assertEqual(pull('main', 1, -4), (1, [], None))                            # still a touch of the key
+        self.assertFalse(bar.leaves)
+        self.assertEqual(pull('main', 1, -6, -28), (1.5, [], 84))
+        self.assertTrue(bar.leaves and not bar.keys[1].get_can_target())
+        self.assertEqual(pull('main', 1, -28, -58, -66), (2, [], 112))                  # held at 2x
+        self.assertEqual(pull('main', 1, -28, -58, -66, -94), (3, [], 140))             # and off again
+        self.assertEqual(pull('main', 1, -28, -58, -40), (round(1 + 50 / 56, 3), [], 106))
+        self.assertEqual(pull('main', 3, -400, -500), (10, [], 238))
+        self.assertEqual(pull('main', 1, 30, 55), (1, [], 1))                           # nothing on the way
+        self.assertEqual(pull('main', 1, 30, 56, 80), (1, [1], 0))
+        self.assertEqual(pull('wide', 1, -30, -55), (1, [], 55))
+        self.assertEqual(pull('wide', 1, -30, -56, -90), (1, [1], 56))
+        self.assertEqual(pull('wide', 1, -28, fixed=True), (1.5, [], 28))               # a recording stays on its lens
+        self.assertEqual(pull('wide', 1, -400, -500, fixed=True), (10, [], bar.place(5)))
+        self.assertEqual(pull('main', 1, 60, 90, fixed=True), (1, [], 56))
+        self.assertEqual(pull('front', 1, 60, 90), (1, [], 56))
+        bar.close()
+        self.assertTrue(bar.dial is None and bar.keys[1].get_can_target())
+        bar.grab()
+        bar.pull(Mock(), -28, 0)
+        bar.let_go()
+        bar.reach()                                                                     # the camera's turn comes after the finger has left
+        self.assertEqual((round(bar.zoom, 3), bar.dial), (1.5, 84))
+        bar.steps = 1, 1.5
+        bar.set(1)
+        self.assertTrue(bar.dial is None and not bar.leaves)
+        self.assertEqual(pull('front', 1, -30), (1, [], None))                          # two angles only
+
+        def step(lens, zoom, way, other=True, fixed=False):
+            bar.lens, bar.zoom, bar.fixed, bar.steps = lens, zoom, fixed, finder.ZOOMS
+            bar.keys[0].set_visible(other)
+            said.clear()
+            bar.step(way)
+            return round(bar.zoom, 3), said[:]
+
+        self.assertEqual([step('main', 1, 1), step('main', 1, -1), step('wide', 1, 1)], [(1.1, []), (1, [1]), (1, [1])])
+        self.assertEqual(step('main', 1, -1, other=False), (1, []))                     # Pro and Food have no other lens
+        self.assertEqual(step('wide', 6, 1, fixed=True), (6.1, []))                     # a recording goes on from where it is
+
     def test_next_photo(self):
         """The next photo can start while the last one is merged. The small picture shows the newest, whichever is ready first."""
         import a52_photo as ui
@@ -230,12 +321,17 @@ class Buttons(unittest.TestCase):
 
         app = Mock(mode='processing', shot=1, options=dict(floating=False, group=False), scanning=None, pulled=False, scenes=None, pages=None, palm=None, voice=None, codes=None, frame=None)
         app.go_on, app.session.details = lambda: ui.Photo.go_on(app), {}
+        app.lens.get_selected.return_value, app.camera, app.capture_mode = 0, 'main', 'photo'
         app.session.proceed.return_value = False
         ui.Photo.display(app)
         self.assertEqual((app.mode, app.shot), ('processing', 1))
         app.session.proceed.return_value = True
         ui.Photo.display(app)
         self.assertEqual((app.mode, app.shot), ('preview', 2))
+        app.halt.assert_not_called()
+        app.mode, app.lens.get_selected.return_value = 'processing', 1      # the launcher asked for a selfie meanwhile
+        ui.Photo.go_on(app)
+        self.assertEqual(app.halt.call_args.args[0], 'switch')
 
     def test_interrupted(self):
         """What was ordered is finished when the window goes or the camera fails, and nothing else stays behind."""
@@ -243,6 +339,7 @@ class Buttons(unittest.TestCase):
 
         app = Mock(mode='processing', shot=2, newest=0, closing=False, scanning=None)
         app.go_on = lambda: ui.Photo.go_on(app)
+        app.lens.get_selected.return_value, app.camera, app.capture_mode = 0, 'main', 'photo'
         ui.Photo.saved(app, Path('folder/old.mp4'), 1)      # a clip from before this photo
         app.review.saved.assert_called_once()
         self.assertEqual(app.mode, 'processing')
@@ -312,7 +409,7 @@ class Buttons(unittest.TestCase):
         import a52_photo as ui
 
         for lens in ('front', 'wide', 'macro'):
-            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scenes=None, scanning=None, options=dict(timer=0))
+            app = Mock(camera=lens, capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scenes=None, scanning=None, crammed=lambda: False, options=dict(timer=0))
             app.shoot.side_effect = lambda: ui.Photo.shoot(app)
             app.session.fallback, app.barred = True, lambda: False
             ui.Photo.tap(app)
@@ -324,11 +421,12 @@ class Buttons(unittest.TestCase):
         import a52_photo as ui
 
         for flash, advice, lit, mode in ((0, 'Flash', 0, 'photo'), (1, 'Flash', 1, 'photo'), (1, 'nothing', 0, 'photo'), (1, None, 0, 'photo'),
-                                         (2, 'nothing', 1, 'photo'), (0, 'Flash', 1, 'night'), (2, 'nothing', 0, 'night')):
-            app = Mock(camera='front', capture_mode=mode, closing=False, mode='preview', shot=0, scenes=None, scanning=None,
+                                         (2, 'nothing', 1, 'photo'), (0, 'Flash', 1, 'night'), (2, 'nothing', 0, 'night'),
+                                         (2, 'nothing', 1, 'portrait'), (1, 'Flash', 1, 'portrait'), (0, 'Flash', 0, 'portrait')):
+            app = Mock(camera='front', capture_mode=mode, closing=False, mode='preview', shot=0, scenes=None, scanning=None, crammed=lambda: False,
                        options=dict(flash=flash, heif=True))
             app.flash.side_effect = lambda: ui.Photo.flash(app)
-            app.lights_up.side_effect = lambda mode: ui.Photo.lights_up(app, mode)
+            app.lights_up.side_effect = lambda lens, mode: ui.Photo.lights_up(app, lens, mode)
             app.session.fallback, app.session.advice = False, advice
             app.white.get_visible.return_value = False
             with patch.object(ui, 'pictures', return_value=Path('folder')), patch.object(ui.GLib, 'timeout_add'):

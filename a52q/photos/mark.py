@@ -11,10 +11,13 @@ FONTS = ('Adwaita Sans', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD), ('Not
 TEXT, LINE, EDGE, STROKE = 10.5, 15, 20, .5     # in parts of 1/360 of the short side
 LOWER = 12      # more edge above in an upright photo of the shape Full
 WHITE, SHADE = 252 / 255, .25
+# Stock's choices: month in full, short, or only numbers, and the two clocks
+DATES, TIMES = ('%-d %B %Y', '%-d %b %Y', '%Y.%m.%d'), ('%H:%M', '%-I:%M %p')
 
 
-def words(name, date, when):
-    return [*([name] if name else []), *([f'{when.day} {when:%B %Y %H:%M}'] if date else [])]
+def words(name, moment, when):
+    """The lines. moment: how the date and the time are written, if at all"""
+    return [*([name] if name else []), *([when.strftime(moment)] if moment else [])]
 
 
 def paint(data, start, stride, box, rows, place, lines, unit, side, font, colour):
