@@ -5,6 +5,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 cd "${1:?pass a fresh bengalos-recipes checkout}"
 base=$(git rev-parse HEAD)
 case "$base" in
+    f24cc3297f19ce405df13bddaa7b7bca3d3c0137) ;; # 31 December, BengalOS theme in the root file system too
     ae4df69b9933e105b9a57861303522320f7466d8) ;; # BengalOS initrd theme
     629b9a214d4d50fc5e6a65f274904539688ea48a) ;; # Clean /boot in immutable images
     eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) ;; # Existing 0.26.1225.2 spare
@@ -16,6 +17,9 @@ test ! -e "$profile"
 git apply --check "$here/preserve-links.patch"
 git apply "$here/preserve-links.patch"
 cp -a "$here/device-a52q" "$profile"
+# mkosi takes files for the initrd only from the top level, not from a profile.
+install -Dm644 "$here/initrd/50-a52q-restart.conf" \
+    mkosi.conf.d/mkosi.initrd.conf/mkosi.extra/usr/lib/systemd/system/emergency.service.d/50-a52q-restart.conf
 # On this phone ReadOnly=1 alone left GPT bit 60 clear. Override only
 # the A52's three system transfers, preserving the shared image profile.
 base_defs=mkosi.conf.d/mkosi.profiles/image-immutable/mkosi.extra/usr/lib/sysupdate.d

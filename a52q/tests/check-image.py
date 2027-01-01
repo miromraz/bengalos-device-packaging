@@ -1,4 +1,4 @@
-"""Check the split review27 image offline. Requires python3-pefile, sbverify, OpenSSL 3 and veritysetup.
+"""Check the split review34 image offline. Requires python3-pefile, sbverify, OpenSSL 3, zstd and veritysetup.
 
 The caller supplies the trusted build certificate. This does not test boot policy.
 """
@@ -10,16 +10,18 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import re
+import ssl
+import struct
 import subprocess
 
 import pefile
 
 
-KERNEL = "7.4.0-sm7125-a52q-review27"
+KERNEL = "7.4.0-sm7125-a52q-review34"
 # Same input hashes as kernel/package.sh
 PAYLOADS = {
-    b".linux": "d240eea596ad9eb8a1d0ce89fe3daafd886c555bd7d6fe41880d83896bb85d79",
-    b".dtb": "d9b53019b9b3ea9e0ac043f59ccc7603c501cdcefe7e412e4450b4234c46e647",
+    b".linux": "c2b6204f3b49b9a4e7eba778a421e04a7bf1a4347bab73c0ffd82aed88e0fefe",
+    b".dtb": "242aba45eb067b9ed219baa459832229376aefe55ba9bf39cd18798cf1e77aaf",
 }
 
 
@@ -52,7 +54,7 @@ def check_root(record, certificate):
 
 
 def check_kernel(data, certificate):
-    # mkosi signs the review27 PE kernel before embedding it. Verify the signed
+    # mkosi signs the review34 PE kernel before embedding it. Verify the signed
     # bytes first. Compare the original input separately from the signing data.
     with TemporaryDirectory() as work:
         kernel = Path(work) / "kernel.efi"
@@ -64,13 +66,32 @@ def check_kernel(data, certificate):
         require(cert.Size and cert.VirtualAddress + cert.Size == len(data),
                 "expected an appended kernel certificate table")
         original = bytearray(data[:cert.VirtualAddress])
-        # These fields are zero in the unsigned review27 build.
+        # These fields are zero in the unsigned review34 build.
         checksum = header.get_field_absolute_offset("CheckSum")
         original[checksum:checksum+4] = bytes(4)
         offset = cert.get_file_offset()
         original[offset:offset+8] = bytes(8)
         require(hashlib.sha256(original).hexdigest() == PAYLOADS[b".linux"],
-                "kernel payload differs from review27")
+                "kernel payload differs from review34")
+    # The kernel checks the root signature with this certificate.
+    start, size = struct.unpack_from("<II", original, 8)
+    image = subprocess.run(["zstd", "-dcq"], input=original[start:start + size], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL).stdout
+    require(ssl.PEM_cert_to_DER_cert(Path(certificate).read_text()) in image, "the certificate is not built into the kernel")
+
+
+def check_options(args):
+    # systemd takes the last value of an option.
+    last = {k: v for k, _, v in (a.partition("=") for a in args)}
+    require("usr=signed" in last.get("systemd.image_policy", "").split(":"), "the image policy allows an unsigned /usr")
+    require(last.get("dm_verity.require_signatures") == "1", "the kernel would take /usr without a valid signature")
+
+
+def missing(initrd, *names):
+    # The initrd is a row of cpio archives, each compressed on its own.
+    parts = [subprocess.run(["zstd", "-dcq"], input=initrd[m.start():], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+             for m in re.finditer(re.escape(b"\x28\xb5\x2f\xfd"), initrd)]
+    return [n for n in names if not any(n.encode() in p for p in parts)]
 
 
 def check_uki(path, version, root, certificate):
@@ -89,19 +110,19 @@ def check_uki(path, version, root, certificate):
 
         check_kernel(section(b".linux").get_data(ignore_padding=True), certificate)
         dtb = section(b".dtb").get_data(ignore_padding=True)
-        require(hashlib.sha256(dtb).hexdigest() == PAYLOADS[b".dtb"], "device tree differs from review27")
+        require(hashlib.sha256(dtb).hexdigest() == PAYLOADS[b".dtb"], "device tree differs from review34")
         require(section(b".uname").get_data(ignore_padding=True).rstrip(b"\0") == KERNEL.encode(), "kernel release")
-        section(b".initrd")
+        lost = missing(section(b".initrd").get_data(ignore_padding=True), "/dm-verity.ko", "/emergency.service.d/50-a52q-restart.conf")
+        require(not lost, f"not in the initrd: {lost}")
         # A UKI may carry additional debug profiles. Inspect the default.
         args = next((s.get_data().rstrip(b"\0").decode().split() for s in pe.sections
                      if s.Name.rstrip(b"\0") == b".cmdline"), [])
         require(f"usrhash={root}" in args, "missing build root hash in UKI")
+        check_options(args)
         labels = [p for a in args if a.startswith("systemd.image_filter=")
                   for p in a.split("=", 1)[1].split(":")]
         for part, suffix in (("usr", ""), ("usr-verity", "-v"), ("usr-verity-sig", "-vs")):
             require(f"{part}=BengalOS-{version}{suffix}" in labels, f"{part} label")
-        if "usrhash=" in args or any("usr=unprotected" in a for a in args):
-            print("WARNING default profile clears usrhash or allows unprotected /usr")
 
 
 def main():
@@ -132,7 +153,7 @@ def main():
     check_uki(artifact("efi"), args.version, root, args.certificate)
     subprocess.run(["veritysetup", "verify", artifact("usr.raw"),
                     artifact("usr-verity.raw"), root], check=True)
-    print("PASS review27 payloads, default boot labels, packages, signed root and /usr hash tree")
+    print("PASS review34 payloads, default boot labels, packages, signed root and /usr hash tree")
 
 
 if __name__ == "__main__":

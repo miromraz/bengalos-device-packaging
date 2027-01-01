@@ -6,9 +6,9 @@ The A52 starts BengalOS `0.26.1225.2` with Phosh. Since 29 December the kernel i
 
 | Component | State on 27 December |
 | --- | --- |
-| [BengalOS recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/tree/eda3d79ff05b0c571eb26bbfe5ab7f71d77bf13a) | The installed image uses the 24 December revision. The [updated profile](#prepare-a-configuration) also passed the 27 December configuration checks. mkosi v27.1 selected ARM64, Phosh, the A52 device tree, review27 and an ARM64 boot filename. |
-| [BengalOS packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/tree/dbbf25bc606eb3cebbedaa08926968d900d82a40) | Built twelve architecture-independent packages at version 0.0.7 on Debian forky. The image includes the base, Phosh and Qualcomm support packages at 0.0.7. |
-| [Kernel package](kernel/package.sh) | Built a private ARM64 package from the review27 artifacts and two rebuilt sensor modules. The kernel, configuration, device tree and 817 other modules matched review27 byte for byte. |
+| [BengalOS recipes](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/f24cc3297f19ce405df13bddaa7b7bca3d3c0137) | The installed image uses the 24 December revision. On 1 January a complete image was built from the 31 December revision with the [updated profile](#prepare-a-configuration). It passed the [image check](#check-a-private-image) and started in QEMU. The phone has not run it. |
+| [BengalOS packages](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/4c9b80c20a5c02c3d7e0f4cb3e0fcbf441a91148) | The installed image includes the base, Phosh and Qualcomm support packages at 0.0.7. The January image uses the same packages built from the 31 December revision. |
+| [Kernel package](kernel/package.sh) | Builds a private ARM64 package from the review34 artifacts. Kernel, device tree and all 825 modules come from one source tree. The phone runs the same drivers under the name review33. |
 | [Depth exposure](kernel/gain.patch) | On 27 December the September system booted with GC5035 driver `008ead9e5`. It accepted the requested 53.26× gain. Exposure mismatches fell from 52 in 55 decisions to zero in 307. The test covered the depth stream only. |
 | [Camera probe](kernel/probe.patch) | Retry the complete sensor ID read once on timeout. All five cameras registered on a hardware boot. Only simulated bus errors exercised the retry. |
 | [Camera bus startup](kernel/cci-start.patch) | On December review27 the main camera timed out while the controller was already awake. With the new driver all five sensors used the extra reset before their first read and registered on three boots. Intermittent failures remain possible. |
@@ -598,25 +598,13 @@ The image recipe does not build Phoc. The test phone starts its copy from the ho
 
 ## Prepare a configuration
 
-The [27 December recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/ae4df69b9933e105b9a57861303522320f7466d8) selects the BengalOS boot splash. The matching [package sources](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/577091b453c56d5959c3b2886b82d6b54246bcdf) register the theme as the default. The package version still reads 0.0.7, so use the source revision to distinguish it from the installed build.
-
-The A52 configuration, GPS setup and simulated update tests passed with this recipe, the [earlier boot cleanup](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/629b9a214d4d50fc5e6a65f274904539688ea48a) and the original December recipe.
-
-On 27 December two isolated builds of `577091b4` produced the same twelve packages byte for byte. Four changed since the December image despite keeping the same filenames and version numbers. Use a fresh package directory and compare its contents with an independently saved checksum list. Generating that list after mixing December image packages with `577091b4` packages will accept stale files.
-
-| Changed package | Difference from the installed build |
-| --- | --- |
-| `bengalos-phosh` and `bengalos-initramfs` | Both dropped the recommendation for the Phosh boot theme. |
-| `plymouth-theme-bengalos` | The package registers the default splash and requests an initramfs update. |
-| `bengalos-hw-support-qcom` | A Fairphone 5 audio profile changed. This does not change A52 audio. |
-
-In a disposable container the theme registered twice and unregistered cleanly. The A52 package check rejected each older file even with regenerated checksums. No new image was built or booted. The version below labels the configuration check.
+The profile fits the [31 December recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/f24cc3297f19ce405df13bddaa7b7bca3d3c0137) and the matching [package sources](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/4c9b80c20a5c02c3d7e0f4cb3e0fcbf441a91148). `prepare.sh` refuses any recipe revision it has not been tested with. The package version still reads 0.0.7, so several different builds share one filename. Use a fresh package directory and a checksum list saved by the build that produced it.
 
 Use a fresh checkout and an empty output directory on a build host with the BengalOS build dependencies and [mkosi v27.1](https://github.com/systemd/mkosi/tree/v27.1). Run these commands from this directory. The scripts do not install anything on a phone.
 
 ```sh
 git clone https://salsa.debian.org/BengalOS-team/bengalos-recipes.git recipes
-git -C recipes checkout --detach ae4df69b9933e105b9a57861303522320f7466d8
+git -C recipes checkout --detach f24cc3297f19ce405df13bddaa7b7bca3d3c0137
 ./prepare.sh recipes
 bash tests/test-sysupdate.sh recipes/mkosi.conf.d/mkosi.profiles
 bash tests/test-gnss.sh recipes/mkosi.conf.d/mkosi.profiles/device-a52q
@@ -625,27 +613,49 @@ python3 -B tests/test_fixgate.py
 mkdir -p packages
 packages=$(realpath packages)
 cd recipes
-./bengalos-builder.py build --version 0.26.1227.1
+./bengalos-builder.py build --version 0.27.0101.2
 mkosi -C build --profile image-immutable,device-a52q,phosh --package-directory="$packages" --dependency= summary
 ```
 
-Keep the build directory inside the recipes checkout so mkosi can find the splash artwork one directory above it. The version labels a local build. The summary checks settings only. The [builder change](preserve-links.patch) preserves symbolic links to files supplied by packages at image build time. The profile locks the root password inherited from the development recipe and leaves the radio country unset. This setting applies to new images. Existing accounts keep their settings.
+Replace `summary` with `build` once the package directory holds the BengalOS packages and the kernel package. Keep the build directory inside the recipes checkout so mkosi can find the splash artwork one directory above it. The [builder change](preserve-links.patch) preserves symbolic links to files supplied by packages at image build time. The profile locks the root password inherited from the development recipe and leaves the radio country unset. This setting applies to new images. Existing accounts keep their settings.
 
-For the private kernel input, run `kernel/package.sh ARTIFACT_DIRECTORY MODULE_DIRECTORY` from the package output directory using an absolute script path. It checks hashes, module names, build type, kernel compatibility and dependency resolution. The [probe test](kernel/test-probe.py) takes a kernel repository with the local branches `a52q-review27` (`48d4b75f8`) and `a52q-review27-probe` (`e2cef1d0c`). Apply [the gain patch](kernel/gain.patch) after the probe patch. The recipe selects package revision `-1` for the original probe fix or `-2` for the updated GC5035 module. Both inputs are pinned by hash. Revision `-2` built locally. The handset uses the module in an extension and the December base image is unchanged. The full kernel tree for these builds is still under review.
+mkosi copies the whole system several times. A work directory on Btrfs with `compress=zstd:1` needs about 10 GB instead of 25.
 
-The December phone also loads a separate camera bus module from an extension. The kernel package above does not include it. Apply [cci-start.patch](kernel/cci-start.patch) to the review27 source at `48d4b75f8` for `drivers/i2c/busses/i2c-qcom-cci.c`. The resulting Git blob is `eb1a026dea93f77c1dd9d6045a4a299f776de7f8`. The change retains the driver's GPL-2.0 license.
+For the private kernel input, run `kernel/package.sh ARTIFACT_DIRECTORY` from the package output directory using an absolute script path. It checks hashes and dependency resolution. The kernel needs these settings, or the image will not start.
+
+| Setting | Reason |
+| --- | --- |
+| `CONFIG_DM_VERITY_VERIFY_ROOTHASH_SIG=y` | Lets the kernel check the signature of the system’s root hash. |
+| `CONFIG_SYSTEM_TRUSTED_KEYS="certs/release.pem"` | Builds in the public certificate that belongs to the image’s signing key. |
+
+The profile asks for a signed `/usr` and sets `dm_verity.require_signatures=1`. Without that option systemd 262 logs “Required key not available”, tries again without the signature and starts anyway.
+
+If the system cannot be mounted, the initial RAM disk would wait in an emergency shell, which needs a keyboard. The [restart rule](initrd/50-a52q-restart.conf) restarts the phone after 30 seconds instead, so a counted start can fall back to the previous system.
+
+The sources for this kernel are still under review. The patches in [kernel](kernel) apply to review27 and are already part of review34. They include the camera bus change, which earlier images only had as an extension.
 
 On this A52, both buses on a controller share a reset. The driver serializes transfers per controller and resets it before the first combined register read for each address on each bus if the controller is already active. A transfer acknowledgement cannot complete the reset wait. The driver never repeats an arbitrary write. The [December review of a related patch](https://lkml.rescloud.iu.edu/2612.0/10424.html) explains why that could send a command twice. This is a downstream experiment. In an isolated 20 fps trial, Main and Ultra-wide delivered 55 and 75 frames. All 4,186 bus transactions succeeded. Two metering updates arrived late with ordinary scheduling. The trial did not measure how long each transfer waited for the other sensor.
 
 ## Check a private image
 
-The build used device-specific board data, DSP software and local signing material. This repository excludes those inputs and the image. For a build with the same kernel and package versions, use the [offline checker](tests/check-image.py) with python3-pefile, sbsigntool, OpenSSL 3 and cryptsetup-bin. Supply the trusted public build certificate from an independent source. This profile uses the same certificate for the EFI files and the signed root hash.
+The build used device-specific board data, DSP software and local signing material. This repository excludes those inputs and the image. For a build with the same kernel and package versions, use the [offline checker](tests/check-image.py) with python3-pefile, sbsigntool, OpenSSL 3, cryptsetup-bin and zstd. Supply the trusted public build certificate from an independent source. This profile uses the same certificate for the EFI files, the signed root hash and the kernel’s built-in key.
 
 ```sh
-python3 tests/check-image.py /path/to/split-files 0.26.1225.2 /path/to/mkosi.crt
+python3 tests/check-image.py /path/to/split-files 0.27.0101.2 /path/to/mkosi.crt
 ```
 
-On 25 December the boot image and embedded kernel passed signature verification. The kernel payload and device tree matched review27, and the boot labels and hash tree matched the system image. Separate checks matched all 60 profile files and links and the phone’s 819 kernel modules. The root password was locked in the initial RAM disk and the image’s first-boot settings. The checker rejected an older kernel, a missing boot image and a mismatched root hash.
+On 1 January the checker passed on the new image. It verifies the signatures on the boot image, the embedded kernel and the root hash, the complete hash tree, the boot labels and the start options. It also requires the verity driver in the initial RAM disk and the certificate inside the kernel.
+
+The same image was started in QEMU from a blank disk with the phone’s partition layout.
+
+| Case | Result |
+| --- | --- |
+| Signed image | Starts up to `multi-user.target`. `/usr` is mounted read-only through dm-verity with an accepted signature. Without the phone’s hardware there is no desktop, and the storage interrupt and vendor firmware services fail. |
+| Root hash signed by another key | The kernel refuses `/usr`. The initial RAM disk prints a message and restarts after 30 seconds. |
+
+QEMU has none of the phone’s hardware. The image lacks the private firmware and camera software, and the phone has not started it.
+
+The December image passed the earlier version of this check on 25 December, and that checker rejected an older kernel, a missing boot image and a mismatched root hash.
 
 ## Upgrade trial · 25 December
 
