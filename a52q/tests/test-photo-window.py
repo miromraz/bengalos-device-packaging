@@ -857,7 +857,7 @@ def alive():
 
     def front(now):
         app.window.is_active = lambda: now
-        app.focus(app.window)
+        app.focus()
         return time.monotonic()
 
     def running(since):

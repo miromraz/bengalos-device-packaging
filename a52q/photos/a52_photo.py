@@ -838,14 +838,13 @@ class Photo(Gtk.Application):
             self.review.open_saved(self.window, self.status)
 
     def watch(self, window):
-        window.get_surface().connect('notify::state', self.surface)
+        window.get_surface().connect('notify::state', self.focus)
 
-    def surface(self, surface, *_):
-        if surface.get_state() & (Gdk.ToplevelState.SUSPENDED | Gdk.ToplevelState.MINIMIZED):
-            self.hidden()
+    def seen(self):
+        return self.window.is_active() and not self.window.get_surface().get_state() & (Gdk.ToplevelState.SUSPENDED | Gdk.ToplevelState.MINIMIZED)
 
-    def focus(self, window, *_):
-        if not window.is_active():
+    def focus(self, *_):
+        if not self.seen():
             self.hidden()
         elif self.mode == 'idle' and not self.closing:      # as on stock: live whenever the app is in front
             self.open_preview()
@@ -1612,7 +1611,7 @@ class Photo(Gtk.Application):
         if self.finder:
             self.finder.texture = None
             self.finder.level.run(False)
-        if not text and not self.closing and self.window.is_active():
+        if not text and not self.closing and self.seen():
             if self.mode == 'switch':
                 self.open_preview()
                 return
@@ -1645,7 +1644,7 @@ class Photo(Gtk.Application):
         self.status.set_text(text or 'Camera off')
         if self.closing:
             self.window.close()
-        elif again and self.window.is_active():
+        elif again and self.seen():
             self.open_preview()
             self.notice = text
 
