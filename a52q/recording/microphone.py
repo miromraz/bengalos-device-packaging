@@ -5,6 +5,7 @@ closed box. gst_run lets it change what comes out of the queue 'microphone', whi
 """
 import ctypes as c
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -29,7 +30,7 @@ class Voice:
         queue = bind('bin_get_by_name', ptr, ptr, c.c_char_p)(pipe, b'microphone')
         if not queue:
             return
-        pad, box = bind('element_get_static_pad', ptr, ptr, c.c_char_p)(queue, b'src'), (ROOT / 'h/sound').is_file()
+        pad, box = bind('element_get_static_pad', ptr, ptr, c.c_char_p)(queue, b'src'), (ROOT / 'h/sound').is_file() and bool(shutil.which(BOX[0]))
         bind('pad_set_offset', None, ptr, c.c_int64)(pad, -CODER - LATE * box)
         if box:
             self.open(pad, bind)
@@ -47,14 +48,15 @@ class Voice:
         bind('pad_add_probe', c.c_ulong, ptr, c.c_int, ptr, ptr, ptr)(pad, 16, c.cast(self.call, ptr), None, None)    # every buffer
 
     def change(self, _pad, info, _data):
-        if self.process:
+        process = self.process
+        if process:
             try:
                 size = self.size(info[0].data)
                 raw = c.create_string_buffer(size)
                 self.extract(info[0].data, 0, raw, size)
-                self.process.stdin.write(struct.pack('<i', size // FRAME) + raw.raw)
-                self.process.stdin.flush()
-                answer = self.process.stdout.read(size)
+                process.stdin.write(struct.pack('<i', size // FRAME) + raw.raw)
+                process.stdin.flush()
+                answer = process.stdout.read(size)
                 if len(answer) != size:
                     raise OSError('the program ended')
                 info[0].data = self.own(info[0].data)

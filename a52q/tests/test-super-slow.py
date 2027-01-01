@@ -104,15 +104,20 @@ def drive():
         if not steps:
             assert app.slowest is not None, 'no Super slow'
             app.resolution.set_selected(app.slowest)
+            app.lamp.set_active(True)
             steps.append('open')
             app.button.emit('clicked')
         elif steps[-1] == 'open' and app.mode == 'preview' and app.first and now - app.first > 4:
             print('viewfinder:', app.direct.count, 'pictures in', round(now - app.first, 1), 's', flush=True)
+            assert a52_video.LAMP.read_text().strip() == '8'
             app.button.emit('clicked')
+            assert not app.resolution.get_sensitive()
             steps.append(('press', now))
         elif len(steps) == 2 and app.mode == 'idle':
             print('from the press to the clip:', round(now - steps[1][1], 1), 's')
             print(app.status.get_text())
+            assert a52_video.LAMP.read_text().strip() == '0'
+            app.lamp.set_active(False)
             # The ordinary camera still works in the same window, and switching while it is open too.
             app.resolution.set_selected(0)
             app.button.emit('clicked')
@@ -139,11 +144,11 @@ kept = {}
 save = super_slow.save
 
 
-def watched(moment, output, progress):
+def watched(moment, output, progress, rotation):
     kept.update(before=[t for t, _ in moment.before], slow=[t for t, _ in moment.slow], after=[t for t, _ in moment.after])
     kept['output'] = output
     began = time.monotonic()
-    count = save(moment, output, progress)
+    count = save(moment, output, progress, rotation)
     kept.update(count=count, took=time.monotonic() - began)
     return count
 

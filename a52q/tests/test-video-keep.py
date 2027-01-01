@@ -33,16 +33,16 @@ def choose(app, lens, steady=False):
 app = start()
 assert app.lens == 'main' and not app.keep.get_visible()
 choose(app, 'wide', True)
-assert app.steady and app.keep.get_visible() and not app.keep.get_active()
+assert app.super_steady and app.keep.get_visible() and not app.keep.get_active()
 app = start()
 assert app.lens == 'main', 'not kept unless told so'
 choose(app, 'wide', True)
 app.keep.set_active(True)
 assert KEPT.read_text() == 'true'
 app = start()
-assert app.steady and app.keep.get_visible() and app.keep.get_active()
+assert app.super_steady and app.keep.get_visible() and app.keep.get_active()
 choose(app, 'wide')
-assert not app.steady and KEPT.read_text() == 'false'
+assert not app.super_steady and KEPT.read_text() == 'false'
 app = start()
 assert app.lens == 'main', 'it was off'
 choose(app, 'wide', True)

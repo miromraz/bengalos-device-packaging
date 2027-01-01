@@ -180,11 +180,11 @@ def run(description, seconds=None, *, on_frame=None, stop=None, after_eos=None,
             glib.g_error_free(err)
         if direct:
             on_frame.detach()
+        if voice:
+            voice.close()       # Before the pipeline stops, which waits for it.
         if pipe:
             state(pipe, 1)  # NULL
             release(pipe)
-        if voice:
-            voice.close()
         if photo_sink:
             release(photo_sink)
         if sink:

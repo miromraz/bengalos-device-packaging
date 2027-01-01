@@ -4,8 +4,10 @@ from datetime import datetime
 import errno
 from fractions import Fraction
 import json
+import math
 import os
 from pathlib import Path
+import shutil
 import threading
 import time
 
@@ -167,6 +169,7 @@ class Video(Gtk.Application):
         self.picture = Gtk.Picture(vexpand=True, can_shrink=True)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         touch = Gtk.GestureClick()
+        touch.connect('pressed', lambda _, _presses, *at: setattr(self, 'put', at))
         touch.connect('released', self.aim)
         self.picture.add_controller(touch)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens)
@@ -448,16 +451,23 @@ class Video(Gtk.Application):
         self.lamp.set_sensitive(self.lens in ('main', 'macro') and self.hyperlapse != 'night')
         self.length.set_visible(bool(self.hyperlapse))
         self.length.set_sensitive(enabled)
-        self.keep.set_visible(self.steady)
+        self.keep.set_visible(self.super_steady)
         self.shine()
 
     def shine(self, source=None):
-        """The lamp is on while recording, as on the stock camera, and as bright as before a flash photo."""
+        """
+        The lamp is on while recording, as on the stock camera, and as bright as before a flash photo. Super slow is over too soon
+        for that and has it in the viewfinder.
+        """
         # ponytail: if the app is killed, the lamp stays on until the Torch tile switches it off
-        on = source is not False and self.mode == 'recording' and self.lamp.get_active() and self.lamp.get_sensitive()
+        on = (source is not False and (self.mode == 'recording' or self.super_slow and self.mode == 'preview')
+              and self.lamp.get_active() and self.lamp.get_sensitive())
         if on != self.lit:
             self.lit = on
-            LAMP.write_text('8' if on else '0')
+            try:
+                LAMP.write_text('8' if on else '0')
+            except OSError as error:
+                print(f'The lamp does not obey: {error}', flush=True)
 
     @property
     def manual(self):
@@ -554,15 +564,14 @@ class Video(Gtk.Application):
                                  self.lens == 'main' and bool(self.hyperlapse))
 
     @property
-    def steady(self):
-        """Super Steady"""
+    def super_steady(self):
         return self.lens == 'wide' and self.gyro
 
     def remember(self, *_):
         """Super Steady is off after a restart unless it is to be kept. As on stock"""
         try:
             if self.keep.get_active():
-                KEPT.write_text(json.dumps(self.steady))
+                KEPT.write_text(json.dumps(self.super_steady))
             else:
                 KEPT.unlink(missing_ok=True)
         except OSError as error:
@@ -597,7 +606,8 @@ class Video(Gtk.Application):
 
     def aim(self, _gesture, _presses, x, y):
         """Focus and exposure follow the touched part, until it is touched again."""
-        if self.mode in ('preview', 'recording') and self.direct and self.finder.texture:
+        moved = math.dist(self.put, (x, y)) > 8     # GTK calls that a click too
+        if self.mode in ('preview', 'recording') and self.direct and self.finder.texture and not moved:
             point = self.finder.touch(self.picture, x, y)
             if point is not False:
                 self.direct.focus(point)
@@ -665,7 +675,7 @@ class Video(Gtk.Application):
     def reconfigure(self, *_):
         # The driver applies queued controls ahead of their requested frame.
         # Start a new preview and carry that exact profile into the recording.
-        if self.manual:
+        if self.manual and self.preview_size == self.preview_key():
             self.adjust()
         elif self.mode == 'preview':
             self.halt()
@@ -746,6 +756,7 @@ class Video(Gtk.Application):
         elif self.mode == 'preview' and self.super_slow:
             self.direct.press()
             self.mode = 'recording'
+            self.choices(False)
             self.button.set_sensitive(False)
             self.status.set_text('Recording 0.4 seconds…')
         elif self.mode == 'preview':
@@ -887,6 +898,8 @@ class Video(Gtk.Application):
                 self.film.open()
                 direct.work = self.film
             if isinstance(direct, super_slow.Moment):
+                if shutil.disk_usage(self.destination().parent).free < 200_000_000:     # the moment would be lost
+                    raise OSError('Not enough free space')
                 recorder.configure()
                 super_slow.run(recorder.MAIN, direct)
                 GLib.idle_add(self.shine, False)
@@ -935,6 +948,7 @@ class Video(Gtk.Application):
         GLib.idle_add(self.finished, output, None, False, photos, warning, replay)
 
     def finished(self, output, error, take=False, photos=None, warning=None, replay=None):
+        self.cancel()
         if self.inhibitor:
             self.uninhibit(self.inhibitor)
             self.inhibitor = 0
