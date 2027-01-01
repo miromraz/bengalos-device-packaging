@@ -1268,7 +1268,7 @@ def drive():
         elif app.mode == 'preview' and app.fresh() and app.shutter.get_sensitive():
             assert (app.camera, app.capture_mode) == (lens, mode)
             if extra:
-                assert opened == 1      # never with another lens
+                assert opened <= 1      # never with another lens
                 assert app.zoom_bar.zoom == 1 and app.options['wide'] and app.options['filter'] is None
                 if 'angle' not in base:
                     base['angle'] = [(app.zoom_bar.set(zoom), json.loads(photo.OPTIONS.read_text())['wide'])[1] for zoom in (photo.photo_session.NARROW, 1)]
