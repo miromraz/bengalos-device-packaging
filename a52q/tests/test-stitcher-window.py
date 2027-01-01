@@ -76,7 +76,6 @@ panorama.Stitcher.fill, finder.direct = fill, direct
 app.register(None)
 app.activate()
 app.window.is_active = lambda: True       # nobody gives it the focus here
-app.camera = None
 app.lens.set_selected([c[1:] for c in photo.CHOICES].index(('main', 'panorama')))
 if app.mode == 'idle':
     app.shutter.emit('clicked')
@@ -102,10 +101,10 @@ print(f'{sweep.count} pictures in {time.monotonic() - began:.1f} s, {sweep.hint}
 began = time.monotonic()
 if app.mode == 'sweep' and not sweep.over:
     app.shutter.emit('clicked')
-wait(lambda: app.mode == 'idle', 40)
+wait(lambda: app.sweep is not sweep and app.mode == 'preview', 40)      # as on stock, ready for the next one
 files = list(photo.pictures().glob('*'))
-print(f'end after {time.monotonic() - began:.1f} s: {app.status.get_text()!r}'.replace('\n', ' '))
-assert sweep.process.poll() is not None and app.sweep is None
+print(f'end after {time.monotonic() - began:.1f} s: {app.notice!r}'.replace('\n', ' '))
+assert sweep.process.poll() is not None
 if film:
     output, = files
     assert app.review.path == output and output.stat().st_mode & 0o777 == 0o600
@@ -114,7 +113,7 @@ if film:
     if 'KEEP' in os.environ:
         Path(os.environ['KEEP']).write_bytes(output.read_bytes())
 else:
-    assert not files and 'any direction' in app.status.get_text()
+    assert not files and 'any direction' in app.notice
 # The next mode has its usual viewfinder again.
 finder.direct = real_direct
 app.lens.set_selected([c[1:] for c in photo.CHOICES].index(('main', 'photo')))

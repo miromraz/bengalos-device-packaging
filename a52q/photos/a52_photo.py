@@ -206,6 +206,7 @@ class Photo(Gtk.Application):
         self.session = None
         self.notice = None
         self.mode = 'idle'
+        self.camera = self.capture_mode = None      # until the viewfinder runs
         self.closing = False
         self.sweep = None
         self.frame = None
@@ -846,6 +847,8 @@ class Photo(Gtk.Application):
     def focus(self, window, *_):
         if not window.is_active():
             self.hidden()
+        elif self.mode == 'idle' and not self.closing:      # as on stock: live whenever the app is in front
+            self.open_preview()
 
     def hidden(self, *_):
         if self.mode in ('preview', 'switch', 'shutter', 'sweep', 'processing'):
@@ -1283,7 +1286,6 @@ class Photo(Gtk.Application):
 
     def open_preview(self):
         self.sweep = None
-        self.review.set_visible(False)
         self.controls(False)
         _, self.camera, self.capture_mode = CHOICES[self.lens.get_selected()]
         try:
@@ -1602,6 +1604,7 @@ class Photo(Gtk.Application):
 
     def finished(self, text, output=None):
         self.light(False)
+        again = output or not text and self.mode in ('stop', 'stitch')
         if self.mode == 'tone-error':
             text = 'Tone preview unavailable. Check libyuv.'
         self.preview.set_paintable(None)
@@ -1642,6 +1645,9 @@ class Photo(Gtk.Application):
         self.status.set_text(text or 'Camera off')
         if self.closing:
             self.window.close()
+        elif again and self.window.is_active():
+            self.open_preview()
+            self.notice = text
 
 
 if __name__ == '__main__':

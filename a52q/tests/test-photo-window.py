@@ -54,6 +54,8 @@ for 4 s. A52_PORTRAIT is then a picture of a palm.
 voice: Main, then Front, with a word instead of the shutter button. A52_PORTRAIT is then the word, raw sound of 16 kHz that is
 mixed into the microphone's. Then a photo with the button and with Voice control off.
 ev: Main as it is, at -1 EV and as it is again, in steady light, where Auto HDR should take HDR photos.
+live: the app in front after a second in the background, where nothing may open the camera. Then it must run without a touch. It must
+stop when another window comes in front, and run again when the app is back, also if that was only for an instant.
 place: Main with location tags and the watermark. Needs Location switched on in the phone's settings. Says nothing about where it is.
 group: Front with a stand-in for the face detector that sees two people: a selfie with the switch off stays narrow, with it on
 the next one has to be wide, a third one that was made narrow by hand stays narrow.
@@ -77,8 +79,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['lock'], ['apart'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|touch|lock|apart|dish|auto|palm|ev|place|gif|take|extra|voice')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['lock'], ['apart'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice'], ['live']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|touch|lock|apart|dish|auto|palm|ev|place|gif|take|extra|voice|live')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -102,6 +104,8 @@ if full:
     plan = [('main', None), ('main', None), ('front', None)]
 if sys.argv[1] == 'front':
     plan = [('front', 'portrait'), ('front', 'photo')]
+if sys.argv[1] == 'live':
+    plan = [('main', 'photo')]
 # Zoom of the lens, button, None: two fingers
 zooms = [(1, 1), (2, 2), (10, 10), (1, .5), (2, None), (4, 4)] if sys.argv[1] == 'zoom' else []
 if zooms:
@@ -847,12 +851,64 @@ def touch(step):
 field, steps = [None], [0]
 
 
+def alive():
+    ticks, offer = [0], app.offer
+    app.offer = lambda advice: (offer(advice), ticks.__setitem__(0, ticks[0] + 1))
+
+    def front(now):
+        app.window.is_active = lambda: now
+        app.focus(app.window)
+        return time.monotonic()
+
+    def running(since):
+        while app.mode != 'preview' or not app.fresh() or not app.shutter.get_sensitive():
+            yield
+        print(f'camera: runs {time.monotonic() - since:.1f} s after the app came in front')
+        assert app.status.get_text() != 'Opening camera…' and not app.review.get_visible()
+
+    front(False)
+    since = time.monotonic()
+    while time.monotonic() - since < 3:     # drawing the window for the first time takes one of them
+        yield
+    assert app.mode == 'idle' and ticks[0] > 15, f'{app.mode}, {ticks[0]} updates in 3 s'
+    yield from running(front(True))
+    front(False)
+    assert app.mode == 'stop'
+    yield from running(front(True))
+    front(False)
+    while app.mode != 'idle':
+        yield
+    since = time.monotonic()
+    while time.monotonic() - since < 1:
+        yield
+    assert app.mode == 'idle' and app.status.get_text() == 'Camera off'
+    yield from running(front(True))
+    results.append(True)
+
+
+def broken(kind, problem, trace):
+    """GLib drops a timer whose function fails, and the app would stand still."""
+    while trace.tb_next:
+        trace = trace.tb_next
+    print('FAIL', kind.__name__, problem, 'in', Path(trace.tb_frame.f_code.co_filename).name, 'line', trace.tb_lineno, flush=True)
+    results.append(False)
+
+
+sys.excepthook = broken
+
+
 def drive():
     global shot, opened
     try:
         if time.monotonic() - started[0] > 100:
             raise TimeoutError(f'{app.mode}: {app.status.get_text()}')
         if not app.window or not app.window.get_mapped():
+            return True
+        if sys.argv[1] == 'live':
+            started[1] = started[1] or alive()
+            if next(started[1], 'end') == 'end':
+                app.window.close()
+                return False
             return True
         app.window.is_active = lambda: True
         if not started[1]:

@@ -197,7 +197,7 @@ The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gn
 
 ## JPEG photos
 
-On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. For a single shot, choose a mode, tap **Open camera**, then **Take photo**. The viewfinder keeps running. Keep still until it moves again. In the 64 MP and 32 MP modes it stands still for about two seconds in good light. In less light the photo is a normal one, made larger, and the app says so. Samsung's camera does the same. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
+On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. The viewfinder runs whenever the app is in front, as in Samsung’s, and stops when it is not. For a single shot, choose a mode and tap **Take photo**. The viewfinder keeps running. Keep still until it moves again. In the 64 MP and 32 MP modes it stands still for about two seconds in good light. In less light the photo is a normal one, made larger, and the app says so. Samsung's camera does the same. Tap **View photo** to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. Only the front preview is mirrored.
 
 | Mode | When to use it |
 | --- | --- |
@@ -212,7 +212,7 @@ On the test phone, close other camera apps and open **A52 Photo**. Hold the phon
 | Main Portrait · 16 MP | Stay 1 to 1.5 m from the subject. The depth camera helps blur what is behind it. Touch the preview to choose what stays sharp and set **Blur** from 0 to 7. |
 | Front Portrait · 8 MP | A selfie with a blurred background, which the preview shows live. Hold the phone upright and look at the camera. Set **Blur** from 0 to 7. |
 | Main Pro · 16 MP | Set shutter speed, ISO, focus and white balance by hand, each on its own, or leave them on **Auto**. Edges in focus turn green while your finger is on the focus slider. Adjust five tone settings during preview. |
-| Main Panorama | Tap **Open camera**, then **Start sweep**. Turn slowly in one direction: left, right, up or down. A strip over the viewfinder shows the panorama so far, and a frame shows where the next picture goes. It turns yellow when the phone leaves the way. Tap **Finish**, or go on until it stops at 330°. |
+| Main Panorama | Tap **Start sweep**. Turn slowly in one direction: left, right, up or down. A strip over the viewfinder shows the panorama so far, and a frame shows where the next picture goes. It turns yellow when the phone leaves the way. Tap **Finish**, or go on until it stops at 330°. |
 
 Main and Front look for faces in the automatic modes if the private Samsung face service is running. As in Samsung’s app, faces then count for exposure, white balance and focus. On 29 December a test picture of a face reached the photo in Photo, Night, HDR, Portrait and Front, and metering raised the gain from 18.8 to 20.2. A real face has not been photographed yet. The preview draws no frames around faces. A52 Video does the same in normal recordings. With the test face, clips from all four cameras at up to 4K kept every picture, and so did 55 seconds of 1080p on Main. Slow motion, 1080p60 and the stabilized modes record without face search.
 
