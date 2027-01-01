@@ -1609,7 +1609,7 @@ class Photo(Gtk.Application):
         x, y, *size = self.shown(x, y)
         if 0 <= x < 1 and 0 <= y < 1:
             locks = isinstance(gesture, Gtk.GestureLongPress)
-            if self.spot and self.can_lock() and not locks:
+            if self.spot and self.finder.spot and self.can_lock() and not locks:    # drawn with the next picture
                 left, above = (abs(p * side - at) for p, side, at in zip((x, y), size, self.finder.padlock(*size)))
                 if max(left, above) < finder.LOCK * .75:
                     if self.latched:
