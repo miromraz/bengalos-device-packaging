@@ -210,8 +210,8 @@ class Photo(Gtk.Application):
         self.sweep = None
         self.frame = None
         self.last = None
-        self.spot = self.point = None
-        self.locking = False        # exposure is to be locked when it has settled
+        self.spot = self.point = self.metered = None     # metered: in Pro the exposure's place, where it has one of its own
+        self.latched = self.locking = False     # the touched place stays, its exposure is to be locked when it has settled
         self.finder = finder.Finder() if SESSION else None
         if SESSION:
             self.finder.level = level.Level()
@@ -288,7 +288,7 @@ class Photo(Gtk.Application):
         touch.connect('released', self.aim)
         self.preview.add_controller(touch)
         hold = Gtk.GestureLongPress()
-        hold.connect('pressed', lambda _, x, y: self.can_lock() and (hold.set_state(Gtk.EventSequenceState.CLAIMED), self.aim(hold, 1, x, y)))
+        hold.connect('pressed', lambda _, x, y: not self.held and self.can_lock() and (hold.set_state(Gtk.EventSequenceState.CLAIMED), self.aim(hold, 1, x, y)))
         self.preview.add_controller(hold)
         self.zoom_bar = finder.ZoomBar(self.set_zoom, self.swap_lens) if SESSION else Gtk.Box(visible=False)
         self.status = Gtk.Label(label='', wrap=True,
@@ -618,8 +618,8 @@ class Photo(Gtk.Application):
             self.notice = 'Say ' + ', '.join(voice.WORDS[:-1]) + ' or ' + voice.WORDS[-1] if value else None
         if name == 'place' and self.session:
             self.where.run(value)
-        if self.session and self.session.direct:
-            if self.spot and name == 'shape':
+        if self.session:
+            if self.spot and name == 'shape' and self.session.direct:
                 self.forget()
             self.shape()
 
@@ -723,7 +723,7 @@ class Photo(Gtk.Application):
 
     def shape(self):
         """The viewfinder shows the part that the photo will have."""
-        self.session.shape = self.options['shape']
+        self.session.shape = photo_session.SHAPES[0] if self.capture_mode == 'portrait' else self.options['shape']
         w, h = photo_session.picture_size(self.camera, self.capture_mode or 'native', self.session.shape)
         scale = min(1440 / w, 1080 / h)
         self.finder.size = round(w * scale), round(h * scale)
@@ -754,8 +754,12 @@ class Photo(Gtk.Application):
             self.show_food()
 
     def grab(self, _gesture, x, y):
-        """Food: move the circle, or change its size at the edge"""
+        """Food: move the circle, or change its size at the edge. Pro: move the place for focus or exposure."""
         self.held = None
+        if self.mode == 'preview' and self.latched and self.capture_mode == 'pro':
+            self.held = next((name for name in ('metered', 'spot') if self.hits(getattr(self, name), *self.shown(x, y))), None)
+            if self.held and not self.metered and all(self.automatic()):
+                self.held = 'metered'    # as on stock this is the one that comes off
         if self.mode == 'preview' and self.finder.circle:
             place, middle = self.place(x, y), self.dish.middle
             away = self.distance(place, middle) / (self.dish.size / 2)
@@ -763,8 +767,13 @@ class Photo(Gtk.Application):
                 self.held = (x, y), (middle[0] - place[0], middle[1] - place[1]) if away < .8 else None
         self.pulls = bool(self.held)
 
-    def drag(self, _gesture, x, y):
-        if self.held and self.mode == 'preview':
+    def drag(self, gesture, x, y):
+        if isinstance(self.held, str):
+            if self.mode == 'preview' and max(abs(x), abs(y)) > 8:
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                _, left, top = gesture.get_start_point()
+                setattr(self, self.held, tuple(min(max(p, 0), 1) for p in self.shown(left + x, top + y)[:2]))
+        elif self.held and self.mode == 'preview':
             start, move = self.held
             place = self.place(start[0] + x, start[1] + y)
             if move:
@@ -775,8 +784,21 @@ class Photo(Gtk.Application):
 
     def drop(self, _gesture, x, y):
         if self.held and self.mode == 'preview' and max(abs(x), abs(y)) > 8:
-            self.session.focus(self.dish.middle)
+            if isinstance(self.held, str):
+                self.part()
+            else:
+                self.session.focus(self.dish.middle)
         self.held = None
+
+    def part(self):
+        """Pro: focus or exposure was moved to another place. Both are one again where they meet."""
+        if self.metered and self.hits(self.metered, *self.spot, *self.shown(0, 0)[2:]):
+            self.spot, self.metered = getattr(self, self.held), None
+        stays = self.held == 'spot' and self.metered is not None
+        self.point = self.sensor(self.spot)
+        self.session.focus(self.point, stays, stays, self.metered and self.sensor(self.metered))
+        if not stays:
+            self.aimed, self.locking = time.monotonic(), self.automatic()[1]
 
     def place(self, x, y):
         """A point of the window in the picture of the sensor, 0 to 1. For the back cameras, that is turned clockwise."""
@@ -851,10 +873,14 @@ class Photo(Gtk.Application):
         if self.session:
             self.session.magnify(zoom)
             if self.spot and self.session.direct:
-                # As on stock a locked exposure outlives the zoom, focus and white balance go on.
-                self.locking = False
-                self.spot = self.spot if self.session.fixed else None
-                self.session.focus(None, keep=self.session.fixed)
+                # As on stock a locked exposure outlives the zoom, focus and white balance go on. In Pro the focus stays too.
+                if self.latched and self.capture_mode == 'pro':
+                    if self.session.fixed:
+                        self.session.fix(True, False)
+                else:
+                    self.locking, self.latched = False, self.session.fixed
+                    self.spot = self.spot if self.latched else None
+                    self.session.focus(None, keep=self.latched)
         if 'angle' in self.options['kept'] and self.zoom_bar.steps[0] == 1 and self.wide() != self.options['wide']:
             self.keep_options(dict(wide=self.wide()))
 
@@ -878,9 +904,33 @@ class Photo(Gtk.Application):
             self.session.level = round(self.blur.get_value())
 
     def can_lock(self):
-        """Where stock locks focus and exposure: Main in the automatic modes"""
-        return (self.camera == 'main' and self.capture_mode not in ('pro', 'food') and self.session and self.session.direct
-                and not self.finder.guide)
+        """Where stock locks focus and exposure: Main, in Pro what is not set by hand"""
+        return (self.camera == 'main' and self.capture_mode != 'food' and self.session
+                and (self.session.direct or self.capture_mode == 'portrait') and not self.finder.guide and any(self.automatic()))
+
+    def automatic(self):
+        """Focus and exposure: whether the camera sees to them"""
+        by_hand = self.capture_mode == 'pro'
+        return not by_hand or self.auto_focus.get_active(), not by_hand or None in self.by_hand()
+
+    def shown(self, x, y):
+        """A point of the window in the picture shown there, 0 to 1, and the size of that in the window"""
+        w, h = self.preview.get_width(), self.preview.get_height()
+        rows, columns = self.finder.size
+        scale = min(w / columns, h / rows)
+        return (x - w / 2) / scale / columns + .5, (y - h / 2) / scale / rows + .5, scale * columns, scale * rows
+
+    @staticmethod
+    def hits(spot, x, y, width, height):
+        """Is this in the mark around the spot?"""
+        return spot and max(abs(spot[0] - x), abs(spot[1] - y) * height / width) < 1 / 16
+
+    def sensor(self, spot):
+        """The same point in the sensor's picture. The preview is that turned clockwise, Front is a mirror."""
+        # The part of the camera's picture that the viewfinder shows
+        down, across = self.finder.size[0] / 1440, self.finder.size[1] / 1080
+        x, y = (spot[0] - .5) * across + .5, (spot[1] - .5) * down + .5
+        return (1 - y, 1 - x) if self.camera == 'front' else (y, 1 - x)
 
     def aim(self, gesture, _presses, x, y):
         """
@@ -899,47 +949,42 @@ class Photo(Gtk.Application):
                 if self.dishes:
                     self.dishes.find(place)
             return
-        w, h = self.preview.get_width(), self.preview.get_height()
-        # The part of the camera's picture that the viewfinder shows
-        down, across = (self.finder.size[0] / 1440, self.finder.size[1] / 1080) if self.session.direct else (1, 1)
-        scale = min(w / WIDTH / across, h / HEIGHT / down)
-        x, y = (x - w / 2) / scale / WIDTH / across + .5, (y - h / 2) / scale / HEIGHT / down + .5
+        x, y, *size = self.shown(x, y)
         if 0 <= x < 1 and 0 <= y < 1:
             locks = isinstance(gesture, Gtk.GestureLongPress)
             if self.spot and self.can_lock() and not locks:
-                size = scale * WIDTH * across, scale * HEIGHT * down
                 left, above = (abs(p * side - at) for p, side, at in zip((x, y), size, self.finder.padlock(*size)))
                 if max(left, above) < finder.LOCK * .75:
-                    if self.session.fixed or self.locking:
+                    if self.latched:
                         self.forget()
                     else:
-                        self.locking = True
+                        self.latched, self.locking = True, self.automatic()[1]
                     return
-            again = not locks and self.spot and max(abs(self.spot[0] - x) * across, abs(self.spot[1] - y) * down * HEIGHT / WIDTH) < 1 / 16
-            self.spot = None if again and not blurs else (x, y)
-            x, y = (x - .5) * across + .5, (y - .5) * down + .5
-            # The preview is the sensor picture turned clockwise. Front is a mirror.
-            point = (1 - y, 1 - x) if self.camera == 'front' else (y, 1 - x)
+            again = not locks and self.hits(self.spot, x, y, *size)
+            self.spot, self.metered = None if again and not blurs else (x, y), None
+            point = self.sensor((x, y))
             if blurs:
                 self.session.spot = point
             self.point = point if self.spot else None
             self.session.focus(self.point)
-            self.aimed, self.locking = time.monotonic(), locks
+            self.aimed, self.latched, self.locking = time.monotonic(), locks, locks and self.automatic()[1]
             self.even_out()
 
     def release(self, photo=False):
         """As in Samsung's app: after a while a touched place no longer counts once the scene has changed or a photo is taken."""
-        if not self.spot or not self.session or not self.session.direct:
+        if not self.spot or not self.session:
             return
         late = time.monotonic() - self.aimed > TOUCHED
         if self.locking and self.mode == 'preview' and (late or self.session.steady):
             self.locking = False
             self.session.fix(True, True)
-        elif late and not self.session.fixed and (photo or self.mode == 'preview' and self.session.moved):
+        elif late and not self.latched and self.session.direct and (photo or self.mode == 'preview' and self.session.moved):
             self.forget()
 
     def forget(self):
-        self.spot, self.point, self.locking = None, None, False
+        self.spot = self.point = self.metered = None
+        self.latched = self.locking = False
+        self.session.spot = None        # Portrait's sharp place
         self.session.focus(None)
         self.even_out()
 
@@ -1249,12 +1294,13 @@ class Photo(Gtk.Application):
             self.shutter.set_label('Open camera')
             self.status.set_text('Pro settings unavailable. Check the camera profile.')
             return
-        self.session = self.notice = self.spot = self.point = self.scanning = None
-        self.counted = self.flower = self.locking = False
+        self.session = self.notice = self.spot = self.point = self.metered = self.scanning = None
+        self.counted = self.flower = self.latched = self.locking = False
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
             self.strength()
+            self.shape()
         elif SESSION and self.capture_mode != 'panorama':
             # Food is a usual photo with an effect.
             self.session = photo_session.Session(self.camera, 'photo' if self.capture_mode == 'food' else self.capture_mode, self.manual,
@@ -1358,12 +1404,18 @@ class Photo(Gtk.Application):
         """The camera's own picture, as soon as it is there"""
         frame = self.frame
         if frame and not isinstance(frame[1], bytes) and self.mode in ('preview', 'processing', 'sweep'):
-            self.finder.mirror = self.camera == 'front'
-            self.finder.spot = self.spot
-            self.finder.lock = (self.session.fixed or self.locking) if self.can_lock() else None
-            self.finder.show(finder.direct(frame[1]) if self.finder.guide else frame[1], frame[1])
-            if self.preview.get_paintable() != self.finder:
-                self.preview.set_paintable(self.finder)
+            self.show(finder.direct(frame[1]) if self.finder.guide else frame[1], frame[1])
+
+    def show(self, *picture):
+        """With what is drawn over it"""
+        self.finder.mirror = self.camera == 'front'
+        self.finder.spot = self.spot
+        self.finder.lock = self.latched if self.can_lock() else None
+        both = self.latched and self.capture_mode == 'pro' and all(self.automatic())
+        self.finder.light = (self.metered or self.spot) if both else None
+        self.finder.show(*picture)
+        if self.preview.get_paintable() != self.finder:
+            self.preview.set_paintable(self.finder)
 
     def fresh(self):
         return self.last is not None and time.monotonic() - self.last < 1
@@ -1373,10 +1425,11 @@ class Photo(Gtk.Application):
         width, height = (288, 512) if self.capture_mode == 'panorama' else (WIDTH, HEIGHT)
         if self.capture_mode == 'pro':
             data = self.tone.preview(data, width, height)
-        if self.spot:
-            data = portrait.mark(data, width, height, self.spot)
-        self.preview.set_paintable(Gdk.MemoryTexture.new(
-            width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
+        texture = Gdk.MemoryTexture.new(width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3)
+        if self.capture_mode == 'portrait':
+            self.show(texture, None, True)
+        else:
+            self.preview.set_paintable(texture)
 
     def show_code(self, text):
         """A QR code is in view. Nothing opens by itself."""

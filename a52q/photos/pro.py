@@ -169,6 +169,7 @@ class Shot:
     focus: float | None = None
     kelvin: int | None = None
     ev: float | None = None
+    locked: bool = False
 
     def __post_init__(self):
         if self.focus not in FOCUS:
@@ -179,7 +180,7 @@ class Shot:
         if self.shutter is self.iso is self.ev is None:
             raise ValueError('Choose a Pro shutter or ISO, or use --ev 0 for automatic exposure')
         # One of them can be set by hand, the metering sees to the other.
-        auto = AutoExposure(self.ev or 0) if self.shutter is None or self.iso is None else None
+        auto = AutoExposure(self.ev or 0, self.locked) if self.shutter is None or self.iso is None else None
         if not auto and self.ev is not None:
             raise ValueError('EV requires automatic shutter or ISO')
         object.__setattr__(self, 'auto', auto)

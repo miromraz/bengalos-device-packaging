@@ -151,7 +151,7 @@ class Session:
     mark = None         # with a watermark: its text or None, whether the date, and mark.apply()'s side, high and serif
     way = None          # see metering
     moved = False       # another scene than when a place was touched
-    steady = False      # exposure has settled on it
+    begun = steady = False      # exposure has begun to settle on it, has settled
     fixed = False       # exposure locked
     hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
@@ -184,18 +184,24 @@ class Session:
         self.zoom = zoom
         self.command(f'zoom {zoom:.3f}')
 
-    def focus(self, spot, keep=False):
-        """Samsung's focus and exposure follow this point of the sensor's picture, None: they choose. keep: a locked exposure stays."""
+    def focus(self, spot, keep=False, colour=False, light=None):
+        """
+        Samsung's focus and exposure follow this point of the sensor's picture, None: they choose.
+        keep, colour: a locked exposure and white balance stay. light: the exposure follows this one instead.
+        """
         if self.fixed:
-            self.fix(keep, False)
-        self.moved = self.steady = False
-        self.command('focus' + ''.join(f' {v:.4f}' for v in spot or ()))
+            self.fix(keep, colour)
+        self.moved = self.steady = self.begun = False
+        self.command('focus' + ''.join(f' {v:.4f}' for v in (*(spot or ()), *(light or ()))))
 
     def fix(self, exposure, colour):
         """Whether exposure and white balance stay as they are now. The exposure still follows the EV."""
-        self.fixed, mode = exposure, 'manual' if exposure else 'auto'
-        for setting in f'exposure-time-mode {mode}', f'analogue-gain-mode {mode}', f'awb-enable {str(not colour).lower()}':
-            self.command('set ' + setting)
+        self.fixed, mode, shot = exposure, 'manual' if exposure else 'auto', self.settings
+        # What is set by hand in Pro is no concern of this.
+        by_hand = (shot.shutter, shot.iso, shot.kelvin) if isinstance(shot, pro.Shot) else [None] * 3
+        for value, setting in zip(by_hand, (f'exposure-time-mode {mode}', f'analogue-gain-mode {mode}', f'awb-enable {str(not colour).lower()}')):
+            if value is None:
+                self.command('set ' + setting)
 
     @property
     def metering(self):
@@ -209,17 +215,20 @@ class Session:
             self.command('set ae-metering-mode ' + METERING[way or 'centre'])
 
     def adjust(self, settings):
-        """Takes Pro's focus and the EV of a usual photo while the camera runs. False: something else has changed, that needs a restart."""
+        """Takes the EV and Pro's focus while the camera runs. False: something else has changed, that needs a restart."""
         if not any(isinstance(s, pro.Shot) for s in (settings, self.settings)):
             self.settings = settings
             self.command(f'set exposure-value {settings.ev if settings else 0:g}')
             return True
-        if not all(isinstance(s, pro.Shot) for s in (settings, self.settings)) or replace(self.settings, focus=settings.focus) != settings:
+        before = self.settings
+        if not all(isinstance(s, pro.Shot) for s in (settings, before)) or replace(before, focus=settings.focus, ev=settings.ev) != settings:
             return False
         self.settings = settings
-        if settings.focus is None:
+        if settings.ev != before.ev:
+            self.command(f'set exposure-value {settings.ev:g}')
+        if settings.focus is None and before.focus is not None:
             self.command('set af-mode continuous')
-        else:
+        elif settings.focus != before.focus:
             self.command('set af-mode manual')
             self.command(f'set lens-position {settings.focus:g}')
         return True
@@ -440,7 +449,9 @@ class Session:
                     self.advice = word.decode()
                 self.group = self.group or b'Stock sees a group' in news
                 for word in re.findall(rb'Touched scene (\w+)', news):
-                    self.moved, self.steady = word == b'changed', word == b'done'
+                    # The first 'done' after a touch may still be about the one before.
+                    self.begun = self.begun or word != b'done'
+                    self.moved, self.steady = word == b'changed', word == b'done' and self.begun
                 heard = size
             if shown:
                 last = time.monotonic()

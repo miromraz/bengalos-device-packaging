@@ -3,7 +3,8 @@
 
 A52 Video runs its pipeline in the window's process and uses Direct. A52 Photo has a camera process, serve().
 The channel is a seqpacket socket. To the window: HEAD with a dmabuf, once per picture. From it: b'\\0' and the
-number of a picture it is done with, 'zoom 2.5', 'focus .4 .6' (in the shown part of the sensor's picture) or 'focus'.
+number of a picture it is done with, 'zoom 2.5', 'focus .4 .6' (in the shown part of the sensor's picture, two more numbers:
+the place for the exposure) or 'focus'.
 'set exposure-time 20000' changes any other setting of the camera element.
 A pipeline that ends in RGB, for the modes that change the preview, goes to a pipe instead.
 """
@@ -145,7 +146,8 @@ class View:
             self.assign(self.camera, b'scaler-crop', ('<%d,%d,%d,%d>' % window(self.whole, self.zoom)).encode())
         else:
             if numbers:
-                self.assign(self.camera, b'af-windows', ('<<%d,%d,%d,%d>>' % window(self.whole, self.zoom, numbers)).encode())
+                places = ['<%d,%d,%d,%d>' % window(self.whole, self.zoom, spot) for spot in zip(numbers[::2], numbers[1::2])]
+                self.assign(self.camera, b'af-windows', f'<{",".join(places)}>'.encode())
             self.assign(self.camera, b'af-metering', b'windows' if numbers else b'auto')
 
     def pixels(self, sample):

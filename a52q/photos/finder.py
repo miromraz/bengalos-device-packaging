@@ -179,16 +179,18 @@ class Finder(GObject.Object, Gdk.Paintable):
     level: draws the level that comes with them.
     circle: the sharp part of Food, middle and diameter in units of the width. page: the corners of a document.
     guide: draws where the panorama goes. lock: a padlock above the touched point, True: closed, None: none.
+    light: a circle with a sun, where the exposure is measured.
     """
     top, grid, level, circle, page, guide, lock = 0, False, None, None, None, None, None
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
-        self.texture = self.spot = None
+        self.texture = self.spot = self.light = None
         self.mirror, self.size = mirror, size
 
-    def show(self, texture, owner=None):
-        self.texture, self.owner = texture, owner
+    def show(self, texture, owner=None, upright=False):
+        """upright: it is no picture as the sensor gives it."""
+        self.texture, self.owner, self.upright = texture, owner, upright
         self.invalidate_contents()
 
     def touch(self, widget, x, y):
@@ -224,18 +226,21 @@ class Finder(GObject.Object, Gdk.Paintable):
         if not self.texture:
             return
         snapshot.save()
-        if self.mirror:
+        if self.upright:
+            snapshot.append_texture(self.texture, Graphene.Rect().init(0, 0, width, height))
+        elif self.mirror:
             snapshot.translate(Graphene.Point().init(width, height))
             snapshot.rotate(90)
             snapshot.scale(-1, 1)
         else:
             snapshot.translate(Graphene.Point().init(width, 0))
             snapshot.rotate(90)
-        whole, rows = self.texture.get_width() / self.size[0], self.texture.get_height() / self.size[1]
-        above = self.top / self.size[1] * width
-        snapshot.push_clip(Graphene.Rect().init(0, 0, height, width))
-        snapshot.append_texture(self.texture, Graphene.Rect().init((1 - whole) / 2 * height, -above, whole * height, rows * width))
-        snapshot.pop()
+        if not self.upright:
+            whole, rows = self.texture.get_width() / self.size[0], self.texture.get_height() / self.size[1]
+            above = self.top / self.size[1] * width
+            snapshot.push_clip(Graphene.Rect().init(0, 0, height, width))
+            snapshot.append_texture(self.texture, Graphene.Rect().init((1 - whole) / 2 * height, -above, whole * height, rows * width))
+            snapshot.pop()
         snapshot.restore()
         if self.grid:
             colour = Gdk.RGBA()
@@ -264,10 +269,16 @@ class Finder(GObject.Object, Gdk.Paintable):
             colour = Gdk.RGBA()
             colour.parse('#ffd54a')
             snapshot.append_border(mark, [2] * 4, [colour] * 4)
+            icons = []
             if self.lock is not None:
-                x, y = self.padlock(width, height)
-                icon = Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).lookup_icon(
-                    f'changes-{"prevent" if self.lock else "allow"}-symbolic', None, LOCK, 1, Gtk.TextDirection.NONE, 0)
+                icons.append((f'changes-{"prevent" if self.lock else "allow"}-symbolic', *self.padlock(width, height)))
+            if self.light:
+                x, y = self.light[0] * width, self.light[1] * height
+                mark.init_from_rect(Graphene.Rect().init(x - side / 2, y - side / 2, side, side), side / 2)
+                snapshot.append_border(mark, [2] * 4, [colour] * 4)
+                icons.append(('display-brightness-symbolic', x, min(y + (side + LOCK) / 2, height - LOCK / 2)))
+            for name, x, y in icons:
+                icon = Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).lookup_icon(name, None, LOCK, 1, Gtk.TextDirection.NONE, 0)
                 snapshot.save()
                 snapshot.translate(Graphene.Point().init(x - LOCK / 2, y - LOCK / 2))
                 icon.snapshot_symbolic(snapshot, LOCK, LOCK, [colour])

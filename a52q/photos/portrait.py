@@ -251,19 +251,6 @@ def around(photo, luma):
         data[luma:] = memoryview(data[luma:]).cast('H')[::-1].tobytes()
 
 
-def mark(pixels, width, height, spot):
-    """A white square around the chosen point of the preview."""
-    out, half = bytearray(pixels), 22
-    x, y = (round(min(max(half, v * size), size - half - 1)) for v, size in zip(spot, (width, height)))
-    for row in range(y - half, y + half + 1):
-        start = (row * width + x - half) * 3
-        if abs(row - y) > half - 2:
-            out[start:start + (2 * half + 1) * 3] = b'\xff' * (2 * half + 1) * 3
-        else:
-            out[start:start + 6] = out[start + 2 * half * 3 - 3:start + 2 * half * 3 + 3] = b'\xff' * 6
-    return bytes(out)
-
-
 class Live:
     """A private blur program for the preview. After any error the preview goes on without it."""
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Portrait without a camera: the mark in the preview, the plain photo on any error, and what the blur helper is given."""
+"""Portrait without a camera: the plain photo on any error, and what the blur helper is given."""
 import os
 from pathlib import Path
 import struct
@@ -13,14 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'photos'))
 import portrait
 
 W, H = 360, 480
-for spot in ((.5, .5), (0, 0), (.999, .999)):
-    picture = portrait.mark(bytes(W * H * 3), W, H, spot)
-    assert len(picture) == W * H * 3 and set(picture) == {0, 255}
-    rows = [y for y in range(H) if any(picture[y * W * 3:(y + 1) * W * 3])]
-    assert len(rows) == 45 and rows[-1] - rows[0] == 44
-    side = picture[rows[20] * W * 3:(rows[20] + 1) * W * 3]
-    assert side.count(255) == 12 and side.rindex(255) - side.index(255) == 45 * 3 - 1
-
 s = portrait.Portrait(None)
 portrait.photo_session.Session.publish = lambda *_: None
 for text, faces, middle in (('', 0, (.5, .5)), ('FaceDetectFaceRectangles = [  ]\n', 0, (.5, .5)),

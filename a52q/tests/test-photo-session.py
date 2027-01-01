@@ -505,6 +505,24 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
         self.assertEqual((told[8:], self.session.fixed), (
             ['set exposure-time-mode auto', 'set analogue-gain-mode auto', 'set awb-enable true', 'focus'], False))
 
+    @patch.object(live.pro, 'profile', lambda: (16, 187, 560))
+    @patch.object(live.pro, 'presets', lambda: [(5500, 1.9, 1.6)])
+    def test_apart(self):
+        """In Pro the exposure may have a place of its own. What is set by hand is not locked, and not set free again."""
+        told = []
+        self.session.command = told.append
+        self.session.settings = live.pro.Shot('1/50', None, kelvin=5500, ev=0)
+        self.session.focus((.5, .25), light=(.25, .75))
+        self.session.fix(True, True)
+        self.session.focus((.5, .5), True, True, (.25, .75))
+        self.session.focus(None)
+        self.assertEqual(told, ['focus 0.5000 0.2500 0.2500 0.7500'] + ['set analogue-gain-mode manual'] * 2
+                         + ['focus 0.5000 0.5000 0.2500 0.7500', 'set analogue-gain-mode auto', 'focus'])
+        del told[:]
+        self.assertTrue(self.session.adjust(live.pro.Shot('1/50', None, kelvin=5500, ev=1)))
+        self.assertFalse(self.session.adjust(live.pro.Shot('1/50', 400, kelvin=5500)))
+        self.assertEqual(told, ['set exposure-value 1'])
+
     def test_metering(self):
         """The camera takes it while it runs, and the photo knows it."""
         told = self.session.command = Mock()

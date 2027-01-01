@@ -38,8 +38,11 @@ green, at full speed.
 meter: Pro with spot, matrix and centre-weighted metering, chosen while the camera runs on. The photo has to know it.
 touch: Main in steady light. A touched place has to take back the brightness, to count for 4.5 s and to go when the lamp of the phone
 changes the scene. A second one has to go with the photo.
-lock: Main Photo without Auto HDR, in a lit room. After a long press the photo must not change with the phone's lamp, but by 1 EV with the
-brightness at +1 EV, and a zoom must not end that. A touch of the padlock does, and the last photo goes by the lamp.
+lock: Main Photo without Auto HDR, by the phone's lamp. After a long press the photo must not change with the lamp, but by 1 EV with the
+brightness at -1 EV, and a zoom must not end that. A touch of the padlock does, and the last photo goes by the lamp.
+apart: Pro in steady light, the phone's own lamp. After a long press the exposure is pulled to the place that differs most, and has to follow that. The focus
+pulled onto it makes them one again, at +1 EV. Then a lock with the focus by hand, one with the shutter by hand, which less
+light must not change, and one of the focus alone, as shutter and ISO are set.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
@@ -74,8 +77,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['lock'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|touch|dish|auto|palm|ev|place|gif|take|extra|voice')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['lock'], ['apart'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|touch|lock|apart|dish|auto|palm|ev|place|gif|take|extra|voice')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -163,6 +166,10 @@ if touches:
 locks = sys.argv[1] == 'lock'
 if locks:
     plan, lamp = [('main', 'photo')] * 4, Path('/sys/class/leds/white:torch/brightness')
+# Shutter and ISO by hand for each photo
+apart = [(None, None)] * 4 + [('1/50', None), ('1/50', 400)] if sys.argv[1] == 'apart' else []
+if apart:
+    plan, lamp = [('main', 'pro')] * 6, Path('/sys/class/leds/white:torch/brightness')
 heif = sys.argv[1] == 'heif'
 if heif:
     plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('main', 'hdr')]
@@ -458,7 +465,7 @@ if scenes:
     photo.beauty.change, photo.scene.Tone.choice = finish, lit
 
 
-if lights or flower or hands or meters or locks:
+if lights or flower or hands or meters or locks or apart:
     told, led = [], []
 
     def publish(self, raw, taken, request, real=photo.photo_session.Session.publish):
@@ -677,12 +684,30 @@ def finish(new):
     if locks and good:
         us, gain, digital = (float(re.search(name + ' = (\\S+)', told[-1][0])[1]) for name in ('ExposureTime', 'AnalogueGain', 'DigitalGain'))
         shown[0] = math.log2(us * gain * digital)
-        colours = re.findall(r'Stock frame \d+: .* (wb \S+ cct \d+)', told[-1][1])[-1]
-        first = base.setdefault('lock', (shown[0], colours))
-        change, same = shown[0] - first[0], colours == first[1]
-        good = (same and abs(change - (len(results) == 2)) < .05 and app.session.fixed and bool(app.spot) if len(results) < 3
-                else not app.session.fixed and not app.spot and abs(change) > .1)
-        size += f', locked after {base["fixed"]:.2f} s, {change:+.3f} EV against the first, {colours}'
+        tint = re.findall(r'Stock frame \d+: .* (wb \S+ cct \d+)', told[-1][1])[-1]
+        first = base.setdefault('lock', (shown[0], tint))
+        change, same = shown[0] - first[0], tint == first[1]
+        good = (same and abs(change + (len(results) == 2)) < .05 and app.session.fixed and bool(app.spot) if len(results) < 3
+                else not app.session.fixed and not app.spot and not same)
+        size += f', locked after {base["fixed"]:.2f} s, {change:+.3f} EV against the first, {tint}'
+    if apart and good:
+        step = len(results)
+        us, gain, digital = (float(re.search(name + ' = (\\S+)', told[-1][0])[1]) for name in ('ExposureTime', 'AnalogueGain', 'DigitalGain'))
+        shown[0] = math.log2(us * gain * digital)
+        ev = base.setdefault('apart', []) + [shown[0]]
+        base['apart'] = ev
+        middle = app.hits(app.spot, .5, .5, 3, 4)
+        if not step:        # where the exposure goes next: to the part that differs most from the middle
+            small = saved(min(new))
+            parts = {((x + 1.5) / 24, (y + 1.5) / 32): sum(small[24 * (y + j) + x + i] for i in range(3) for j in range(3)) / 9
+                     for x in range(1, 20) for y in range(1, 28) if abs(x - 10.5) > 3 or abs(y - 14.5) > 3}
+            here = sum(small[24 * (15 + j) + 11 + i] for i in range(3) for j in range(3)) / 9
+            base['there'] = max(parts, key=lambda p: abs(math.log2((parts[p] + 4) / (here + 4))))
+            base['way'] = math.log2((parts[base['there']] + 4) / (here + 4))
+        good = app.latched and app.session.fixed == (step < 5) and bool(app.metered) == (step == 1) and middle == (step != 2) and \
+            (step == 0 or step == 5 or (ev[1] - ev[0]) * -base['way'] > .1 if step in (0, 1, 5) else abs(ev[2] - ev[1] - 1) < .15 if step == 2
+             else abs(ev[step] - ev[0]) < (.3 if step == 3 else .5))
+        size += f', {shown[0] - ev[0]:+.3f} EV against the first' + (f', the other place differs by {base["way"]:+.2f}' if step < 2 else '')
     if meters and good:
         way, word = meters[len(results)]
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
@@ -1021,12 +1046,13 @@ def drive():
                 if not results:
                     app.show_options()
                     app.option_keys['hdr', False].set_active(True)
+                    lamp.write_text('8')        # in the dark the exposure stands at its limit
                     app.aim(photo.Gtk.GestureLongPress(), 1, width / 2, height / 2)
                     base['pressed'] = time.monotonic()
                 elif len(results) == 1:
-                    lamp.write_text('60')
+                    lamp.write_text('3')
                 elif len(results) == 2:
-                    app.bias.set_selected(photo.pro.EV.index(1))
+                    app.bias.set_selected(photo.pro.EV.index(-1))
                 else:
                     app.bias.set_selected(photo.pro.EV.index(0))
                     for zoom in 2, 1:
@@ -1041,6 +1067,45 @@ def drive():
             if app.session.fixed and 'fixed' not in base:
                 base['fixed'] = time.monotonic() - base['pressed']
             if time.monotonic() - hold[0] < 4.5:
+                return True
+        if apart and app.mode == 'preview' and app.fresh() and app.lens.get_selected() == index[lens, mode]:
+            step, width, height = len(results), app.preview.get_width(), app.preview.get_height()
+            scale = min(width / 360, height / 480)
+
+            def at(spot):
+                return (spot[0] - .5) * 360 * scale + width / 2, (spot[1] - .5) * 480 * scale + height / 2
+
+            def pull(start, end):
+                (x, y), (u, v) = at(start), at(end)
+                gesture = SimpleNamespace(get_start_point=lambda: (True, x, y), set_state=lambda _: None)
+                app.grab(gesture, x, y)
+                app.drag(gesture, u - x, v - y)
+                app.drop(gesture, u - x, v - y)
+
+            if settled[0] != step:
+                settled[0], base['pressed'] = step, False
+                lamp.write_text('8')        # in the dark the exposure stands at its limit
+                app.bias.set_selected(photo.pro.EV.index(0))
+                app.auto_focus.set_active(step != 3)
+                for values, value, (picker, _) in zip((photo.pro.SPEEDS, photo.pro.ISO), apart[step], app.pickers):
+                    picker.set_selected(values.index(value) if value else len(values))
+                hold[0] = time.monotonic()
+                return True
+            if not base['pressed']:
+                base['pressed'], stream = time.monotonic(), app.stop
+                if step == 3:
+                    app.near.set_value(2)
+                if step in (1, 2):
+                    pull((.5, .5), base['there'])       # first the exposure comes off, then the focus follows it
+                else:
+                    app.aim(photo.Gtk.GestureLongPress(), 1, *at((.5, .5)))
+                assert app.mode == 'preview' and app.stop is stream, 'the camera starts again'
+                hold[0] = time.monotonic()
+            if app.session.fixed and time.monotonic() - base['pressed'] > 2:
+                app.bias.set_selected(photo.pro.EV.index(step == 2))
+                if step == 4:
+                    lamp.write_text('3')
+            if time.monotonic() - hold[0] < 5:
                 return True
         if near and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0], stream, value = len(results), app.stop, near[len(results)]
@@ -1126,7 +1191,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or meters or locks or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or meters or locks or apart or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':
@@ -1186,8 +1251,12 @@ def drive():
             if mode == 'portrait' and results:
                 w, h = app.preview.get_width(), app.preview.get_height()
                 scale = min(w / 360, h / 480)
-                app.aim(None, 1, w / 2 + 36 * scale, h / 2 + 120 * scale)
+                if not app.latched:
+                    app.aim(photo.Gtk.GestureLongPress(), 1, w / 2 + 36 * scale, h / 2 + 120 * scale)
                 assert max(abs(app.session.spot[0] - .75), abs(app.session.spot[1] - .4)) < .001
+                if not app.session.fixed:
+                    return True
+                assert app.preview.get_paintable() is app.finder and app.finder.lock and app.finder.size == (1440, 1080)
             if mode == 'portrait':
                 app.blur.set_value(7)
             shown[0] = grey(app.frame[1]) if zooms else colours(app.frame[1]) if looks or food else app.scenes.scene if scenes else green(app.frame[1]) if near else None
