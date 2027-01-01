@@ -500,6 +500,7 @@ class Photo(Gtk.Application):
             add(title, keys)
         keys = Gtk.Box(homogeneous=True)
         keys.add_css_class('linked')
+        keys.add_css_class('narrow')
         for name, label in KEPT.items():
             key = Gtk.ToggleButton(label=label, active=name in self.options['kept'])
             key.connect('toggled', self.choose_kept, name)
