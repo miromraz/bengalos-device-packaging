@@ -151,6 +151,8 @@ class Session:
     mark = None         # with a watermark: its text or None, whether the date, and mark.apply()'s side, high and serif
     way = None          # see metering
     moved = False       # another scene than when a place was touched
+    steady = False      # exposure has settled on it
+    fixed = False       # exposure locked
     hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
     def __init__(self, camera, mode, settings, complete):
@@ -182,9 +184,18 @@ class Session:
         self.zoom = zoom
         self.command(f'zoom {zoom:.3f}')
 
-    def focus(self, spot):
-        """Samsung's focus and exposure follow this point of the sensor's picture, None: they choose."""
+    def focus(self, spot, keep=False):
+        """Samsung's focus and exposure follow this point of the sensor's picture, None: they choose. keep: a locked exposure stays."""
+        if self.fixed:
+            self.fix(keep, False)
+        self.moved = self.steady = False
         self.command('focus' + ''.join(f' {v:.4f}' for v in spot or ()))
+
+    def fix(self, exposure, colour):
+        """Whether exposure and white balance stay as they are now. The exposure still follows the EV."""
+        self.fixed, mode = exposure, 'manual' if exposure else 'auto'
+        for setting in f'exposure-time-mode {mode}', f'analogue-gain-mode {mode}', f'awb-enable {str(not colour).lower()}':
+            self.command('set ' + setting)
 
     @property
     def metering(self):
@@ -222,7 +233,7 @@ class Session:
             wish = flash | 4 * (self.hdr and not self.full and self.mode in ('photo', 'native'))
             self.channel.sendall(struct.pack('=2Q', stamp, wish) if wish else struct.pack('=Q', stamp))
             self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror,
-                                place=self.place and self.place.now(), mark=self.mark, metering=self.metering)
+                                place=self.place and self.place.now(), mark=self.mark, metering=self.metering, locked=self.fixed)
             self.request = stamp, datetime.now(), output, tone
             self.busy = True
             return True
@@ -235,7 +246,7 @@ class Session:
             self.request = time.monotonic_ns(), tone
             self.note, self.count, self.burst = None, 0, Burst(name)
             self.details = dict(zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror,
-                                place=self.place and self.place.now(), mark=self.mark, metering=self.metering)
+                                place=self.place and self.place.now(), mark=self.mark, metering=self.metering, locked=self.fixed)
             self.busy = True
             return True
 
@@ -275,6 +286,8 @@ class Session:
     def publish(self, raw, shot, request):
         stamp, when, output, tone = request
         camera, mode, settings = self.camera, self.mode, self.settings
+        if settings and self.details.get('locked'):
+            settings = replace(settings, locked=True)
         w, h = self.core['size'](camera, mode)
         with raw:
             self.note = None
@@ -427,7 +440,7 @@ class Session:
                     self.advice = word.decode()
                 self.group = self.group or b'Stock sees a group' in news
                 for word in re.findall(rb'Touched scene (\w+)', news):
-                    self.moved = word == b'changed'
+                    self.moved, self.steady = word == b'changed', word == b'done'
                 heard = size
             if shown:
                 last = time.monotonic()

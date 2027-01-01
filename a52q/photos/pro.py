@@ -137,6 +137,7 @@ def presets():
 @dataclass(frozen=True)
 class AutoExposure:
     ev: float
+    locked: bool = False        # as the metering had it when a touched place was locked
 
     def __post_init__(self):
         if self.ev not in EV:
@@ -153,7 +154,7 @@ class AutoExposure:
 
     def confirm(self, metadata, log, shutter=None, iso=None):
         for name, held in (('ExposureTimeMode', shutter), ('AnalogueGainMode', iso)):
-            if re.findall(rf'^[ \t]*{name} = (.*)$', metadata, re.M) != ['1' if held else '0']:
+            if re.findall(rf'^[ \t]*{name} = (.*)$', metadata, re.M) != ['1' if held or self.locked else '0']:
                 raise ValueError('Automatic exposure was not confirmed')
         if (log.count('Stock 3A daemon, pipeline delay ') != 1
                 or 'using the built-in AE' in log

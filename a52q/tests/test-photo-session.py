@@ -490,6 +490,21 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
                     # The light rows are the first ones, in a mirror the last ones.
                     self.assertEqual(image.convert('L').getpixel((160, 20)) > 150, not (mirror and camera == 'front'))
 
+    def test_lock(self):
+        """Exposure and white balance stay until the next touch. After a zoom only the exposure does."""
+        told = []
+        self.session.command = told.append
+        self.session.focus((.5, .25))
+        self.assertEqual(told, ['focus 0.5000 0.2500'])
+        self.session.fix(True, True)
+        locked = ['set exposure-time-mode manual', 'set analogue-gain-mode manual', 'set awb-enable false']
+        self.assertEqual((told[1:], self.session.fixed), (locked, True))
+        self.session.focus(None, keep=True)
+        self.assertEqual((told[4:], self.session.fixed), ([*locked[:2], 'set awb-enable true', 'focus'], True))
+        self.session.focus(None)
+        self.assertEqual((told[8:], self.session.fixed), (
+            ['set exposure-time-mode auto', 'set analogue-gain-mode auto', 'set awb-enable true', 'focus'], False))
+
     def test_metering(self):
         """The camera takes it while it runs, and the photo knows it."""
         told = self.session.command = Mock()

@@ -38,6 +38,8 @@ green, at full speed.
 meter: Pro with spot, matrix and centre-weighted metering, chosen while the camera runs on. The photo has to know it.
 touch: Main in steady light. A touched place has to take back the brightness, to count for 4.5 s and to go when the lamp of the phone
 changes the scene. A second one has to go with the photo.
+lock: Main Photo without Auto HDR, in a lit room. After a long press the photo must not change with the phone's lamp, but by 1 EV with the
+brightness at +1 EV, and a zoom must not end that. A touch of the padlock does, and the last photo goes by the lamp.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
@@ -72,7 +74,7 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['lock'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
     raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|touch|dish|auto|palm|ev|place|gif|take|extra|voice')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
@@ -158,6 +160,9 @@ if meters:
 touches = sys.argv[1] == 'touch'
 if touches:
     plan, lamp = [('main', 'photo')] * 2, Path('/sys/class/leds/white:torch/brightness')
+locks = sys.argv[1] == 'lock'
+if locks:
+    plan, lamp = [('main', 'photo')] * 4, Path('/sys/class/leds/white:torch/brightness')
 heif = sys.argv[1] == 'heif'
 if heif:
     plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('main', 'hdr')]
@@ -453,7 +458,7 @@ if scenes:
     photo.beauty.change, photo.scene.Tone.choice = finish, lit
 
 
-if lights or flower or hands or meters:
+if lights or flower or hands or meters or locks:
     told, led = [], []
 
     def publish(self, raw, taken, request, real=photo.photo_session.Session.publish):
@@ -461,12 +466,16 @@ if lights or flower or hands or meters:
         if hands:       # how light the picture is
             light = os.pread(raw.fileno(), 4624 * 3468, 0)[::485]
             base['level'] = sum(light) / len(light)
-        return real(self, raw, taken, request)
+        try:
+            return real(self, raw, taken, request)
+        except Exception as problem:
+            print('camera: not saved,', repr(problem), *re.findall('(?:Photo type|(?:MFNR|HDR|Night) photo:) .*', taken.stderr)[:3])
+            raise
 
     photo.photo_session.Session.publish = publish
 
 
-if lights:
+if lights or locks:
     def spawn(*args, real=subprocess.Popen, **more):
         levels = (more.get('env') or {}).get('LIBCAMERA_LOG_LEVELS')
         if levels:
@@ -475,6 +484,8 @@ if lights:
 
     subprocess.Popen = spawn
 
+
+if lights:
     def watch():
         while True:
             screen = int((photo.SCREEN / 'brightness').read_text()) if selfie and hasattr(app, 'white') and app.white.get_visible() else 0
@@ -663,6 +674,15 @@ def finish(new):
     if touches and good:
         good = not app.spot
         size += f', the touch went {base["went"]:.2f} s after the lamp came on' if len(results) == 0 else ', the touch went with the photo'
+    if locks and good:
+        us, gain, digital = (float(re.search(name + ' = (\\S+)', told[-1][0])[1]) for name in ('ExposureTime', 'AnalogueGain', 'DigitalGain'))
+        shown[0] = math.log2(us * gain * digital)
+        colours = re.findall(r'Stock frame \d+: .* (wb \S+ cct \d+)', told[-1][1])[-1]
+        first = base.setdefault('lock', (shown[0], colours))
+        change, same = shown[0] - first[0], colours == first[1]
+        good = (same and abs(change - (len(results) == 2)) < .05 and app.session.fixed and bool(app.spot) if len(results) < 3
+                else not app.session.fixed and not app.spot and abs(change) > .1)
+        size += f', locked after {base["fixed"]:.2f} s, {change:+.3f} EV against the first, {colours}'
     if meters and good:
         way, word = meters[len(results)]
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
@@ -994,6 +1014,34 @@ def drive():
                 base['went'] = time.monotonic() - base['lamp']
                 lamp.write_text('0')
                 assert not app.spot, 'the touch stays'
+        if locks and app.mode == 'preview' and app.fresh() and app.lens.get_selected() == index[lens, mode]:
+            if settled[0] != len(results):
+                settled[0], stream = len(results), app.stop
+                size = width, height = app.preview.get_width(), app.preview.get_height()
+                if not results:
+                    app.show_options()
+                    app.option_keys['hdr', False].set_active(True)
+                    app.aim(photo.Gtk.GestureLongPress(), 1, width / 2, height / 2)
+                    base['pressed'] = time.monotonic()
+                elif len(results) == 1:
+                    lamp.write_text('60')
+                elif len(results) == 2:
+                    app.bias.set_selected(photo.pro.EV.index(1))
+                else:
+                    app.bias.set_selected(photo.pro.EV.index(0))
+                    for zoom in 2, 1:
+                        app.set_zoom(zoom)
+                        assert app.session.fixed and app.spot, 'the zoom ends the lock'
+                    scale = min(width / 360, height / 480)
+                    left, above = app.finder.padlock(360 * scale, 480 * scale)
+                    app.aim(None, 1, left + (width - 360 * scale) / 2, above + (height - 480 * scale) / 2)
+                    assert not app.session.fixed and not app.spot, 'the padlock does nothing'
+                assert app.mode == 'preview' and app.stop is stream, 'the camera starts again'
+                hold[0] = time.monotonic()
+            if app.session.fixed and 'fixed' not in base:
+                base['fixed'] = time.monotonic() - base['pressed']
+            if time.monotonic() - hold[0] < 4.5:
+                return True
         if near and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0], stream, value = len(results), app.stop, near[len(results)]
             if value:
@@ -1078,7 +1126,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or meters or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or meters or locks or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':

@@ -169,15 +169,18 @@ def outline(snapshot, corners, width, height):
     snapshot.append_stroke(path.to_path(), Gsk.Stroke.new(3), colour)
 
 
+LOCK = 24       # units, as on stock
+
+
 class Finder(GObject.Object, Gdk.Paintable):
     """
     Upright picture. Front is mirrored. 'spot' is the touched point, 0 to 1 from the top left.
     size: the part of the sensor's picture that counts, in the middle and from row 'top' on. grid: lines at the thirds.
     level: draws the level that comes with them.
     circle: the sharp part of Food, middle and diameter in units of the width. page: the corners of a document.
-    guide: draws where the panorama goes.
+    guide: draws where the panorama goes. lock: a padlock above the touched point, True: closed, None: none.
     """
-    top, grid, level, circle, page, guide = 0, False, None, None, None, None
+    top, grid, level, circle, page, guide, lock = 0, False, None, None, None, None, None
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
@@ -203,6 +206,10 @@ class Finder(GObject.Object, Gdk.Paintable):
         self.spot = None if again else (x, y)
         self.invalidate_contents()
         return None if again else (1 - y, 1 - x) if self.mirror else (y, 1 - x)
+
+    def padlock(self, width, height):
+        """The middle of the padlock in a picture of this size. It stays inside."""
+        return self.spot[0] * width, max(self.spot[1] * height - width / 16 - LOCK / 2, LOCK / 2)
 
     def do_get_intrinsic_width(self):
         return self.size[1]
@@ -257,3 +264,11 @@ class Finder(GObject.Object, Gdk.Paintable):
             colour = Gdk.RGBA()
             colour.parse('#ffd54a')
             snapshot.append_border(mark, [2] * 4, [colour] * 4)
+            if self.lock is not None:
+                x, y = self.padlock(width, height)
+                icon = Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).lookup_icon(
+                    f'changes-{"prevent" if self.lock else "allow"}-symbolic', None, LOCK, 1, Gtk.TextDirection.NONE, 0)
+                snapshot.save()
+                snapshot.translate(Graphene.Point().init(x - LOCK / 2, y - LOCK / 2))
+                icon.snapshot_symbolic(snapshot, LOCK, LOCK, [colour])
+                snapshot.restore()

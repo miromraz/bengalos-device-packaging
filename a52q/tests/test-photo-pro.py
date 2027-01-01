@@ -87,6 +87,9 @@ class Manual(unittest.TestCase):
         for mode in ('hdr', 'night', 'native'):
             with self.assertRaises(ValueError):
                 capture('main', self.work / 'bad.jpg', mode=mode, ev=1)
+        pro.AutoExposure(1, locked=True).confirm(meta.replace('Mode = 0', 'Mode = 1'), log)
+        with self.assertRaises(ValueError):
+            pro.AutoExposure(1, locked=True).confirm(meta, log)
         for bad in (meta + meta, META, meta.replace('GainMode = 0', 'GainMode = 1')):
             with self.assertRaises(ValueError):
                 shot.confirm(7999, bad, log)
