@@ -1,0 +1,46 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""
+Opens A52 Photo when the power key is pressed twice, as the stock phone does. Phosh takes the same presses as off and on, or as on and
+off, so this puts the screen on afterwards. It never unlocks: on a locked phone the camera waits behind the lock screen.
+"""
+import glob
+import struct
+import subprocess
+import time
+
+WITHIN = .3     # seconds between the presses, Android's CAMERA_POWER_DOUBLE_TAP_MAX_TIME_MS
+POWER = 116
+EVENT = struct.Struct('@llHHi')
+WAKE = ('call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver SetActive b false',
+        'set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.gnome.Mutter.DisplayConfig PowerSaveMode i 0')
+
+
+def twice(events):
+    """Yields when the key is up again after the second of two quick presses. A third press starts anew."""
+    before, double = None, False
+    for seconds, micros, kind, code, value in events:
+        if (kind, code) != (1, POWER):
+            continue
+        if value == 0 and double:
+            yield
+            before, double = None, False
+        elif value == 1:
+            now = seconds + micros / 1e6
+            double = before is not None and 0 <= now - before < WITHIN
+            before = now
+
+
+def main():
+    device, = [f'/dev/input/{path.split("/")[4]}' for path in glob.glob('/sys/class/input/event*/device/name')
+               if open(path).read() == 'pm8941_pwrkey\n']
+    with open(device, 'rb', 0) as keys:
+        for _ in twice(EVENT.unpack(keys.read(EVENT.size)) for _ in iter(int, 1)):
+            time.sleep(.3)      # Phosh acts on the same key
+            for step in WAKE:       # from a dark screen the first one alone leaves it dark
+                subprocess.run(['busctl', '--user', *step.split()], stdout=subprocess.DEVNULL, timeout=5)
+            subprocess.Popen(['gtk-launch', 'org.a52q.Photo']).wait(20)
+
+
+if __name__ == '__main__':
+    main()

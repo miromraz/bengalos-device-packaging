@@ -1,0 +1,14 @@
+[Unit]
+Description=Camera when the power key is pressed twice
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/a52-camera-key
+Restart=on-failure
+RestartSec=10
+# The app it opens goes on without it.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

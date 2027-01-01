@@ -1,0 +1,2 @@
+# The user at the phone may read the power key, and no other key, for a52-camera-key. Before 73-seat-late.rules it would not count.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="pm8941_pwrkey", TAG+="uaccess"
