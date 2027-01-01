@@ -36,6 +36,8 @@ expose like the first, as far as the camera can.
 near: Pro with the focus at 50 cm, at 12 cm and automatic again, each while the camera runs on. With a finger on the slider the edges are
 green, at full speed.
 meter: Pro with spot, matrix and centre-weighted metering, chosen while the camera runs on. The photo has to know it.
+touch: Main in steady light. A touched place has to take back the brightness, to count for 4.5 s and to go when the lamp of the phone
+changes the scene. A second one has to go with the photo.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
@@ -70,8 +72,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|dish|auto|palm|ev|place|gif|take|extra|voice')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|touch|dish|auto|palm|ev|place|gif|take|extra|voice')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -153,6 +155,9 @@ if near:
 meters = [('spot', 3), ('matrix', 5), ('centre', 2)] if sys.argv[1] == 'meter' else []
 if meters:
     plan = [('main', 'pro')] * 3
+touches = sys.argv[1] == 'touch'
+if touches:
+    plan, lamp = [('main', 'photo')] * 2, Path('/sys/class/leds/white:torch/brightness')
 heif = sys.argv[1] == 'heif'
 if heif:
     plan = [('main', 'photo'), ('front', 'photo'), ('wide', None), ('main', 'hdr')]
@@ -655,6 +660,9 @@ def finish(new):
         if took:
             size += f', {sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture'
         took.clear()
+    if touches and good:
+        good = not app.spot
+        size += f', the touch went {base["went"]:.2f} s after the lamp came on' if len(results) == 0 else ', the touch went with the photo'
     if meters and good:
         way, word = meters[len(results)]
         rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
@@ -966,6 +974,26 @@ def drive():
             assert app.mode == 'preview' and app.stop is stream, 'the camera starts again'
             hold[0] = time.monotonic()
             return True
+        if touches and app.mode == 'preview' and app.fresh() and app.lens.get_selected() == index[lens, mode]:
+            if settled[0] != len(results):
+                settled[0], stream = len(results), app.stop
+                app.bias.set_selected(photo.pro.EV.index(-1))
+                assert app.manual.ev == -1
+                app.aim(None, 1, app.preview.get_width() / 2, app.preview.get_height() / 2)
+                assert app.spot and not app.manual and app.mode == 'preview' and app.stop is stream, 'the camera starts again'
+                hold[0] = time.monotonic()
+            if time.monotonic() - hold[0] < 4.5:
+                return True
+            if not results and 'lamp' not in base:
+                assert app.spot, 'the touch went by itself'
+                lamp.write_text('60')
+                base['lamp'] = time.monotonic()
+            if not results and app.spot and time.monotonic() - base['lamp'] < 4:
+                return True
+            if not results and 'went' not in base:
+                base['went'] = time.monotonic() - base['lamp']
+                lamp.write_text('0')
+                assert not app.spot, 'the touch stays'
         if near and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0], stream, value = len(results), app.stop, near[len(results)]
             if value:

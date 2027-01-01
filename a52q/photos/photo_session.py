@@ -150,6 +150,7 @@ class Session:
     place = None        # a Place that tells where the phone is
     mark = None         # with a watermark: its text or None, whether the date, and mark.apply()'s side, high and serif
     way = None          # see metering
+    moved = False       # another scene than when a place was touched
     hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
     def __init__(self, camera, mode, settings, complete):
@@ -197,7 +198,11 @@ class Session:
             self.command('set ae-metering-mode ' + METERING[way or 'centre'])
 
     def adjust(self, settings):
-        """Takes Pro's focus while the camera runs. False: something else has changed, that needs a restart."""
+        """Takes Pro's focus and the EV of a usual photo while the camera runs. False: something else has changed, that needs a restart."""
+        if not any(isinstance(s, pro.Shot) for s in (settings, self.settings)):
+            self.settings = settings
+            self.command(f'set exposure-value {settings.ev if settings else 0:g}')
+            return True
         if not all(isinstance(s, pro.Shot) for s in (settings, self.settings)) or replace(self.settings, focus=settings.focus) != settings:
             return False
         self.settings = settings
@@ -421,6 +426,8 @@ class Session:
                 for word in re.findall(rb'Stock suggests (\w+)', news):
                     self.advice = word.decode()
                 self.group = self.group or b'Stock sees a group' in news
+                for word in re.findall(rb'Touched scene (\w+)', news):
+                    self.moved = word == b'changed'
                 heard = size
             if shown:
                 last = time.monotonic()

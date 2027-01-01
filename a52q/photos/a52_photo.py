@@ -90,6 +90,7 @@ BEAUTY = {*(('front', mode) for mode in ('photo', 'night', 'hdr', 'portrait', No
           ('main', 'photo'), ('main', 'hdr'), ('main', 'portrait'), ('wide', None), ('wide', 'hdr')}
 SCREEN = Path('/sys/class/backlight/ae94000.dsi.0')
 PULL = 24                   # pixels down on the shutter until a burst starts
+TOUCHED = 3                 # s that a touched place counts for at least, as on stock
 SETTLE = 1000               # ms from the white screen to the photo
 
 
@@ -871,7 +872,7 @@ class Photo(Gtk.Application):
             self.session.level = round(self.blur.get_value())
 
     def aim(self, _gesture, _presses, x, y):
-        """Focus and exposure follow the touched part, until it is touched again. Main Portrait also keeps it sharp."""
+        """Focus and exposure follow the touched part, see release(). Main Portrait also keeps it sharp, until it is touched again."""
         blurs = (self.camera, self.capture_mode) == ('main', 'portrait')
         if self.mode != 'preview' or self.closing or not self.session or not (blurs or self.session.direct):
             return
@@ -899,6 +900,21 @@ class Photo(Gtk.Application):
                 self.session.spot = point
             self.point = point if self.spot else None
             self.session.focus(self.point)
+            self.aimed = time.monotonic()
+            self.even_out()
+
+    def release(self, photo=False):
+        """As in Samsung's app: after a while a touched place no longer counts once the scene has changed or a photo is taken."""
+        if (self.spot and self.session and self.session.direct and time.monotonic() - self.aimed > TOUCHED
+                and (photo or self.mode == 'preview' and getattr(self.session, 'moved', False))):
+            self.spot = self.point = None
+            self.session.focus(None)
+            self.even_out()
+
+    def even_out(self):
+        """As on stock a touch, and its end, take back the brightness chosen for a usual photo. In Pro it stays."""
+        if self.capture_mode == 'photo':
+            self.bias.set_selected(pro.EV.index(0))
 
     def by_hand(self):
         """Shutter and ISO by hand in Pro, None for Auto, the last choice of each"""
@@ -915,6 +931,7 @@ class Photo(Gtk.Application):
             settings = self.settings()
             if self.session and self.session.adjust(settings):
                 self.manual = settings
+                self.flower = False     # to be added again
             else:
                 self.halt('switch', 'Applying settings…')
 
@@ -1165,6 +1182,7 @@ class Photo(Gtk.Application):
 
     def saved(self, output):
         self.light(False)
+        self.release(True)
         self.review.set_sensitive(True)
         corners, self.scanning = self.scanning, None
         if output and corners:
@@ -1419,6 +1437,7 @@ class Photo(Gtk.Application):
                                  and (not self.scenes or self.scenes.off or self.scenes.scene == scene.TEXT))
             if self.finder.page and not self.pages.wanted:
                 self.show_page(None)
+        self.release()
         self.offer(self.session.advice if back and live and not self.timer else None)
         if back and live and self.scenes:
             self.expose(self.optimizes() and self.scenes.scene == scene.FLOWER and self.session.advice != 'Night')
