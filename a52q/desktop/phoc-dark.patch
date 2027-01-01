@@ -1,0 +1,272 @@
+From 1a12507329452550f2fc010b8e44b12167f1cc9e Mon Sep 17 00:00:00 2001
+Date: Thu, 31 Dec 2026 23:44:36 +0100
+Subject: [PATCH] output: Update the views' visibility when the output is
+ turned off
+
+Whether a view can be seen is only checked while something is drawn or
+activated. An output that is off draws nothing. A window that gets covered
+in the same moment, for example by the lock screen, was thus never told
+that it is suspended, and a camera app kept the camera running behind a
+dark display.
+
+Check the views when the output's enabled state changes, and take a view
+as hidden while the only output is off.
+
+---
+ src/desktop.c          |  5 ++++
+ src/output.c           | 20 +++++++++++--
+ tests/test-xdg-shell.c | 66 ++++++++++++++++++++++++++++++++++++++++++
+ tests/testlib.c        | 28 +++++++++++++++++-
+ tests/testlib.h        |  3 ++
+ 5 files changed, 118 insertions(+), 4 deletions(-)
+
+diff --git a/src/desktop.c b/src/desktop.c
+index b2afcfe..7743720 100644
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -380,6 +380,11 @@ phoc_desktop_view_check_visibility (PhocDesktop *self, PhocView *view)
+     goto out;
+ 
+   output = wl_container_of (self->outputs.next, output, link);
++  if (!output->wlr_output->enabled) {
++    visible = FALSE;
++    goto out;
++  }
++
+   layer_surfaces = phoc_output_get_layer_surfaces_for_layer (output, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY);
+   for (GList *l = layer_surfaces->head; l; l = l->next) {
+     PhocLayerSurface *layer_surface = PHOC_LAYER_SURFACE (l->data);
+diff --git a/src/output.c b/src/output.c
+index d95d6db..2d00ff6 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -709,6 +709,15 @@ update_output_scale_iterator (PhocOutput         *self,
+ }
+ 
+ 
++static gboolean
++update_view_visibility_iter (PhocDesktop *desktop, PhocView *view, gpointer unused)
++{
++  phoc_desktop_view_check_visibility (desktop, view);
++
++  return TRUE;
++}
++
++
+ static void
+ phoc_output_handle_commit (struct wl_listener *listener, void *data)
+ {
+@@ -741,9 +750,14 @@ phoc_output_handle_commit (struct wl_listener *listener, void *data)
+     update_output_manager_config (desktop);
+   }
+ 
+-  if (event->state->committed & WLR_OUTPUT_STATE_ENABLED && self->wlr_output->enabled) {
+-    priv->gamma_lut_changed = TRUE;
+-    wlr_output_schedule_frame (self->wlr_output);
++  if (event->state->committed & WLR_OUTPUT_STATE_ENABLED) {
++    if (self->wlr_output->enabled) {
++      priv->gamma_lut_changed = TRUE;
++      wlr_output_schedule_frame (self->wlr_output);
++    } else {
++      /* There won't be a next frame that updates the views' visibility */
++      phoc_desktop_for_each_view (desktop, update_view_visibility_iter, NULL);
++    }
+   }
+ 
+   if (event->state->committed & WLR_OUTPUT_STATE_SCALE)
+diff --git a/tests/test-xdg-shell.c b/tests/test-xdg-shell.c
+index 465dee4..26deb37 100644
+--- a/tests/test-xdg-shell.c
++++ b/tests/test-xdg-shell.c
+@@ -18,6 +18,25 @@ typedef struct {
+ } PhocTestXdgShellTestData;
+ 
+ 
++static void
++output_power_handle_mode (void *data, struct zwlr_output_power_v1 *power, uint32_t mode)
++{
++}
++
++
++static void
++output_power_handle_failed (void *data, struct zwlr_output_power_v1 *power)
++{
++  g_assert_not_reached ();
++}
++
++
++static const struct zwlr_output_power_v1_listener output_power_listener = {
++  output_power_handle_mode,
++  output_power_handle_failed,
++};
++
++
+ static gboolean
+ test_client_xdg_shell_normal (PhocTestClientGlobals *globals, gpointer data)
+ {
+@@ -116,6 +135,39 @@ test_client_xdg_shell_toplevel_maximized_scale (PhocTestClientGlobals *globals,
+ }
+ 
+ 
++static gboolean
++test_client_xdg_shell_toplevel_output_off (PhocTestClientGlobals *globals, gpointer data)
++{
++  PhocTestXdgToplevelSurface *xs;
++  struct zwlr_output_power_v1 *power;
++
++  g_assert_nonnull (globals->output_power_manager);
++  power = zwlr_output_power_manager_v1_get_output_power (globals->output_power_manager,
++                                                         globals->output.output);
++  zwlr_output_power_v1_add_listener (power, &output_power_listener, NULL);
++
++  xs = phoc_test_xdg_toplevel_new_with_buffer (globals,
++                                               0, 0,
++                                               NULL,
++                                               PHOC_TEST_OPAQUE | PHOC_TEST_GREEN);
++  g_assert_nonnull (xs);
++  g_assert_false (xs->suspended);
++
++  zwlr_output_power_v1_set_mode (power, ZWLR_OUTPUT_POWER_V1_MODE_OFF);
++  while (!xs->suspended)
++    g_assert_cmpint (wl_display_dispatch (globals->display), >=, 0);
++
++  zwlr_output_power_v1_set_mode (power, ZWLR_OUTPUT_POWER_V1_MODE_ON);
++  while (xs->suspended)
++    g_assert_cmpint (wl_display_dispatch (globals->display), >=, 0);
++
++  phoc_test_xdg_toplevel_free (xs);
++  zwlr_output_power_v1_destroy (power);
++
++  return TRUE;
++}
++
++
+ static gboolean
+ test_client_xdg_shell_server_prepare (PhocServer *server, gpointer data)
+ {
+@@ -189,6 +241,19 @@ test_xdg_shell_toplevel_maximized_scale (void)
+ }
+ 
+ 
++static void
++test_xdg_shell_toplevel_output_off (void)
++{
++  PhocTestClientIface iface = {
++    .server_prepare = test_client_xdg_shell_server_prepare,
++    .client_run     = test_client_xdg_shell_toplevel_output_off,
++    .debug_flags    = PHOC_SERVER_DEBUG_FLAG_DISABLE_ANIMATIONS,
++  };
++
++  phoc_test_client_run (TEST_PHOC_CLIENT_TIMEOUT, &iface, GINT_TO_POINTER (TRUE));
++}
++
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -197,6 +262,7 @@ main (int argc, char *argv[])
+   PHOC_TEST_ADD ("/phoc/xdg-shell/simple/normal", test_xdg_shell_normal);
+   PHOC_TEST_ADD ("/phoc/xdg-shell/auto-maximize/normal", test_xdg_shell_auto_maximized);
+   PHOC_TEST_ADD ("/phoc/xdg-shell/toplevel/maximize/normal", test_xdg_shell_toplevel_maximized);
++  PHOC_TEST_ADD ("/phoc/xdg-shell/toplevel/output-off", test_xdg_shell_toplevel_output_off);
+   PHOC_TEST_ADD ("/phoc/xdg-shell/toplevel/maximize/scale",
+                  test_xdg_shell_toplevel_maximized_scale);
+ 
+diff --git a/tests/testlib.c b/tests/testlib.c
+index 0b7b6c6..0eb78ee 100644
+--- a/tests/testlib.c
++++ b/tests/testlib.c
+@@ -453,11 +453,14 @@ registry_handle_global (void               *data,
+     wl_output_add_listener (globals->output.output, &output_listener, globals);
+   } else if (!g_strcmp0 (interface, xdg_wm_base_interface.name)) {
+     globals->xdg_shell = wl_registry_bind (registry, name,
+-                                           &xdg_wm_base_interface, 3);
++                                           &xdg_wm_base_interface, 6);
+     xdg_wm_base_add_listener (globals->xdg_shell, &wm_base_listener, NULL);
+   } else if (!g_strcmp0 (interface, zwlr_layer_shell_v1_interface.name)) {
+     globals->layer_shell = wl_registry_bind (registry, name,
+                                              &zwlr_layer_shell_v1_interface, 2);
++  } else if (!g_strcmp0 (interface, zwlr_output_power_manager_v1_interface.name)) {
++    globals->output_power_manager = wl_registry_bind (registry, name,
++                                                      &zwlr_output_power_manager_v1_interface, 1);
+   } else if (!g_strcmp0 (interface, zwlr_screencopy_manager_v1_interface.name)) {
+     globals->screencopy_manager = wl_registry_bind (registry, name,
+                                                     &zwlr_screencopy_manager_v1_interface, 1);
+@@ -1030,6 +1033,7 @@ xdg_toplevel_handle_configure (void *data, struct xdg_toplevel *xdg_toplevel,
+                                struct wl_array *states)
+ {
+   PhocTestXdgToplevelSurface *xs = data;
++  uint32_t *state;
+ 
+   g_debug ("Configured %p, size: %dx%d", xdg_toplevel, width, height);
+   g_assert_nonnull (xdg_toplevel);
+@@ -1037,6 +1041,12 @@ xdg_toplevel_handle_configure (void *data, struct xdg_toplevel *xdg_toplevel,
+   xs->width = width ?: DEFAULT_WIDTH;
+   xs->height = height ?: DEFAULT_HEIGHT;
+   xs->toplevel_configured = TRUE;
++
++  xs->suspended = FALSE;
++  wl_array_for_each (state, states) {
++    if (*state == XDG_TOPLEVEL_STATE_SUSPENDED)
++      xs->suspended = TRUE;
++  }
+ }
+ 
+ static void
+@@ -1061,9 +1071,25 @@ xdg_toplevel_handle_close (void *data, struct xdg_toplevel *xdg_surface)
+   /* TBD */
+ }
+ 
++static void
++xdg_toplevel_handle_configure_bounds (void *data, struct xdg_toplevel *xdg_toplevel,
++                                      int32_t width, int32_t height)
++{
++  /* TBD */
++}
++
++static void
++xdg_toplevel_handle_wm_capabilities (void *data, struct xdg_toplevel *xdg_toplevel,
++                                     struct wl_array *capabilities)
++{
++  /* TBD */
++}
++
+ static const struct xdg_toplevel_listener xdg_toplevel_listener = {
+   xdg_toplevel_handle_configure,
+   xdg_toplevel_handle_close,
++  xdg_toplevel_handle_configure_bounds,
++  xdg_toplevel_handle_wm_capabilities,
+ };
+ 
+ /**
+diff --git a/tests/testlib.h b/tests/testlib.h
+index 824ccdd..3444586 100644
+--- a/tests/testlib.h
++++ b/tests/testlib.h
+@@ -14,6 +14,7 @@
+ #include "phoc-layer-shell-effects-unstable-v1-client-protocol.h"
+ #include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
+ #include "wlr-layer-shell-unstable-v1-client-protocol.h"
++#include "wlr-output-power-management-unstable-v1-client-protocol.h"
+ #include "wlr-screencopy-unstable-v1-client-protocol.h"
+ #include "xdg-decoration-unstable-v1-client-protocol.h"
+ #include "xdg-shell-client-protocol.h"
+@@ -77,6 +78,7 @@ struct _PhocTestClientGlobals {
+   struct zwp_input_method_manager_v2      *input_method_manager;
+   struct xx_cutouts_manager_v1            *cutouts_manager;
+   struct zwlr_layer_shell_v1              *layer_shell;
++  struct zwlr_output_power_manager_v1     *output_power_manager;
+   struct zphoc_layer_shell_effects_v1     *layer_shell_effects;
+   struct zwlr_screencopy_manager_v1       *screencopy_manager;
+   struct zwlr_foreign_toplevel_manager_v1 *foreign_toplevel_manager;
+@@ -139,6 +141,7 @@ struct _PhocTestXdgToplevelSurface {
+   guint32 width, height;
+   gboolean configured;
+   gboolean toplevel_configured;
++  gboolean suspended;
+   struct {
+     PhocXdgAckConfigureCallback callback;
+     gpointer data;
+-- 
+2.56.0
+

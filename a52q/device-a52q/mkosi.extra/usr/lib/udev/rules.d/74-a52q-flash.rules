@@ -1,0 +1,5 @@
+# The flash of a photo (libcamera's LIBCAMERA_CAMSS_FLASH=1): the video group may switch the LED, as root and logind can.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="white:torch", RUN+="/bin/sh -c 'cd /sys%p && for f in brightness flash_brightness flash_timeout flash_strobe; do [ ! -e $$f ] || { chgrp video $$f && chmod 0664 $$f; }; done'"
+# Switching the LED off is a change event: feedbackd's rule would then take the files back and set its own trigger, which
+# locks the camera out for some milliseconds and can switch a new flash off.
+ACTION=="change", SUBSYSTEM=="leds", KERNEL=="white:torch", RUN="/bin/true"

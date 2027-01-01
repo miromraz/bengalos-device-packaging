@@ -583,6 +583,17 @@ dbus-run-session -- umockdev-run -d "$data/device" -i "/dev/input/event4=$bitmap
 
 Use `--observe-boot` for a passive startup check. Start it before the sensor service acquires its bus name. It waits for the desktop to start the service and exits after checking the first and settled replies. It does not claim a sensor. The [OBS source recipe](obs/PACKAGING.md) is a draft for building the proxy separately. It has not produced an installable package.
 
+## Compositor fixes
+
+Two fixes for [Phoc](https://gitlab.gnome.org/World/Phosh/phoc) `822c0fb6` (0.59.0) run on the December system. Apply both with `patch -p1` and build it like the Debian package, with its own wlroots (`-Dembed-wlroots=enabled`).
+
+| Patch | What changes | Tested on the phone |
+| --- | --- | --- |
+| [phoc-mode.patch](desktop/phoc-mode.patch) | Choosing 60 Hz in the display settings had no effect, because only the preferred mode was accepted. | 1 January: 60, 90, 60 and 90 Hz chosen, 60.3, 90.0, 60.3 and 89.9 Hz measured. |
+| [phoc-dark.patch](desktop/phoc-dark.patch) | Apps behind the lock screen were not told that the display went off, so Snapshot kept the camera running. Includes a test for Phoc's own suite. | 1 January: Snapshot used 2.1 s of processor time in 3 s with the display on and none with it off. |
+
+The image recipe does not build Phoc. The test phone starts its copy from the home directory and falls back to the packaged one.
+
 ## Prepare a configuration
 
 The [27 December recipe](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/ae4df69b9933e105b9a57861303522320f7466d8) selects the BengalOS boot splash. The matching [package sources](https://salsa.debian.org/BengalOS-team/pkgs/bengalos/-/commit/577091b453c56d5959c3b2886b82d6b54246bcdf) register the theme as the default. The package version still reads 0.0.7, so use the source revision to distinguish it from the installed build.
