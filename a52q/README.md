@@ -2,7 +2,7 @@
 
 **SM-A525F · a52q · 27 December 2026** · [Hardware results](https://github.com/miromraz/samsung-galaxy-a52-linux/blob/master/FEATURES.md)
 
-The A52 starts BengalOS `0.26.1225.2` with Phosh, Linux `7.4.0-sm7125-a52q-review27` and libcamera a52q13wb3. On 27 December this private ARM64 build became the default. The phone automatically fell back to September (`0.26.0925.2` on review27) after an unconfirmed start. The menu retains review26 as a separate kernel option.
+The A52 starts BengalOS `0.26.1225.2` with Phosh. Since 29 December the kernel is `7.4.0-sm7125-a52q-review33`, with newer camera and video drivers added since. Older sections below name the build they were tested on. On 27 December this private ARM64 build became the default, then with review27 and libcamera a52q13wb3. The phone automatically fell back to September (`0.26.0925.2` on review27) after an unconfirmed start. The menu retains review26 as a separate kernel option.
 
 | Component | State on 27 December |
 | --- | --- |
@@ -199,7 +199,7 @@ The test image uses the resulting file only under `/usr/lib/aarch64-linux-gnu/gn
 
 On the test phone, close other camera apps and open **A52 Photo**. Hold the phone upright. The viewfinder runs whenever the app is in front, as in Samsung’s, and stops when it is not. The screen stays on meanwhile. After two minutes without a touch or a photo the app closes, also as on Samsung. For a single shot, choose a mode and tap **Take photo**. The viewfinder keeps running. Keep still until it moves again. In the 64 MP and 32 MP modes it stands still for about two seconds in good light. In less light the photo is a normal one, made larger, and the app says so. Samsung's camera does the same. Tap the small picture beside the button to open the saved JPEG in Loupe, or look in **Pictures → A52 Photo**. The round button on the other side changes between the front and the back camera. Only the front preview is mirrored.
 
-Two quick presses of the power key open the app, as on stock. [a52-camera-key](camera-key/a52-camera-key) does that, a small user service that reads only this key. Its udev rule goes to `/etc/udev/rules.d`, the unit to `~/.config/systemd/user`. On a locked phone the camera waits behind the lock screen.
+Two quick presses of the power key open the app, as on stock. [a52-camera-key](camera-key/a52-camera-key) does that, a small user service that reads only this key. Its udev rule goes to `/etc/udev/rules.d`, the unit to `~/.config/systemd/user`. On a locked phone the camera opens above the lock screen, without unlocking it. It then shows only what was taken since, and nothing that would open another app or a question: no QR codes, no Video, no Reset. A touch on the small picture shows the photos one after another, a swipe changes between them. The close button or the power key ends it. This needs [gtk4-layer-shell](https://github.com/wmww/gtk4-layer-shell) 1.3 (`gir1.2-gtk4layershell-1.0` in Debian), or its library and typelib in `~/.local/lib/a52-layer`.
 
 | Mode | When to use it |
 | --- | --- |
@@ -294,14 +294,15 @@ About once a second it also looks for a document. A yellow outline marks the pag
 - Portrait says what is wrong: too close or too far, too dark, or no face. **Ready** in yellow means that the background will be blurred. The blur program of 1 January or later is needed for that.
 - The list of filters shows what the camera sees with each of them.
 - Three tips come up once or a few times: the palm for a selfie, keeping the selfie angle, and the burst.
-- **Portrait**, **Photo**, **Video** and **More** stand in a row above the shutter button. Touch one, or swipe sideways on the picture. **Video** opens A52 Video, **More** opens the list with the other modes and then shows the one in use.
+- **Portrait**, **Photo**, **Video** and **More** stand in a row above the shutter button. Touch one, or swipe sideways on the picture. **Video** opens A52 Video, **More** opens the list with the other modes and then shows the one in use. **Change order** in the menu lets you drag the modes: those above **More** stand in the row, and **Video** always does. The filters have such a list too, and A52 Video follows it.
 - The keys and the small picture turn with the phone.
 - **Panorama** works with the ultra-wide camera too, up to 320 degrees: touch **0.5×**.
 - For a filter from a picture you choose the part that gives its colours.
 - Flash, timer and picture shape stand at the top. Each touch goes on to the next setting; the menu still has them all. The camera list shows only the picture size while it is closed.
 - Pull the zoom keys sideways with one finger, or rest on them, and they become a scale that zooms smoothly. It holds for a moment at each key and goes after five seconds. A52 Video has it too.
-- The watermark has the model name, the date and the time each by itself, with three forms of the date and two of the time.
-- Drop the second shutter on the fixed one to put it away.
+- The watermark has the model name, the date and the time each by itself, with three forms of the date and two of the time. The menu shows how it will look.
+- Drop the floating shutter on the fixed one to put it away. Push up from the fixed one to get it back.
+- With 15% of battery or less, or a battery at −5 °C or colder, there is no flash and no lamp, and the app says why. Their current could switch the phone off.
 - With less than 500 MB free the app takes no photo and says so. When fewer than 300 photos fit, it tells how many are left.
 - The small picture beside the button is the newest photo or clip of both apps, also right after the start.
 

@@ -50,4 +50,12 @@ with tempfile.TemporaryDirectory() as folder:
     file.write_bytes(bytes([100]) * (w * h * 3 // 8))       # little light: a picture of half the size
     mark.apply(file, w, h, 6, lines)
     assert file.read_bytes() != bytes([100]) * (w * h * 3 // 8)
+# What the menu shows: the letters stand in the corner that was chosen
+for side, high in (0, False), (1, True), (0, True), (1, False):
+    w, h, pixels = mark.sample(lines, side, high, False)
+    spots = [divmod(i, w)[::-1] for i, v in enumerate(pixels) if v > 180]
+    assert len(pixels) == w * h and spots and (max if side == 0 else min)(x for x, _ in spots) * 2 // w == side
+    top, bottom = min(y for _, y in spots), max(y for _, y in spots)
+    # two lines of 15 units of 2 pixels each, with 20 units to the edge of the photo
+    assert abs((top if high else h - bottom) - 40) < 14 and bottom - top < 60, (high, top, bottom)
 print('ok')

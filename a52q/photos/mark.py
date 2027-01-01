@@ -58,6 +58,17 @@ def paint(data, start, stride, box, rows, place, lines, unit, side, font, colour
         data[at:at + wide] = copy[y * step:y * step + wide]
 
 
+def sample(lines, side, high, serif):
+    """How it will look: width, height and brightness of the part of an upright grey photo where the mark is"""
+    w, h, seen = 720, 960, 210
+    with open(os.memfd_create('mark'), 'w+b') as file:
+        file.write(bytes([100]) * (w * h * 3 // 2))
+        file.flush()
+        apply(f'/proc/self/fd/{file.fileno()}', w, h, 1, lines, side, high, serif)
+        file.seek(0 if high else (h - seen) * w)
+        return w, seen, file.read(w * seen)
+
+
 def apply(path, w, h, orientation, lines, side=0, high=False, serif=False, zoom=1, to=None):
     """Draws on the NV12 picture in this file, inside the part of it that the photo will have. side: 0 left, .5 middle, 1 right. high: above"""
     if os.path.getsize(path) == w * h * 3 // 8:

@@ -82,12 +82,12 @@ class Buttons(unittest.TestCase):
         """The shutter held down records until the finger leaves. Pushed up, it records until the next touch."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, crammed=lambda: False, options=dict(filter=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, crammed=lambda: False, options=dict(filter=None, at=None), floating=Mock(at=None))
         app.session.full = app.session.fallback = False
         app.end_hold, app.upright, app.where.now.return_value = lambda: ui.Photo.end_hold(app), lambda: (6, False), (48.8584, 2.2945, None, 0)
         with patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: setattr(self, 'args', args), finish=lambda self: None))), \
                 patch.object(ui.GLib, 'idle_add'):
-            for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(options=dict(filter='Warm')):
+            for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(options=dict(filter='Warm', at=None)):
                 with patch.multiple(app, **change):
                     ui.Photo.film(app, Mock())
                     self.assertFalse(app.pulled)
@@ -112,6 +112,7 @@ class Buttons(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(ui, 'LAMP', Path(folder) / 'lamp'), patch.object(ui.GLib, 'idle_add'), \
                 patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: None, finish=lambda self: None))):
             app.shines = False
+            app.weak = None
             app.flash, app.shine = lambda: app.options['flash'], lambda: ui.Photo.shine(app)
             app.lamp_key.set_active.side_effect = lambda on: setattr(app, 'lamp', bool(on))
             for side, flash, advice, light in (('main', 2, None, '8'), ('main', 1, 'Night', '8'), ('main', 1, None, None), ('main', 0, 'Night', None), ('front', 2, None, None)):
@@ -128,7 +129,7 @@ class Buttons(unittest.TestCase):
         """Down on the shutter starts one burst, letting go ends it. Other modes, a timer and a short pull do not."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, crammed=lambda: False, options=dict(pull='burst', filter=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, crammed=lambda: False, floating=Mock(at=None), options=dict(at=None, pull='burst', filter=None))
         app.end_hold, app.burst, app.barred = lambda: ui.Photo.end_hold(app), lambda: ui.Photo.burst(app), lambda: False
         app.upright = lambda: ui.Photo.upright(app)
         with patch.object(ui, 'pictures', return_value=Path('folder')):
@@ -420,10 +421,10 @@ class Buttons(unittest.TestCase):
         """Front's flash: never, always, or in the dark"""
         import a52_photo as ui
 
-        for flash, advice, lit, mode in ((0, 'Flash', 0, 'photo'), (1, 'Flash', 1, 'photo'), (1, 'nothing', 0, 'photo'), (1, None, 0, 'photo'),
+        for flash, advice, lit, mode, *weak in ((2, 'Flash', 0, 'night', 'cold'), (2, 'Flash', 0, 'photo', 'cold'), (0, 'Flash', 0, 'photo'), (1, 'Flash', 1, 'photo'), (1, 'nothing', 0, 'photo'), (1, None, 0, 'photo'),
                                          (2, 'nothing', 1, 'photo'), (0, 'Flash', 1, 'night'), (2, 'nothing', 0, 'night'),
                                          (2, 'nothing', 1, 'portrait'), (1, 'Flash', 1, 'portrait'), (0, 'Flash', 0, 'portrait')):
-            app = Mock(camera='front', capture_mode=mode, closing=False, mode='preview', shot=0, scenes=None, scanning=None, crammed=lambda: False,
+            app = Mock(camera='front', capture_mode=mode, closing=False, mode='preview', shot=0, scenes=None, weak=bool(weak), scanning=None, crammed=lambda: False,
                        options=dict(flash=flash, heif=True))
             app.flash.side_effect = lambda: ui.Photo.flash(app)
             app.lights_up.side_effect = lambda lens, mode: ui.Photo.lights_up(app, lens, mode)
@@ -431,6 +432,7 @@ class Buttons(unittest.TestCase):
             app.white.get_visible.return_value = False
             with patch.object(ui, 'pictures', return_value=Path('folder')), patch.object(ui.GLib, 'timeout_add'):
                 ui.Photo.shoot(app)
+            app.spare.assert_called_once_with(False)        # the battery can be empty by now
             self.assertEqual((app.light.call_count, app.session.press.call_count), (lit, 1 - lit), (flash, advice))
             if lit:
                 app.light.assert_called_with(True, mode == 'night')

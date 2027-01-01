@@ -290,30 +290,97 @@ class ZoomBar(Gtk.Box):
             act()
 
 
-class Modes(Gtk.Box):
+class Modes(Gtk.ScrolledWindow):
     """The row of modes of Samsung's camera. pick(name) is called for a touch. The last key stands for all the others, and shows the one in use."""
-    NAMES = 'Portrait', 'Photo', 'Video', 'More'
 
-    def __init__(self, pick, name):
-        super().__init__(halign=Gtk.Align.CENTER, spacing=4)
-        self.pick, self.keys = pick, [Gtk.ToggleButton(label=label, has_frame=False) for label in self.NAMES]
-        for key, label in zip(self.keys, self.NAMES):
-            key.connect('clicked', lambda _, label=label: (self.set(self.name), pick(label)))       # only a change of the mode moves the mark
-            self.append(key)
-        self.set(name)
+    def __init__(self, pick, names, name):
+        super().__init__(hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.pick, self.name = pick, name
+        self.get_hadjustment().connect('changed', lambda _: self.centre())
+        self.fill(names)
+
+    def fill(self, names):
+        self.names, row = [*names, 'More'], Gtk.Box(halign=Gtk.Align.CENTER, spacing=4)
+        self.keys = [Gtk.ToggleButton(label=label, has_frame=False) for label in self.names]
+        for key, label in zip(self.keys, self.names):
+            key.connect('clicked', lambda _, label=label: (self.set(self.name), self.pick(label)))      # only a change of the mode moves the mark
+            row.append(key)
+        self.set_child(row)
+        self.set(self.name)
 
     def set(self, name):
         self.name = name
-        for key, label in zip(self.keys, self.NAMES):
-            key.set_active(label == name or label == 'More' and name not in self.NAMES)
-        self.keys[-1].set_label('More' if name in self.NAMES else name)
+        for key, label in zip(self.keys, self.names):
+            key.set_active(label == name or label == 'More' and name not in self.names)
+        self.keys[-1].set_label('More' if name in self.names else name)
+        self.centre()
+
+    def centre(self):
+        """The mode in use, when the row is wider than the window"""
+        key, way = self.keys[self.place()], self.get_hadjustment()
+        found, where = key.compute_bounds(key.get_parent())
+        if found:
+            way.set_value(where.get_x() + where.get_width() / 2 - way.get_page_size() / 2)
+
+    def place(self):
+        return self.names.index(self.name if self.name in self.names else 'More')
 
     def next(self, way):
         """A swipe to the left is 1, to the right -1."""
-        shown = [(key.get_active(), label) for key, label in zip(self.keys, self.NAMES) if key.get_visible()]
-        place = [active for active, _ in shown].index(True) + way
-        if 0 <= place < len(shown):
-            self.pick(shown[place][1])
+        if 0 <= self.place() + way < len(self.names):
+            self.pick(self.names[self.place() + way])
+
+
+class Order(Gtk.Window):
+    """A list whose rows one finger moves. done(names) gets them in their new order."""
+
+    def __init__(self, parent, title, names, done, note=''):
+        super().__init__(transient_for=parent, modal=True, title=title, default_width=300)
+        self.names, self.held = list(names), None
+        self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, homogeneous=True)
+        for name in self.names:
+            self.rows.append(Gtk.Label(label=name, height_request=36))
+        drag = Gtk.GestureDrag()
+        drag.connect('drag-begin', lambda _, x, y: self.grab(y))
+        drag.connect('drag-update', lambda drag, x, y: self.move(drag.get_start_point()[2] + y))
+        for end in 'drag-end', 'cancel':
+            drag.connect(end, lambda *_: self.grab(None))
+        self.rows.add_controller(drag)
+        bar = Gtk.HeaderBar(show_title_buttons=False)
+        for label, put, act in (('Cancel', bar.pack_start, lambda: None), ('Done', bar.pack_end, lambda: done(self.names))):
+            key = Gtk.Button(label=label)
+            key.connect('clicked', lambda _, act=act: (self.destroy(), act()))
+            put(key)
+        key.add_css_class('suggested-action')
+        self.set_titlebar(bar)
+        whole = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
+        whole.append(Gtk.Label(label=note, wrap=True, justify=Gtk.Justification.CENTER, visible=bool(note)))
+        # A finger on the rows moves one, so only the bar at the side scrolls a list that is too long.
+        whole.append(Gtk.ScrolledWindow(child=self.rows, hscrollbar_policy=Gtk.PolicyType.NEVER, kinetic_scrolling=False,
+                                        propagate_natural_height=True, max_content_height=600, vexpand=True))
+        self.set_child(whole)
+
+    def row(self, place):
+        return list(self.rows)[place]
+
+    def at(self, y):
+        return max(0, min(len(self.names) - 1, int(y * len(self.names) // self.rows.get_height())))
+
+    def grab(self, y):
+        if self.held is not None:
+            self.row(self.held).remove_css_class('held')
+        self.held = None if y is None else self.at(y)
+        if y is not None:
+            self.row(self.held).add_css_class('held')
+
+    def move(self, y):
+        place = self.at(y)
+        if self.held in (None, place):
+            return
+        row = self.row(self.held)
+        self.names.insert(place, self.names.pop(self.held))
+        self.rows.reorder_child_after(row, self.row(place if place > self.held else place - 1) if place else None)
+        self.held = place
 
 
 def held(widget, change):

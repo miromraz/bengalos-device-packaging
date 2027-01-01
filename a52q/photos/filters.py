@@ -136,7 +136,20 @@ def is_own(name):
 
 def names():
     own = sorted((path.stem for path in OWN.glob('[!.]*.png')), key=lambda name: (len(name), name))
-    return [name for name, _ in STOCK if file(name).is_file()] + own
+    found = [name for name, _ in STOCK if file(name).is_file()] + own
+    try:
+        order = (OWN / 'order').read_text().split('\n')
+    except (OSError, UnicodeError):
+        return found
+    return sorted(found, key=lambda name: order.index(name) if name in order else len(order))
+
+
+def arrange(names):
+    """The order of the list, here and in A52 Video"""
+    OWN.mkdir(parents=True, exist_ok=True)
+    new = OWN / '.order'
+    new.write_text('\n'.join(names))
+    new.replace(OWN / 'order')
 
 
 class Buffer:

@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,10 +91,14 @@ with tempfile.TemporaryDirectory() as work:
     assert app.notice == 'Not enough storage space'
 
     photo.LAMP = work / 'lamp'
+    app.weak = None
     for app.camera, app.options['flash'], app.mode, light in (('main', 2, 'preview', None), ('macro', 1, 'preview', None), ('macro', 2, 'preview', '8'),
                                                               ('macro', 2, 'processing', '8'), ('macro', 2, 'idle', '0'), ('macro', 2, 'preview', '8'), ('main', 2, 'preview', '0')):
         photo.Photo.shine(app)
         assert (photo.LAMP.read_text() if photo.LAMP.exists() else None) == light, (app.camera, app.mode)
+    app.camera, app.weak = 'macro', 'Battery too low to use flash'
+    photo.Photo.shine(app)
+    assert photo.LAMP.read_text() == '0' and not app.shines
 
     # What is set in Pro comes back, and what makes no sense is left out
     def by_hand():
@@ -156,9 +161,9 @@ with tempfile.TemporaryDirectory() as work:
         window.remove_css_class(f'turn{turn}')
     window.destroy()
 
-    # The floating shutter goes away on the fixed one, and only there
-    kept, off = {}, Gtk.CheckButton()
-    app = SimpleNamespace(shutter=Gtk.Button(valign=Gtk.Align.END, halign=Gtk.Align.CENTER), keep_options=kept.update, option_keys={('floating', False): off})
+    # The floating shutter goes away on the fixed one, and only there. A push up on that one brings it back.
+    kept = dict(floating=True, at=[.1, .1])
+    app = SimpleNamespace(shutter=Gtk.Button(valign=Gtk.Align.END, halign=Gtk.Align.CENTER), keep_options=kept.update, options=kept, mode='preview', pulled=False, locked=False)
     app.shutter.set_size_request(192, 56)
     app.floating = photo.Floating([.1, .1], None)
     app.floating.set_visible(True)
@@ -172,19 +177,60 @@ with tempfile.TemporaryDirectory() as work:
         app.floating.place()
         wait(lambda: abs(app.floating.compute_bounds(over)[1].origin.y - at[1] * app.floating.room()[1]) < 2)
         photo.Photo.dropped(app, at)
-        assert off.get_active() == gone and kept['at'] == app.floating.at == (photo.BESIDE if gone else at), (at, kept)
+        assert kept['at'] == app.floating.at == (None if gone else at), (at, kept)
+    app.dropped = lambda at: photo.Photo.dropped(app, at)
+    claimed = []
+    pull = SimpleNamespace(get_start_point=lambda: (True, 96, 28), set_state=claimed.append)
+    photo.Photo.pull(app, pull, 0, 10 - photo.PULL)
+    photo.Photo.let_go(app)
+    assert not claimed and not app.floating.at
+    for y in -photo.PULL - 1, -300:
+        photo.Photo.pull(app, pull, 20, y)
+    at, there = app.shutter.compute_point(over, photo.Graphene.Point().init(0, 0))[1], lambda: app.floating.compute_bounds(over)[1].get_center()
+    wait(lambda: abs(there().y - (at.y + 28 - 300)) < 2)
+    assert abs(there().x - (at.x + 96 + 20)) < 2 and claimed and not kept['at']
+    app.burst = lambda: claimed.append('burst')
+    for y in -20, 200, -300:        # back towards the start it still has the finger, and there is no burst
+        photo.Photo.pull(app, pull, 20, y)
+        wait(lambda: abs(there().y - min(at.y + 28 + y, over.get_height() - 32)) < 2)
+    assert 'burst' not in claimed
+    photo.Photo.let_go(app)
+    assert kept['at'] == app.floating.at and .5 < kept['at'][0] < .7, kept
+    photo.Photo.dropped(app, [.5, 1])
+    app.floating.set_visible(False)
+    photo.Photo.pull(app, pull, 20, -300)
+    photo.Photo.let_go(app)
+    assert kept['at'] == app.floating.at and .5 < kept['at'][0] < .7, kept      # not where it lay before
+    app.floating.set_visible(True)
+    wait(lambda: app.floating.get_width() and abs(there().y - (at.y + 28 - 300)) < 2)
+    before = there()
+    app.floating.drag(SimpleNamespace(get_start_point=lambda: (True, 10, 20), set_state=claimed.append), -50, 30)
+    wait(lambda: abs(there().x - before.x + 50) < 2 and abs(there().y - before.y - 30) < 2)      # with the finger, no jump
+    del claimed[:]
+    app.burst = lambda: False
+    photo.Photo.pull(app, pull, 0, -300)        # it is out already
+    assert not claimed
     window.destroy()
 
     # The watermark: each part by itself
     app = SimpleNamespace(options=dict(marks=0, words='', date=2, clock=1, corner=0, high=False, serif=False, mirror=False, hdr=True), session=SimpleNamespace(), capture_mode='photo', where=None,
-                          hold=SimpleNamespace(turn=0), turned=0, finder=None, beauty=None, scenes=None, palm=None, tips=None, show_options=lambda: None,
+                          hold=SimpleNamespace(turn=0), turned=0, finder=None, beauty=None, scenes=None, palm=None, tips=None,
                           window=SimpleNamespace(add_css_class=lambda _: None, remove_css_class=lambda _: None))
-    app.keep_options, app.pose = app.options.update, lambda: photo.Photo.pose(app)
+    app.keep_options, app.pose, app.marked, app.sample = app.options.update, lambda: photo.Photo.pose(app), lambda: photo.Photo.marked(app), Gtk.Picture()
     app.pose()
+    app.show_mark = lambda: photo.Photo.show_mark(app)
+    app.lens, app.faces, app.option_keys, app.words = Gtk.DropDown.new_from_strings([label for label, *_ in photo.CHOICES]), (), {('flash', value): Gtk.Button() for value in (0, 1, 2)}, Gtk.Entry()
+    app.menu, app.flashes, app.window.get_height = Gtk.ScrolledWindow(), lambda *_: (), lambda: 640
+    app.show_options = lambda: photo.Photo.show_options(app)
+    app.show_options()
+    assert not app.sample.get_visible()
     assert app.session.mark is None
+    before = None
     for part, on, lines in (4, True, [False, '%-I:%M %p']), (2, True, [False, '%Y.%m.%d %-I:%M %p']), (1, True, [photo.mark.NAME, '%Y.%m.%d %-I:%M %p']), (4, False, [photo.mark.NAME, '%Y.%m.%d']):
         photo.Photo.choose_mark(app, SimpleNamespace(get_active=lambda: on), part)
         assert [v or False for v in app.session.mark[:2]] == lines, app.session.mark
+        assert app.sample.get_visible() and app.sample.get_paintable() not in (None, before)
+        before = app.sample.get_paintable()
 
     # Seconds left of a long exposure
     shown, app = [], SimpleNamespace(ends=time.monotonic() + 1.3, finder=photo.finder.Finder(), shutter=Gtk.Button())
@@ -206,7 +252,8 @@ with tempfile.TemporaryDirectory() as work:
     listed = ['None', 'Warm', 'Filter 1', 'Filter 2']
     app = SimpleNamespace(options=dict(filter='Filter 1', other=dict(filter='Filter 1')), filter_names=[None, *listed[1:]], filter=Gtk.DropDown.new_from_strings(listed),
                           title=Gtk.Entry(), no_filter=Gtk.Button(), notice=None)
-    app.name_filter = lambda: photo.Photo.name_filter(app)
+    app.name_filter, app.keep_options, app.keep_order = lambda: photo.Photo.name_filter(app), app.options.update, lambda names: photo.Photo.keep_order(app, names)
+    photo.filters.arrange(['Filter 1', 'Warm', 'Filter 2'])
     app.filter.set_selected(2)
     app.filter.connect('notify::selected', lambda *_: (app.options.update(filter=app.filter_names[app.filter.get_selected()]), app.name_filter()))
 
@@ -218,12 +265,17 @@ with tempfile.TemporaryDirectory() as work:
 
     assert rename(' ../Sea  side ') == (None, 'Sea side', ['None', 'Warm', 'Sea side', 'Filter 2'], 'Sea side') and app.options['other']['filter'] == 'Sea side', rename('')
     assert app.filter_names == [None, 'Warm', 'Sea side', 'Filter 2'] and app.filter.get_selected() == 2 and app.title.get_visible()
-    assert sorted((path.name, path.read_bytes()) for path in photo.filters.OWN.iterdir()) == [('Filter 2.png', b'two'), ('Sea side.png', b'one')]
+    assert sorted((path.name, path.read_bytes()) for path in photo.filters.OWN.glob('*.png')) == [('Filter 2.png', b'two'), ('Sea side.png', b'one')]
+    assert (photo.filters.OWN / 'order').read_text().split('\n') == ['Warm', 'Sea side', 'Filter 2']
     for taken in 'Warm', 'Filter 2', 'None', 'Classic':
         assert rename(taken)[:2] == ('This name is taken', 'Sea side')
     assert rename(' . ')[:2] == ('A filter needs a name', 'Sea side') and rename('Sea side')[:2] == (None, 'Sea side')
     app.filter.set_selected(1)
-    assert not app.title.get_visible() and not app.no_filter.get_visible() and rename('Cold')[3] == 'Warm' and len(list(photo.filters.OWN.iterdir())) == 2
+    assert not app.title.get_visible() and not app.no_filter.get_visible() and rename('Cold')[3] == 'Warm' and len(list(photo.filters.OWN.glob('*.png'))) == 2
+    app.options['other']['filter'] = 'Filter 2'
+    photo.Photo.delete_filter(app, 'Filter 2')
+    assert app.filter_names == [None, 'Warm', 'Sea side'] and not app.options['other']['filter'] and not photo.filters.file('Filter 2').exists()
+    assert (photo.filters.OWN / 'order').read_text().split('\n') == ['Warm', 'Sea side']
 
     # The list of filters asks for its small pictures only while it is open, and marks the chosen one
     app = SimpleNamespace(options=dict(strength=7), filter_names=[None, 'Warm', 'Sea side'], filter=Gtk.DropDown.new_from_strings(['None', 'Warm', 'Sea side']),
@@ -250,7 +302,7 @@ with tempfile.TemporaryDirectory() as work:
 
     # The row of modes: a swipe goes along it, the last key shows a mode from the list, and a touch moves no mark by itself
     asked = []
-    row = photo.finder.Modes(asked.append, 'Photo')
+    row = photo.finder.Modes(asked.append, photo.ROW, 'Photo')
     marks = lambda: ''.join('x' if key.get_active() else '.' for key in row.keys) + row.keys[-1].get_label()
     row.keys[0].emit('clicked')
     assert asked == ['Portrait'] and marks() == '.x..More', (asked, marks())
@@ -258,17 +310,31 @@ with tempfile.TemporaryDirectory() as work:
     row.set('Night')
     assert marks() == '...xNight'
     row.next(1), row.next(-1)
-    row.keys[2].set_visible(False)
+    row.fill(['Portrait', 'Photo'])
     row.next(-1)
     row.set('Portrait')
     row.next(-1)
-    assert asked == ['Portrait', 'Video', 'Portrait', 'Video', 'Photo'] and marks() == 'x...More', asked
+    assert asked == ['Portrait', 'Video', 'Portrait', 'Video', 'Photo'] and marks() == 'x..More', asked
+    window = Gtk.Window(child=row, default_width=200)
+    window.present()
+    row.fill(['Portrait', 'Photo', 'Video', 'Night', 'Panorama'])
+    way = row.get_hadjustment()
+    wait(lambda: way.get_upper() > way.get_page_size() > 100)
+    for name, low, high in ('Portrait', 0, 1), ('Panorama', 100, 999):      # a row that is too wide follows the mode
+        row.set(name)
+        assert low <= way.get_value() < high, (name, way.get_value())
+    window.destroy()
     photo.CHOICES, choices = (('', 'main', 'photo'), ('', 'front', 'photo'), ('', 'main', 'portrait'), ('', 'wide', None), ('', 'macro', None), ('', 'main', 'hdr'), ('', 'main', 'pro')), photo.CHOICES
-    app = SimpleNamespace(lens=Gtk.DropDown.new_from_strings(['x'] * 7), mode='preview', options=dict(selfie=True, full=[]), mode_bar=row)
+    app = SimpleNamespace(lens=Gtk.DropDown.new_from_strings(['x'] * 7), mode='preview', options=dict(selfie=True, full=[], row=['HDR', 'Gone', 'Video', 'Photo', 'HDR']),
+                          mode_bar=row, mode_name=photo.Photo.mode_name, video=None)
     app.usual = lambda side: photo.Photo.usual(app, side)
-    named = [app.lens.set_selected(n) or photo.Photo.mode_name(app) for n in range(7)]
+    named = [photo.Photo.mode_name(*choice[1:]) for choice in photo.CHOICES]
     assert named == ['Photo', 'Photo', 'Portrait', 'Photo', 'Macro', 'HDR', 'Pro'], named
-    for side, name, place in (True, 'Photo', 1), (False, 'Photo', 0), (True, 'Portrait', 2):
+    app.modes = lambda: photo.Photo.modes(app)
+    assert app.modes() == ['Portrait', 'Photo', 'Macro', 'HDR', 'Pro'] and photo.Photo.in_row(app) == ['HDR', 'Photo']
+    app.video = True
+    assert app.modes()[:3] == ['Portrait', 'Photo', 'Video'] and photo.Photo.in_row(app) == ['HDR', 'Video', 'Photo']
+    for side, name, place in (True, 'Photo', 1), (False, 'Photo', 0), (True, 'Portrait', 2), (False, 'Macro', 4), (True, 'HDR', 5):
         app.lens.set_selected(6)
         app.options['selfie'] = side
         row.set('Pro')
@@ -288,6 +354,81 @@ with tempfile.TemporaryDirectory() as work:
         app.first = first
         assert photo.Photo.first_choice(app) == place, (keep, last, full, first, photo.Photo.first_choice(app))
     photo.CHOICES = choices
+
+    # A list whose rows a finger moves, and what it does to the two that have one
+    made = []
+    window = photo.finder.Order(None, 'Order', 'abcde', made.append)
+    window.present()
+    wait(lambda: window.rows.get_height() >= 5 * 36)
+    step = window.rows.get_height() / 5
+    written = lambda: ''.join(row.get_label() for row in window.rows)
+    for start, *way, after in (.5, 1.2, 2.5, 'bcade'), (4.5, 3.4, -2, 'ebcad'), (1.5, 99, 'ecadb'), (2.5, 2.9, 'ecadb'):
+        window.grab(start * step)
+        assert [row.has_css_class('held') for row in window.rows].index(True) == int(start)
+        for y in way:
+            window.move(y * step)
+        window.grab(None)
+        window.move(0)      # without a finger
+        assert ''.join(window.names) == written() == after and not any(row.has_css_class('held') for row in window.rows), (written(), after)
+    window.destroy()
+
+    before, photo.filters.OWN = photo.filters.OWN, work / 'ordered'
+    photo.filters.OWN.mkdir()
+    for name in 'Sea', 'Filter 1', 'Filter 2':
+        (photo.filters.OWN / f'{name}.png').touch()
+    usual = photo.filters.names()
+    assert usual[-3:] == ['Sea', 'Filter 1', 'Filter 2']
+    photo.filters.arrange(['Filter 2', *usual[:-2]])
+    assert photo.filters.names() == ['Filter 2', *usual[:-1]], photo.filters.names()       # one it does not know comes last
+    changed = []
+    app = SimpleNamespace(filter_names=[None, *photo.filters.names()], options=dict(filter='Sea'), window=None, menu=Gtk.Label(),
+                          filter=Gtk.DropDown.new_from_strings(['None', *photo.filters.names()]), choose_filter=lambda *_: changed.append(1), video=None,
+                          new_filter=Gtk.Button(sensitive=False), keep_order=lambda names: photo.Photo.keep_order(app, names))
+    same = app.filter_names
+    popover = Gtk.Popover(child=app.menu)
+    app.filter.set_selected(same.index('Sea'))
+    app.filter.connect('notify::selected', app.choose_filter)
+    asked, photo.finder.Order = photo.finder.Order, lambda parent, title, names, done, note='': SimpleNamespace(present=lambda: done(names[::-1]))
+    listed = list(same)
+    photo.Photo.order_filters(app)
+    assert same == listed           # not while one is being made
+    app.new_filter.set_sensitive(True)
+    full, photo.filters.OWN = photo.filters.OWN, photo.filters.OWN / 'Sea.png/none'
+    photo.Photo.order_filters(app)
+    assert same == listed and app.notice.startswith('Order not kept: '), app.notice
+    photo.filters.OWN = full
+    photo.Photo.order_filters(app)
+    assert photo.filters.names() == same[1:] and same[1] == 'Filter 1' and not changed, same
+    order = (full / 'order').read_bytes()
+    (full / 'order').write_bytes(order + b'\n\xc4')        # damaged
+    assert sorted(photo.filters.names()) == sorted(same[1:])
+    (full / 'order').write_bytes(order)
+    assert app.filter.get_selected_item().get_string() == 'Sea' and same is app.filter_names
+    app.options['row'], app.keep_options, app.mode_bar = ['Photo'], app.options.update, SimpleNamespace(fill=made.append)
+    app.in_row, app.modes = lambda: app.options['row'], lambda: ['Portrait', 'Photo', 'Night']
+    photo.Photo.order_modes(app)
+    assert app.options['row'] == made[-1] == ['Night', 'Portrait'], app.options['row']
+    app.modes = lambda: ['Portrait', 'Photo', 'Video', 'Night']     # Video's only key
+    assert photo.Photo.in_row(app) == ['Night', 'Portrait', 'Video']
+    app.options['row'] = ['Video', 'Photo', 'gone', 'Photo']
+    assert photo.Photo.in_row(app) == ['Video', 'Photo']
+
+    # Two of them, as above the lock screen: each keeps only what it changed
+    before, photo.OPTIONS = photo.OPTIONS, work / 'options/two.json'
+    one, two = (SimpleNamespace(options=dict(shape='3:4', grid=False, timer=0), sound=True) for _ in range(2))
+    def kept_by(app, **changed):
+        photo.Photo.keep_options(app, changed)
+        return photo.kept_before()
+    assert kept_by(one, timer=2) == dict(shape='3:4', grid=False, timer=2)
+    assert kept_by(two, grid=True) == dict(shape='3:4', grid=True, timer=2) == kept_by(one, timer=2)
+    ends = [threading.Thread(target=lambda app, name: [kept_by(app, **{name: n}) for n in range(200)], args=(app, name)) for app, name in ((one, 'a'), (two, 'b'))]
+    [end.start() for end in ends], [end.join() for end in ends]
+    assert photo.kept_before() == dict(shape='3:4', grid=True, timer=2, a=199, b=199), photo.kept_before()
+    photo.OPTIONS.write_text('{"shape": "round", "grid')
+    one.sound = False       # as after a start with that
+    assert kept_by(one, grid=True) == one.options
+    photo.OPTIONS = before
+    photo.finder.Order, photo.filters.OWN = asked, before
 
     # A tip comes once, the one for the selfie angle after the fifth and the tenth photo, until the angle is kept
     app = SimpleNamespace(options=dict(told={}, kept=[]), notice=None, camera='front', selfies=0, shot=1, newest=0, scanning=None, session=None,
@@ -355,7 +496,7 @@ left, top, right, bottom = box(10, .5, 90)
 assert 60 < bottom - top < 90 and 45 < right - left < 56
 
 # The keys at the top show the setting and go on to the next one; a setting that does not count has no key
-app = SimpleNamespace(lens=Gtk.DropDown.new_from_strings([label for label, *_ in photo.CHOICES]), options=dict(flash=1, timer=0, shape='3:4'), by_hand=lambda: (None, None))
+app = SimpleNamespace(lens=Gtk.DropDown.new_from_strings([label for label, *_ in photo.CHOICES]), options=dict(flash=1, timer=0, shape='3:4'), weak=None, by_hand=lambda: (None, None))
 for name in 'lights_up', 'flashes', 'advance':
     setattr(app, name, getattr(photo.Photo, name).__get__(app))
 app.option_keys = {(name, value): SimpleNamespace(set_active=lambda _, name=name, value=value: app.options.update({name: value}))
@@ -375,6 +516,42 @@ for place, steps in {('main', 'photo'): ('Auto', 'On', 'Off', 'Auto'), ('macro',
         assert at_the_top('flash', place) == step, (place, step, at_the_top('flash', place))
         app.fast['flash'][0].emit('clicked')
     app.options['flash'] = 1
+# A low or cold battery leaves no flash, and says so once
+app.warned, app.notice, app.mode, app.camera, app.capture_mode, photo.BATTERY = None, None, 'idle', 'main', 'photo', Path(own.name) / 'battery'
+app.poor, app.lamp, app.status = {}, False, Gtk.Label()
+app.lamp_key = SimpleNamespace(set_active=lambda on: setattr(app, 'lamp', on))
+photo.Photo.spare(app)
+assert app.weak is None
+photo.BATTERY.mkdir()
+LOW, COLD = 'Battery too low to use flash', 'Phone too cold to use flash'
+
+
+def battery(**now):
+    for name, value in now.items():
+        (photo.BATTERY / name).write_text(value)
+    return photo.Photo.spare(app) and app.weak, app.notice
+
+
+assert battery(capacity='16\n', temp='250\n') == (None, None)
+assert battery(capacity='15\n') == (LOW, None) and at_the_top('flash', ('main', 'photo')) is None and not photo.Photo.flash(app)       # the camera still opens: not yet told
+app.mode, app.options['flash'] = 'preview', 0
+assert battery() == (LOW, None)
+app.options['flash'], app.camera = 1, 'wide'        # no flash there anyway
+assert battery() == (LOW, None)
+app.camera = 'main'
+assert photo.Photo.spare(app, False) and app.notice is None     # before a photo: that one's own words come now
+assert battery() == (LOW, LOW)
+app.notice = 'Saved'
+assert battery(capacity='14\n') == (LOW, 'Saved')        # once
+app.notice = LOW
+assert battery(capacity='16\n') == (None, None) and at_the_top('flash', ('main', 'photo')) == 'Auto' and photo.Photo.flash(app) == 1
+assert battery(temp='-50\n') == (COLD, COLD)
+assert battery(temp='?', capacity='15\n') == (LOW, LOW) and battery(capacity='90\n') == (COLD, COLD)       # one of them cannot be read: what was known counts
+assert battery(temp='-49\n') == (None, None)
+app.poor, app.lamp, app.mode = {}, True, 'processing'      # in a clip
+(photo.BATTERY / 'temp').unlink()
+assert battery(capacity='15\n') == (LOW, None) and not app.lamp and app.status.get_text() == LOW
+app.weak, app.notice, app.mode = None, None, 'idle'
 assert at_the_top('flash', ('main', 'night')) is None and at_the_top('timer', ('main', 'night')) == 'Off'
 for name, values in ('timer', [f'{value} s' if value else 'Off' for value in photo.TIMERS]), ('shape', list(photo.photo_session.SHAPES)):
     first = values.index(at_the_top(name, ('main', 'photo')))

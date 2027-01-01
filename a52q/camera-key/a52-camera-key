@@ -2,15 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 Opens A52 Photo when the power key is pressed twice, as the stock phone does. Phosh takes the same presses as off and on, or as on and
-off, so this puts the screen on afterwards. It never unlocks: on a locked phone the camera waits behind the lock screen.
+off, so this puts the screen on afterwards. It never unlocks: on a locked phone the camera opens above the lock screen and shows only
+what was taken since then.
 """
 import glob
+from pathlib import Path
 import struct
 import subprocess
 import time
 
 WITHIN = .3     # seconds between the presses, Android's CAMERA_POWER_DOUBLE_TAP_MAX_TIME_MS
 POWER = 116
+APP = Path.home() / '.local/lib/a52-photo-ui'
 EVENT = struct.Struct('@llHHi')
 WAKE = ('call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver SetActive b false',
         'set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.gnome.Mutter.DisplayConfig PowerSaveMode i 0')
@@ -34,12 +37,20 @@ def twice(events):
 def main():
     device, = [f'/dev/input/{path.split("/")[4]}' for path in glob.glob('/sys/class/input/event*/device/name')
                if open(path).read() == 'pm8941_pwrkey\n']
+    before = None
     with open(device, 'rb', 0) as keys:
         for _ in twice(EVENT.unpack(keys.read(EVENT.size)) for _ in iter(int, 1)):
             time.sleep(.3)      # Phosh acts on the same key
             for step in WAKE:       # from a dark screen the first one alone leaves it dark
                 subprocess.run(['busctl', '--user', *step.split()], stdout=subprocess.DEVNULL, timeout=5)
-            subprocess.Popen(['gtk-launch', 'org.a52q.Photo']).wait(20)
+            if before:      # it closed when the screen went dark, and gives the camera back
+                before.wait(10)
+            locked = subprocess.run(['loginctl', 'show-session', 'auto', '-p', 'LockedHint', '--value'], stdout=subprocess.PIPE, timeout=5).stdout == b'yes\n'
+            if locked and (APP / 'locked.py').is_file():
+                before = subprocess.Popen([APP / 'a52_photo.py', 'locked'])
+            else:
+                before = None
+                subprocess.Popen(['gtk-launch', 'org.a52q.Photo']).wait(20)
 
 
 if __name__ == '__main__':
