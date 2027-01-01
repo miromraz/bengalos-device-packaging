@@ -72,6 +72,7 @@ class Buttons(unittest.TestCase):
         app.stop.set.assert_not_called()
         self.assertTrue(ui.Photo.close(app))
         app.stop.set.assert_called_once()
+        app.newest, app.go_on = 0, lambda: ui.Photo.go_on(app)
         ui.Photo.saved(app, Path('folder/test.jpg'))
         app.review.saved.assert_called_once()
         self.assertEqual(app.mode, 'stop')
@@ -157,11 +158,32 @@ class Buttons(unittest.TestCase):
         app.session.hold.assert_called_once()
         app.session.release.assert_called_once()
 
+    def test_next_photo(self):
+        """The next photo can start while the last one is merged. The small picture shows the newest, whichever is ready first."""
+        import a52_photo as ui
+
+        app = Mock(mode='preview', shot=3, newest=0, closing=False, scanning=None)        # 1 and 2 are in the works
+        ui.Photo.saved(app, Path('folder/2.jpg'), 2)
+        ui.Photo.saved(app, Path('folder/1.jpg'), 1, 'Saved without HDR')
+        app.review.saved.assert_called_once_with(Path('folder/2.jpg'))
+        self.assertEqual((app.notice, app.mode), ('Saved without HDR', 'preview'))
+        app.go_on.assert_not_called()
+
+        app = Mock(mode='processing', shot=1, options=dict(floating=False, group=False), scanning=None, pulled=False, scenes=None, pages=None, palm=None, voice=None, codes=None, frame=None)
+        app.go_on, app.session.details = lambda: ui.Photo.go_on(app), {}
+        app.session.proceed.return_value = False
+        ui.Photo.display(app)
+        self.assertEqual((app.mode, app.shot), ('processing', 1))
+        app.session.proceed.return_value = True
+        ui.Photo.display(app)
+        self.assertEqual((app.mode, app.shot), ('preview', 2))
+
     def test_interrupted(self):
         """What was ordered is finished when the window goes or the camera fails, and nothing else stays behind."""
         import a52_photo as ui
 
-        app = Mock(mode='processing', shot=2, closing=False, scanning=None)
+        app = Mock(mode='processing', shot=2, newest=0, closing=False, scanning=None)
+        app.go_on = lambda: ui.Photo.go_on(app)
         ui.Photo.saved(app, Path('folder/old.mp4'), 1)      # a clip from before this photo
         app.review.saved.assert_called_once()
         self.assertEqual(app.mode, 'processing')

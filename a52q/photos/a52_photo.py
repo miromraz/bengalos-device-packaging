@@ -266,7 +266,7 @@ class Photo(Gtk.Application):
             self.used = None, 0
         self.pages = scan.Reader(lambda corners: GLib.idle_add(self.show_page, corners)) if SESSION and (scan.ROOT / 'h/docscan').is_file() else None
         self.gif = None         # a GIF or a Quick take that is being made
-        self.shot = 0           # the number of the last capture
+        self.shot = self.newest = 0     # the numbers of the last capture and of the one that the small picture shows
         self.locked = False     # a Quick take goes on without the finger
         self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if SESSION and (scene.ROOT / 'h/hand').is_file() else None
         self.voice = voice.Voice(lambda: GLib.idle_add(self.told)) if SESSION and (voice.ROOT / 'h/voice').is_file() else None
@@ -1314,6 +1314,7 @@ class Photo(Gtk.Application):
                     output = output.with_suffix('.heic')
                 if self.scanning:       # hidden until it is straightened
                     output = output.with_name('.' + destination('scan', None).name)
+                self.session.shot = self.shot + 1
                 accepted = self.session.press(output, self.capture_tone)
             except OSError:
                 accepted = False
@@ -1336,31 +1337,32 @@ class Photo(Gtk.Application):
             self.shoot()
         return False
 
-    def saved(self, output, shot=None):
-        if shot not in (None, self.shot):       # a clip was finished in the background, and by now the camera does something else
-            if output:
-                self.review.saved(output)
-            self.notice = 'Saved in ' + output.parent.name if output else 'Could not save the clip. Check the free space.'
-            return
+    def go_on(self):
         self.light(False)
         self.release(True)
         self.review.set_sensitive(True)
-        corners, self.scanning = self.scanning, None
-        if output and corners:
-            self.editor.open(output, scan.turned(corners, self.session.details['turn']))
-        elif output:
-            self.review.saved(output)
-        self.notice = ('Saved in ' + output.parent.name if output else
-                       'Could not save. Check the light and free space.')
-        if output and getattr(self.session, 'note', None):
-            self.notice = self.session.note
-        if output and getattr(self.session, 'plain', False):
-            self.notice = f'Saved without blur, no {self.session.missing} found'
         if self.mode == 'processing':
             self.mode = 'preview'
             self.controls(True)
             self.shutter.set_label(self.ready_label())
             self.status.set_text(self.notice)
+
+    def saved(self, output, shot=None, note=None):
+        late = shot not in (None, self.shot)        # finished in the background, and by now the camera does something else
+        corners, self.scanning = (None, self.scanning) if late else (self.scanning, None)
+        if output and corners:
+            self.editor.open(output, scan.turned(corners, self.session.details['turn']))
+        elif output and (shot or self.shot) >= self.newest:       # a small one can be ready before the one in front of it
+            self.newest = shot or self.shot
+            self.review.saved(output)
+        self.notice = ('Saved in ' + output.parent.name if output else
+                       'Could not save. Check the light and free space.')
+        if output and (note or not late and getattr(self.session, 'note', None)):
+            self.notice = note or self.session.note
+        if output and not late and getattr(self.session, 'plain', False):
+            self.notice = f'Saved without blur, no {self.session.missing} found'
+        if not late:
+            self.go_on()
 
     def open_preview(self):
         self.sweep = None
@@ -1378,7 +1380,7 @@ class Photo(Gtk.Application):
         self.counted = self.flower = self.latched = self.locking = False
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
-            self.session = kind(lambda output: GLib.idle_add(self.saved, output))
+            self.session = kind(lambda output, *more: GLib.idle_add(self.saved, output, *more))
             if self.palm and self.camera == 'front':
                 self.session.watch = self.palm.look_rgb
             self.strength()
@@ -1386,7 +1388,7 @@ class Photo(Gtk.Application):
         elif SESSION and self.capture_mode != 'panorama':
             # Food is a usual photo with an effect.
             self.session = photo_session.Session(self.camera, 'photo' if self.capture_mode == 'food' else self.capture_mode, self.manual,
-                                                 lambda output: GLib.idle_add(self.saved, output))
+                                                 lambda output, *more: GLib.idle_add(self.saved, output, *more))
             self.session.zoom = self.zoom_bar.zoom
             self.dish.middle, self.dish.size = (.5, .5), self.dish.SIZES[1]
             self.shape()
@@ -1647,6 +1649,10 @@ class Photo(Gtk.Application):
                     self.shutter.set_label(str((self.gif or self.session).count))
                     if self.gif and self.gif.over:
                         self.end_hold()
+                elif not self.scanning and getattr(self.session, 'proceed', bool)():
+                    self.shot += 1
+                    self.notice = 'Saving…'
+                    self.go_on()
                 return True
             if self.mode == 'sweep' and STITCHER:
                 self.status.set_text(self.sweep.hint)
