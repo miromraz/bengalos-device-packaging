@@ -872,10 +872,20 @@ def alive():
         yield
     assert app.mode == 'idle' and ticks[0] > 15, f'{app.mode}, {ticks[0]} updates in 3 s'
     yield from running(front(True))
+    stop = app.stop
+    front(False)        # as when a menu opens
+    front(True)
+    since = time.monotonic()
+    while time.monotonic() - since < 1:
+        assert app.mode == 'preview' and app.stop is stop and not stop.is_set(), 'the camera restarts'
+        yield
     front(False)
-    assert app.mode == 'stop'
+    while app.mode != 'stop':
+        yield
     yield from running(front(True))
     front(False)
+    while app.mode != 'stop':
+        yield
     while app.mode != 'idle':
         yield
     since = time.monotonic()
@@ -914,6 +924,7 @@ def drive():
         if not started[1]:
             started[1] = True
             upright()
+            app.shutter.connect('notify::sensitive', lambda *_: app.pulled and results.append(print('FAIL the shutter button loses the finger', flush=True)))
         if shot and pages and len(results) < 2 and app.editor.get_visible():
             if app.editor.sheet and app.editor.keys[0].get_sensitive():
                 if 'reads' not in base:

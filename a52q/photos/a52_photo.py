@@ -844,8 +844,8 @@ class Photo(Gtk.Application):
         return self.window.is_active() and not self.window.get_surface().get_state() & (Gdk.ToplevelState.SUSPENDED | Gdk.ToplevelState.MINIMIZED)
 
     def focus(self, *_):
-        if not self.seen():
-            self.hidden()
+        if not self.seen():     # a menu takes the focus away for an instant as it opens
+            GLib.timeout_add(300, lambda: not self.seen() and self.hidden())
         elif self.mode == 'idle' and not self.closing:      # as on stock: live whenever the app is in front
             self.open_preview()
 
@@ -860,8 +860,8 @@ class Photo(Gtk.Application):
         self.hidden()
         return True
 
-    def controls(self, enabled):
-        self.shutter.set_sensitive(enabled)
+    def controls(self, enabled, held=False):
+        self.shutter.set_sensitive(enabled or held)     # GTK takes the finger off a button that goes off, even for an instant
         self.lens.set_sensitive(enabled)
         self.panel.set_sensitive(enabled)
         if self.peaking:
@@ -1120,8 +1120,7 @@ class Photo(Gtk.Application):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
             self.pulled = True
             self.mode = 'processing'
-            self.controls(False)
-            self.shutter.set_sensitive(True)        # else the finger is lost
+            self.controls(False, held=True)
             self.review.set_sensitive(False)
             self.status.set_text('Making a GIF until you let go' if moving else 'Taking photos until you let go')
 
@@ -1140,8 +1139,7 @@ class Photo(Gtk.Application):
         self.gif = clip.Clip(videos() / name, self.finder.size, *self.upright(),
                              ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [])
         self.pulled, self.locked, self.mode = True, False, 'processing'
-        self.controls(False)
-        self.shutter.set_sensitive(True)
+        self.controls(False, held=True)
         self.review.set_sensitive(False)
         self.status.set_text('Recording until you let go · Push up to go on without the finger')
 
@@ -1156,7 +1154,8 @@ class Photo(Gtk.Application):
             self.end_hold()
 
     def end_hold(self):
-        if self.pulled:
+        pulled, self.pulled, self.locked = self.pulled, False, False    # first, as the button goes off and lets go once more
+        if pulled:
             if self.gif:
                 moving, self.gif = self.gif, None
                 threading.Thread(target=lambda: GLib.idle_add(self.saved, moving.finish())).start()
@@ -1165,7 +1164,6 @@ class Photo(Gtk.Application):
             if self.mode == 'processing':
                 self.shutter.set_sensitive(False)
                 self.shutter.set_label('Saving…')
-        self.pulled = self.locked = False
 
     def halt(self, mode, text):
         self.cancel()
