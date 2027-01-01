@@ -68,6 +68,13 @@ for text, want in (('https://example.org/a52?x=1', ('example.org/a52', 'https://
                    ('two\nlines', ('two lines', None, 'two\nlines')), ('https://[bad', ('https://[bad', None, 'https://[bad'))):
     assert qr.meaning(text) == want, (text, qr.meaning(text))
 
+card = 'BEGIN:VCARD\r\nFN:John Doe\r\nTEL:+1 555-0100\r\nEMAIL:a@example.org\r\nEND:VCARD'
+assert qr.more(card) == [('Add to contacts', card), ('Call', 'tel:+15550100'), ('Message', 'sms:+15550100'), ('Email', 'mailto:a@example.org')]
+assert qr.more('MECARD:N:Doe,John;EMAIL:a@example.org;;') == [
+    ('Add to contacts', 'BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;John\r\nFN:John Doe\r\nEMAIL:a@example.org\r\nEND:VCARD\r\n'), ('Email', 'mailto:a@example.org')]
+assert qr.more('two\nwords & more') == [('Search the web', 'https://duckduckgo.com/?q=two%0Awords%20%26%20more')]
+assert not qr.more('https://example.org') and not qr.more('tel:5550100')
+
 with tempfile.TemporaryDirectory() as folder:       # a saved picture, the code small in a large one
     for size, big in ((6, (1440, 1080)), (4, (4000, 3000))):
         picture = Path(folder) / 'code.png'

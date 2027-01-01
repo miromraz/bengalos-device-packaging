@@ -575,8 +575,9 @@ home = Path(own.name)
 (home / 'taker').write_text(f'#!/bin/sh\nprintf %s "$1" > {home}/part; mv {home}/part {home}/got\n')
 (home / 'taker').chmod(0o700)
 (home / 'applications/taker.desktop').write_text(f'[Desktop Entry]\nType=Application\nName=Taker\nExec={home}/taker %u\n')
-(home / 'mimeapps.list').write_text('[Default Applications]\n' + ''.join(f'{kind}=taker.desktop\n' for kind in ('x-scheme-handler/sms', 'x-scheme-handler/wifi', 'text/calendar')))
-app = SimpleNamespace(code=Gtk.Label(), visit=Gtk.Button(), code_bar=Gtk.Box(), window=Gtk.Window(), used=('', 0))
+(home / 'mimeapps.list').write_text('[Default Applications]\n' + ''.join(f'{kind}=taker.desktop\n' for kind in ('x-scheme-handler/sms', 'x-scheme-handler/wifi', 'text/calendar', 'text/vcard')))
+app = SimpleNamespace(code=Gtk.Label(), visit=Gtk.Button(), code_bar=Gtk.Box(), window=Gtk.Window(), used=('', 0),
+                      code_more=Gtk.ToggleButton(), code_rest=Gtk.Box(), use_code=lambda *args: photo.Photo.use_code(app, *args))
 for text, label, want in (('smsto:5550100:a b', 'Message', 'sms:5550100?body=a%20b'), ('WIFI:S:My Net;P:x;;', 'Connect', 'WIFI:S:My Net;P:x;;'),
                           ('BEGIN:VEVENT\nSUMMARY:x\nDTSTART:20270105\nEND:VEVENT', 'Add', str(home / 'a52-event.ics')), ('words', None, None)):
     photo.Photo.tell_code(app, text)
@@ -587,6 +588,15 @@ for text, label, want in (('smsto:5550100:a b', 'Message', 'sms:5550100?body=a%2
         wait((home / 'got').exists)
         assert (home / 'got').read_text().removeprefix('file://') == want, ((home / 'got').read_text(), want)
         (home / 'got').unlink()
+assert app.code_more.get_visible() and app.code_rest.get_first_child().get_child().get_child().get_text() == 'words'      # the whole text
+photo.Photo.tell_code(app, 'BEGIN:VCARD\nFN:John Doe\nTEL:5550100\nEND:VCARD')
+keys = {key.get_label(): key for key in app.code_rest}
+assert app.code_more.get_visible() and {'Add to contacts', 'Message'} <= set(keys) <= {'Add to contacts', 'Message', 'Call'}, set(keys)
+for label, want in ('Message', 'sms:5550100'), ('Add to contacts', str(home / 'a52-contact.vcf')):
+    keys[label].emit('clicked')
+    wait((home / 'got').exists)
+    assert (home / 'got').read_text().removeprefix('file://') == want
+    (home / 'got').unlink()
 photo.Photo.tell_code(app, 'mailto:a@example.org')
 assert app.visit.get_visible() == bool(Gio.AppInfo.get_default_for_uri_scheme('mailto'))
 assert (home / 'a52-event.ics').read_text().count('\n') == 8

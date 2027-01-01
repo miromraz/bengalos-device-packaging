@@ -997,12 +997,11 @@ def drive():
                 base['off'], base['asked'] = off(app.editor.sheet.corners), time.monotonic()
                 assert base['off'] < .02, app.editor.sheet.corners
                 if not results and app.editor.reader.get_visible() and 'words' not in base:
-                    if not app.editor.page.get_visible():
+                    if not app.editor.words:
                         base['reads'] = time.monotonic()
                         app.editor.keys[2].emit('clicked')
                         return True
-                    text = app.editor.words.get_buffer()
-                    base['words'] = text.get_text(*text.get_bounds(), False)
+                    base['words'] = app.editor.words.text()
                     base['reads'] = time.monotonic() - base['reads']
                     app.editor.keys[2].emit('clicked')
                     assert app.editor.text.get_text() == 'Text copied'
@@ -1434,7 +1433,8 @@ def drive():
             if codes and not results and not app.used[1]:
                 assert app.code_bar.get_visible() and app.visit.get_visible() and app.code.get_text() == 'example.org/a52', \
                     (app.code_bar.get_visible(), app.visit.get_visible(), app.code.get_text(), vars(app.codes), len(code))
-                app.code_bar.get_last_child().emit('clicked')
+                assert not app.code_more.get_visible()
+                app.visit.get_next_sibling().emit('clicked')
                 assert app.window.get_clipboard().is_local() and app.content == app.link == 'https://example.org/a52'
                 hold[0] = time.monotonic()
                 return True

@@ -33,11 +33,12 @@ READER = '''
 import struct, sys
 w, h = struct.unpack('<2i', sys.stdin.buffer.read(8))
 assert len(sys.stdin.buffer.read()) == w * h * 3
-sys.stdout.buffer.write(f'{w} x {h}\\nStraße\\n'.encode())
+assert sys.argv[1:] == ['places']
+sys.stdout.buffer.write('10,20,60,40,One,\\t70,20,120,40,zwei\\n10,50,90,70,Straße\\n\\n10,100,60,120,End\\n'.encode())
 '''
 # As the real box: it may not end with the thread that asked first.
-beauty.sandbox = lambda root, program: [*(['bwrap', '--die-with-parent', '--dev-bind', '/', '/'] if shutil.which('bwrap') else []),
-                                        sys.executable, '-c', READER if program == '/h/ocr' else PROGRAM]
+beauty.sandbox = lambda root, program, *more: [*(['bwrap', '--die-with-parent', '--dev-bind', '/', '/'] if shutil.which('bwrap') else []),
+                                        sys.executable, '-c', READER if program == '/h/ocr' else PROGRAM, *more]
 
 
 def near(one, other):
@@ -107,11 +108,36 @@ def test_photo():
                 read.append(editor.keys[2].get_label())
                 editor.keys[2].emit('clicked')
                 return True
-            text = editor.words.get_buffer()
-            assert read == ['Extract text'] and editor.page.get_visible() and not editor.view.get_visible(), 'no text'
-            assert text.get_text(*text.get_bounds(), False) == '180 x 240\nStraße' and editor.keys[2].get_label() == 'Copy text'
+            words, key = editor.words, editor.keys[2]
+            faults, hook = [], sys.excepthook
+            sys.excepthook = lambda *what: faults.append(what)        # GTK would only print them
+            for picture in editor.sheet, words:
+                picture.snapshot(scan.Gtk.Snapshot(), 60, 80)
+            sys.excepthook = hook
+            assert not faults, faults
+            assert read == ['Extract text'] and editor.view.get_paintable() == words and words.size == (180, 240), 'no text'
+            assert words.text() == 'One, zwei\nStraße\n\nEnd' and key.get_label() == 'Copy all'
+            editor.place = lambda x, y: (x, y)          # the test has no window
+            editor.grab(None, 90 / 180, 30 / 240)
+            assert words.text() == 'zwei' and key.get_label() == 'Copy'
+            editor.drag(None, -.3, .15)
+            assert words.text() == 'zwei\nStraße'
+            editor.grab(None, 90 / 180, 30 / 240)       # the first word moves on, the last one stays
+            editor.drag(None, -.3, 0)
+            assert words.text() == 'One, zwei\nStraße'
+            pixel = words.at(.5, .5)
+            words.zoom(2, pixel, .4, .5)
+            assert near([words.at(.4, .5)], [pixel]) and words.near(.4, .5, .01) is None and words.text() == 'One, zwei\nStraße'
+            words.zoom(99, (0, 0), .5, .5)
+            assert words.scale == words.MOST and words.at(0, 0) == (0, 0)
+            words.zoom(.5, pixel, .5, .5)
+            assert words.scale == 1 and words.at(1, 1) == (180, 240)
+            editor.grab(None, .9, .9)
+            editor.drag(None, .01, 0)
+            assert words.chosen is None and key.get_label() == 'Copy all', 'beside the text'
+            del editor.place
             editor.cancel()
-            assert editor.view.get_visible() and not editor.page.get_visible() and editor.get_visible(), 'not back at the page'
+            assert editor.view.get_paintable() == editor.sheet and not editor.words and editor.get_visible(), 'not back at the page'
             editor.save()
             return False
 

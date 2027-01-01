@@ -29,6 +29,7 @@ FOUND, MISSED = .3, 1          # seconds until the next look, which keeps a fast
 SIDE = 1440                             # enough of a photo to see its page and corners
 STILL, STEADY = 2, 20           # seconds and pixels: how long the page has to stay in place to be scanned by itself
 HINT = 'Drag the corners to adjust the scan area'
+TOUCH = 'Touch a word, or drag over several'
 WHOLE = [(.05, .05), (.95, .05), (.95, .95), (.05, .95)]
 
 
@@ -106,12 +107,10 @@ class Steady:
         return True
 
 
-class Sheet(GObject.Object, Gdk.Paintable):
-    """The photo with the corners of the page"""
-
-    def __init__(self, picture, corners):
+class Shown(GObject.Object, Gdk.Paintable):
+    def __init__(self, picture):
         super().__init__()
-        self.corners, self.size = list(corners), (picture.get_width(), picture.get_height())
+        self.size = picture.get_width(), picture.get_height()
         self.texture = Gdk.MemoryTexture.new(*self.size, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(rgb(picture)), self.size[0] * 3)
 
     def do_get_intrinsic_width(self):
@@ -123,7 +122,18 @@ class Sheet(GObject.Object, Gdk.Paintable):
     def do_get_intrinsic_aspect_ratio(self):
         return self.size[0] / self.size[1]
 
-    def do_snapshot(self, snapshot, width, height):
+    def do_snapshot(self, *all):
+        self.draw(*all)         # a do_snapshot of their own would be one for both classes
+
+
+class Sheet(Shown):
+    """The photo with the corners of the page"""
+
+    def __init__(self, picture, corners):
+        super().__init__(picture)
+        self.corners = list(corners)
+
+    def draw(self, snapshot, width, height):
         snapshot.append_texture(self.texture, Graphene.Rect().init(0, 0, width, height))
         finder.outline(snapshot, self.corners, width, height)
         colour = Gdk.RGBA()
@@ -132,6 +142,72 @@ class Sheet(GObject.Object, Gdk.Paintable):
             mark = Gsk.RoundedRect()
             mark.init_from_rect(Graphene.Rect().init(x * width - 14, y * height - 14, 28, 28), 14)
             snapshot.append_border(mark, [4] * 4, [colour] * 4)
+
+
+class Words(Shown):
+    """
+    The page with its text, as on stock: darker but for the words, and the chosen ones are blue.
+    words: from words_of(). Places are 0 to 1 in the view, which shows more than the page's middle only without a pinch.
+    """
+    MOST = 8        # times larger
+
+    def __init__(self, picture, words):
+        super().__init__(picture)
+        self.words, self.chosen, self.scale, self.corner = words, None, 1, (0, 0)
+
+    def at(self, x, y):
+        """The pixel of the page there"""
+        return tuple((edge + place / self.scale) * size for edge, place, size in zip(self.corner, (x, y), self.size))
+
+    def near(self, x, y, reach=math.inf):
+        """The number of the next word, if it is not farther than so much of the view's width"""
+        x, y = self.at(x, y)
+
+        def away(n):
+            left, top, right, bottom = self.words[n][:4]
+            return math.hypot(max(left - x, 0, x - right), max(top - y, 0, y - bottom))
+        n = min(range(len(self.words)), key=away)
+        return n if away(n) <= reach * self.size[0] / self.scale else None
+
+    def choose(self, one=None, other=None):
+        self.chosen = None if one is None else (min(one, other), max(one, other))
+        self.invalidate_contents()
+
+    def zoom(self, scale, pixel, x, y):
+        """So much larger, with this pixel there"""
+        self.scale = min(max(scale, 1), self.MOST)
+        self.corner = tuple(min(max(at / size - place / self.scale, 0), 1 - 1 / self.scale)
+                            for at, size, place in zip(pixel, self.size, (x, y)))
+        self.invalidate_contents()
+
+    def text(self):
+        """The chosen words, or all"""
+        first, last = self.chosen or (0, len(self.words))
+        return ''.join(gap + word for *_, gap, word in self.words[first:last + 1]).strip()
+
+    def draw(self, snapshot, width, height):
+        view, dark, blue = Graphene.Rect().init(0, 0, width, height), Gdk.RGBA(0, 0, 0, .25), Gdk.RGBA()
+        blue.parse('#387aff66')
+        across, down = (side * self.scale / size for side, size in zip((width, height), self.size))
+        left, top = self.corner[0] * self.size[0], self.corner[1] * self.size[1]
+        places = [Graphene.Rect().init((l - left) * across - 2, (t - top) * down - 2, (r - l) * across + 4, (b - t) * down + 4)
+                  for l, t, r, b, *_ in self.words]
+        snapshot.push_clip(view)
+        snapshot.append_scaled_texture(self.texture, Gsk.ScalingFilter.TRILINEAR,
+                                       Graphene.Rect().init(-left * across, -top * down, self.size[0] * across, self.size[1] * down))
+        snapshot.push_mask(Gsk.MaskMode.INVERTED_ALPHA)
+        for place in places:
+            snapshot.append_color(Gdk.RGBA(0, 0, 0, 1), place)
+        snapshot.pop()
+        snapshot.append_color(dark, view)
+        snapshot.pop()
+        first, last = self.chosen or (0, -1)
+        for n in range(first, last + 1):
+            if n < last and self.words[n + 1][4] == ' ':        # up to the next word
+                x, y = places[n].get_x(), places[n].get_y()
+                places[n].init(x, y, max(places[n + 1].get_x() - x, 0), places[n].get_height())
+            snapshot.append_color(blue, places[n])
+        snapshot.pop()
 
 
 class Editor(Gtk.Box):
@@ -147,10 +223,12 @@ class Editor(Gtk.Box):
         drag = Gtk.GestureDrag()
         drag.connect('drag-begin', self.grab)
         drag.connect('drag-update', self.drag)
-        self.view.add_controller(drag)
-        self.words = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                                  top_margin=12, bottom_margin=12, left_margin=12, right_margin=12)
-        self.page = Gtk.ScrolledWindow(child=self.words, vexpand=True, visible=False)
+        pinch = Gtk.GestureZoom()
+        pinch.connect('begin', lambda *_: self.pinch(drag, pinch))
+        pinch.connect('scale-changed', lambda *_: self.larger(pinch))
+        for gesture in drag, pinch:
+            self.view.add_controller(gesture)
+        self.words = None
         self.text = Gtk.Label(label=HINT)
         self.reader = Gtk.Button(label='Extract text', halign=Gtk.Align.CENTER, visible=(ROOT / 'h/ocr').is_file())
         self.reader.set_size_request(140, 48)
@@ -165,31 +243,58 @@ class Editor(Gtk.Box):
             self.keys.append(key)
         self.keys[-1].add_css_class('suggested-action')
         self.keys.append(self.reader)
-        for widget in (self.view, self.page, self.text, self.reader, keys):
+        for widget in (self.view, self.text, self.reader, keys):
             self.append(widget)
 
     def place(self, x, y):
         width, height = self.view.get_width(), self.view.get_height()
-        scale = min(width / self.sheet.size[0], height / self.sheet.size[1])
-        return (x - width / 2) / scale / self.sheet.size[0] + .5, (y - height / 2) / scale / self.sheet.size[1] + .5
+        across, down = (self.words or self.sheet).size
+        scale = min(width / across, height / down)
+        return (x - width / 2) / scale / across + .5, (y - height / 2) / scale / down + .5
 
     def grab(self, _gesture, x, y):
-        if self.sheet:
+        if self.words:
+            word, self.before, self.touched = self.words.near(*self.place(x, y), .06), self.words.chosen, (x, y)
+            first, last = self.before or (None, None)
+            self.held = last if word == first else first if word == last else word       # an end moves, the other stays
+            self.choose(word, self.held)
+        elif self.sheet:
             x, y = self.place(x, y)
             self.held = min(range(4), key=lambda n: (self.sheet.corners[n][0] - x) ** 2 + (self.sheet.corners[n][1] - y) ** 2)
             self.start = self.sheet.corners[self.held]
 
     def drag(self, _gesture, x, y):
-        if self.sheet:
+        if self.words:
+            if self.held is not None:
+                self.choose(self.words.near(*self.place(self.touched[0] + x, self.touched[1] + y)), self.held)
+        elif self.sheet:
             right, below = self.place(x, y)
             left, above = self.place(0, 0)
             self.sheet.corners[self.held] = (min(max(self.start[0] + right - left, 0), 1), min(max(self.start[1] + below - above, 0), 1))
             self.sheet.invalidate_contents()
 
+    def choose(self, *words):
+        self.words.choose(*words)
+        self.reader.set_label('Copy' if self.words.chosen else 'Copy all')
+        self.text.set_text(TOUCH)
+
+    def pinch(self, drag, pinch):
+        """Two fingers on the words: what the first one chose was not meant."""
+        if self.words:
+            drag.set_state(Gtk.EventSequenceState.DENIED)
+            self.held = None
+            self.choose(*self.before or ())
+            _, x, y = pinch.get_bounding_box_center()
+            self.pinned = self.words.scale, self.words.at(*self.place(x, y))
+
+    def larger(self, pinch):
+        if self.words:
+            _, x, y = pinch.get_bounding_box_center()
+            self.words.zoom(self.pinned[0] * pinch.get_scale_delta(), self.pinned[1], *self.place(x, y))
+
     def open(self, photo, corners):
         """photo: a hidden file only for this, deleted at the end. corners: from the viewfinder, for a page that is not found again."""
         self.photo, self.sheet, self.saving = photo, None, False
-        self.view.set_paintable(None)
         self.show_words(None)
         self.set_visible(True)
         self.busy('Looking for the page…')
@@ -230,25 +335,25 @@ class Editor(Gtk.Box):
             key.set_sensitive(True)
 
     def show_words(self, words):
-        """The text of the page in place of the page, or the page again"""
-        self.words.get_buffer().set_text(words or '')
-        self.page.set_visible(bool(words))
-        self.view.set_visible(not words)
-        self.reader.set_label('Copy text' if words else 'Extract text')
+        """The page with its text in place of the photo, or the photo again"""
+        self.words = words
+        self.view.set_paintable(words or self.sheet)
+        self.reader.set_label('Copy all' if words else 'Extract text')
 
     def read(self, *_):
-        if self.page.get_visible():
-            text = self.words.get_buffer()
-            self.get_clipboard().set(text.get_text(*text.get_bounds(), False))
+        if self.words:
+            self.get_clipboard().set(self.words.text())
             self.text.set_text('Text copied')
         else:
             self.busy('Reading…')
             threading.Thread(target=self.extract, args=(self.photo, list(self.sheet.corners)), daemon=True).start()
 
     def extract(self, photo, corners):
-        words = ''
+        words = None
         try:
-            words = text_of(cut(self.scanner, photo, corners)).strip()
+            page = cut(self.scanner, photo, corners)
+            found = words_of(page)
+            words = Words(page, found) if found else None
         except (OSError, ValueError, struct.error, subprocess.SubprocessError, GLib.Error) as error:
             print('scan:', error, file=sys.stderr, flush=True)
             self.scanner.close()
@@ -256,10 +361,10 @@ class Editor(Gtk.Box):
 
     def extracted(self, words):
         self.show_words(words)
-        self.ready('Touch and hold to select a part' if words else 'No text found')
+        self.ready(TOUCH if words else 'No text found')
 
     def cancel(self, *_):
-        if self.page.get_visible():
+        if self.words:
             self.show_words(None)
             self.text.set_text(HINT)
         else:
@@ -294,8 +399,8 @@ class Editor(Gtk.Box):
 
     def finish(self, output):
         self.set_visible(False)
-        self.view.set_paintable(None)
         self.sheet = None
+        self.show_words(None)
         self.photo.unlink(missing_ok=True)
         self.photo = None
         self.done(output)
@@ -317,11 +422,21 @@ def cut(scanner, photo, corners):
     return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes(pixels), GdkPixbuf.Colorspace.RGB, False, 8, width, height, width * 3)
 
 
-def text_of(page):
-    """What it says, a line for each line. As on stock, the reader knows English, German, Polish and others, but not Czech."""
-    asked = subprocess.run(beauty.sandbox(ROOT, '/h/ocr'), input=struct.pack('<2i', page.get_width(), page.get_height()) + rgb(page),
+def words_of(page):
+    """
+    (left, top, right, bottom, what is before it, word) for each. As on stock, the reader knows English, German, Polish and
+    others, but not Czech.
+    """
+    asked = subprocess.run(beauty.sandbox(ROOT, '/h/ocr', 'places'), input=struct.pack('<2i', page.get_width(), page.get_height()) + rgb(page),
                            stdout=subprocess.PIPE, check=True, timeout=120)
-    return asked.stdout.decode(errors='replace')
+    words, gap = [], ''
+    for line in asked.stdout.decode(errors='replace').split('\n'):
+        for word in line.split('\t') if line else ():
+            *place, text = word.split(',', 4)
+            words.append((*map(int, place), gap, text))
+            gap = ' '
+        gap = '\n' if line else '\n\n'
+    return words
 
 
 def straighten(scanner, photo, corners, output):

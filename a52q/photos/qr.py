@@ -128,6 +128,22 @@ def meaning(text):
     return (' '.join(title.split()), link, content) if title else (' '.join(text.split()), None, text)
 
 
+def more(text):
+    """What else stock offers, in its order: what the button says and the link, a contact as vCard text. Plain text can be searched for."""
+    kind, _, rest = text.strip().partition(':')
+    if kind.lower() == 'mecard':
+        card = fields(rest)
+        said = dict(N=';'.join(card.get('N', '').split(',', 1)), FN=person(card.get('N', ''), '', '')[0], TEL=card.get('TEL', ''), EMAIL=card.get('EMAIL', ''))
+        text = '\r\n'.join(['BEGIN:VCARD', 'VERSION:3.0', *(f'{key}:{value}' for key, value in said.items() if value), 'END:VCARD', ''])
+    elif kind.lower() == 'begin' and rest.upper().startswith('VCARD'):
+        said = lines(text)
+    else:
+        return [] if meaning(text)[1] else [('Search the web', f'https://duckduckgo.com/?q={quote(text.strip(), safe="")}')]
+    call, mail = number(said.get('TEL', '')), said.get('EMAIL')
+    return [('Add to contacts', text)] + [('Call', f'tel:{call}'), ('Message', f'sms:{call}')] * bool(call) \
+        + [('Email', f'mailto:{quote(mail or "", safe="@")}')] * bool(mail)
+
+
 class Reader:
     """look() gets every viewfinder picture. found(text) is called from another thread while 'wanted' is set."""
     wanted = busy = False

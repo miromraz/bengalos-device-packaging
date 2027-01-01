@@ -327,6 +327,13 @@ def explained(name):
     return key
 
 
+def taker(link):
+    """The app for a link of a code (see qr.meaning), if there is one"""
+    if (link or '').startswith('BEGIN:'):
+        return Gio.AppInfo.get_default_for_type('text/vcard' if link.startswith('BEGIN:VCARD') else 'text/calendar', False)
+    return Gio.AppInfo.get_default_for_uri_scheme(link.partition(':')[0].lower()) if link else None
+
+
 def kept_before():
     try:
         return dict(json.loads(OPTIONS.read_text()))
@@ -479,6 +486,7 @@ class Photo(Gtk.Application):
         self.mode_bar = finder.Modes(self.pick, self.in_row(), 'Photo') if SESSION else Gtk.Box(visible=False)
         self.status = Gtk.Label(label='', wrap=True,
                                 justify=Gtk.Justification.CENTER)
+        self.status.connect('notify::label', lambda label, _: label.announce(label.get_text(), Gtk.AccessibleAnnouncementPriority.LOW))     # a screen reader says it
         self.shutter = Gtk.Button(label='Open camera', halign=Gtk.Align.CENTER)
         self.shutter.set_size_request(192, 56)
         self.shutter.add_css_class('pill')
@@ -626,11 +634,16 @@ class Photo(Gtk.Application):
         self.visit.connect('clicked', self.use_code)
         copy = Gtk.Button(label='Copy')
         copy.connect('clicked', self.use_code)
-        self.code_bar = Gtk.Box(spacing=8, visible=False)
+        self.code_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
         for name in ('osd', 'toolbar'):
             self.code_bar.add_css_class(name)
-        for widget in (self.code, self.visit, copy):
+        first, self.code_more = Gtk.Box(spacing=8), Gtk.ToggleButton(icon_name='pan-down-symbolic', tooltip_text='More')
+        for widget in (self.code, self.visit, copy, self.code_more):
+            first.append(widget)
+        self.code_rest = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for widget in (first, self.code_rest):
             self.code_bar.append(widget)
+        self.code_more.bind_property('active', self.code_rest, 'visible', GObject.BindingFlags.SYNC_CREATE)
         self.scan_key = Gtk.Button(label='Scan', halign=Gtk.Align.CENTER, visible=False)
         self.scan_key.add_css_class('osd')
         self.scan_key.set_size_request(120, 44)
@@ -795,9 +808,12 @@ class Photo(Gtk.Application):
                 keys.append(key)
             add('Change order', keys)
         grid.attach(again, 0, next(rows), 2, 1)
+        about = Gtk.Button(label='About', visible=not LOCKED)
+        about.connect('clicked', self.about)
+        grid.attach(about, 0, next(rows), 2, 1)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter, beauty and reset'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, volume keys, format, extra shutter button, first mode, what is kept, filter, beauty, reset and about'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -1113,6 +1129,12 @@ class Photo(Gtk.Application):
                 pass
 
         Gtk.AlertDialog(message=question, buttons=['Cancel', yes], cancel_button=0, default_button=1).choose(self.window, None, answered)
+
+    def about(self, *_):
+        made = max(file.stat().st_mtime for file in Path(__file__).parent.glob('*.py'))
+        Gtk.AlertDialog(message=f'A52 Photo {datetime.fromtimestamp(made):%Y.%m.%d}', detail='The camera of the Galaxy A52 on Linux, made with '
+                        'libcamera, GTK, GStreamer and ZBar.\n\nFree software under the GNU General Public License, version 3 or later, '
+                        'without any warranty: gnu.org/licenses/gpl-3.0').show(self.window)
 
     def start_over(self):
         self.over = True
@@ -2216,22 +2238,33 @@ class Photo(Gtk.Application):
         title, self.link, self.content = qr.meaning(text)
         self.used = text, 0
         self.code.set_text(title)
-        kind = (self.link or '').partition(':')[0].lower()
-        find = Gio.AppInfo.get_default_for_uri_scheme
-        self.taker = kind and (find(kind) if kind != 'begin' else Gio.AppInfo.get_default_for_type('text/calendar', False))
-        self.visit.set_visible(bool(self.taker))        # as on stock: no button without an app for it
-        self.visit.set_label(qr.ACTS.get(kind, ''))
+        self.visit.set_visible(bool(taker(self.link)))      # as on stock: no button without an app for it
+        self.visit.set_label(qr.ACTS.get((self.link or '').partition(':')[0].lower(), ''))
+        self.code_more.set_active(False)
+        while self.code_rest.get_first_child():
+            self.code_rest.remove(self.code_rest.get_first_child())
+        rest = [(label, link) for label, link in qr.more(text) if link != self.link and taker(link)]
+        self.code_more.set_visible(bool(rest) or not self.link)
+        if not self.link:
+            whole = Gtk.Label(label=text, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=30, xalign=0)
+            self.code_rest.append(Gtk.ScrolledWindow(child=whole, max_content_height=240, propagate_natural_height=True,
+                                                     hscrollbar_policy=Gtk.PolicyType.NEVER))
+        for label, link in rest:
+            key = Gtk.Button(label=label)
+            key.connect('clicked', self.use_code, link)
+            self.code_rest.append(key)
         self.code_bar.set_visible(True)
         self.code_until = time.monotonic() + 10
 
-    def use_code(self, button):
-        if button is self.visit:
-            link = self.link
+    def use_code(self, button, link=None):
+        if link or button is self.visit:
+            link = link or self.link
+            app = taker(link)
             if link.startswith('BEGIN:'):
-                event = Path(GLib.get_user_runtime_dir()) / 'a52-event.ics'
-                event.write_text(link)
-                link = event.as_uri()
-            self.taker.launch_uris([link], self.window.get_display().get_app_launch_context())
+                file = Path(GLib.get_user_runtime_dir()) / ('a52-contact.vcf' if link.startswith('BEGIN:VCARD') else 'a52-event.ics')
+                file.write_text(link)
+                link = file.as_uri()
+            app.launch_uris([link], self.window.get_display().get_app_launch_context())
         else:
             self.window.get_clipboard().set(self.content)
         self.code_until = 0
@@ -2366,7 +2399,8 @@ class Photo(Gtk.Application):
             self.want_samples()
         if self.codes:
             self.codes.wanted = self.options['codes'] and searching
-            if self.code_bar.get_visible() and (not (self.codes.wanted or self.read_saved) or time.monotonic() > self.code_until):
+            if self.code_bar.get_visible() and (not (self.codes.wanted or self.read_saved)
+                                                or time.monotonic() > self.code_until and not (self.code_more.get_active() and self.code_until)):
                 self.code_bar.set_visible(False)
         if self.mode in ('preview', 'sweep', 'processing'):
             frame = self.frame
