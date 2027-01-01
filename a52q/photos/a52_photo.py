@@ -9,8 +9,10 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import gi
 gi.require_version('Gtk', '4.0')
@@ -91,6 +93,7 @@ BEAUTY = {*(('front', mode) for mode in ('photo', 'night', 'hdr', 'portrait', No
 SCREEN = Path('/sys/class/backlight/ae94000.dsi.0')
 PULL = 24                   # pixels down on the shutter until a burst starts
 TOUCHED = 3                 # s that a touched place counts for at least, as on stock
+NO_ROOM = 'Could not start. Check the free space.'
 SETTLE = 1000               # ms from the white screen to the photo
 
 
@@ -263,11 +266,12 @@ class Photo(Gtk.Application):
             self.used = None, 0
         self.pages = scan.Reader(lambda corners: GLib.idle_add(self.show_page, corners)) if SESSION and (scan.ROOT / 'h/docscan').is_file() else None
         self.gif = None         # a GIF or a Quick take that is being made
+        self.shot = 0           # the number of the last capture
         self.locked = False     # a Quick take goes on without the finger
         self.palm = scene.Palm(lambda: GLib.idle_add(self.wave)) if SESSION and (scene.ROOT / 'h/hand').is_file() else None
         self.voice = voice.Voice(lambda: GLib.idle_add(self.told)) if SESSION and (voice.ROOT / 'h/voice').is_file() else None
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
-        self.held = None
+        self.held, self.moved = None, False      # by the finger that is on the viewfinder
         self.dishes = scene.Dish(lambda *found: GLib.idle_add(self.show_dish, *found)) if SESSION and (scene.ROOT / 'h/food').is_file() else None
         if SESSION:
             finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm, self.gif) if reader]
@@ -473,7 +477,7 @@ class Photo(Gtk.Application):
         self.scan_key.add_css_class('osd')
         self.scan_key.set_size_request(120, 44)
         self.scan_key.connect('clicked', self.take_page)
-        self.scanning, self.steady, self.waits = None, scan.Steady(), None
+        self.scanning, self.steady, self.waits = None, scan.Steady() if SESSION else None, None
         found = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=8)
         self.hint_key = Gtk.Button(halign=Gtk.Align.CENTER, visible=False)
         self.hint_key.add_css_class('osd')
@@ -771,7 +775,7 @@ class Photo(Gtk.Application):
         self.session.shape = photo_session.SHAPES[0] if self.capture_mode == 'portrait' else self.options['shape']
         w, h = photo_session.picture_size(self.camera, self.capture_mode or 'native', self.session.shape)
         scale = min(1440 / w, 1080 / h)
-        self.finder.size = round(w * scale), round(h * scale)
+        self.finder.size = tuple(round(side * scale / 2) * 2 for side in (w, h))     # a clip can only be cut at even places
         self.finder.top = (1080 - self.finder.size[1]) // 2
         self.finder.grid = self.options['grid']
         self.finder.level.run(self.finder.grid)
@@ -800,7 +804,7 @@ class Photo(Gtk.Application):
 
     def grab(self, _gesture, x, y):
         """Food: move the circle, or change its size at the edge. Pro: move the place for focus or exposure."""
-        self.held = None
+        self.held, self.moved = None, False
         if self.mode == 'preview' and self.latched and self.capture_mode == 'pro':
             self.held = next((name for name in ('metered', 'spot') if self.hits(getattr(self, name), *self.shown(x, y))), None)
             if self.held and not self.metered and all(self.automatic()):
@@ -813,6 +817,7 @@ class Photo(Gtk.Application):
         self.pulls = bool(self.held)
 
     def drag(self, gesture, x, y):
+        self.moved = self.moved or max(abs(x), abs(y)) > 8      # then it is no touch
         if isinstance(self.held, str):
             if self.mode == 'preview' and max(abs(x), abs(y)) > 8:
                 gesture.set_state(Gtk.EventSequenceState.CLAIMED)
@@ -879,7 +884,11 @@ class Photo(Gtk.Application):
 
     def view_photo(self, *_):
         if self.mode in ('idle', 'preview') and not self.closing:
-            self.review.open_saved(self.window, self.status)
+            self.review.open_saved(self.window, SimpleNamespace(set_text=self.tell))
+
+    def tell(self, text):
+        self.notice = text
+        self.status.set_text(text)
 
     def watch(self, window):
         window.get_surface().connect('notify::state', self.focus)
@@ -933,8 +942,14 @@ class Photo(Gtk.Application):
 
     def swap_lens(self, zoom):
         self.next_zoom = zoom
-        other = ('main', 'photo') if self.zoom_bar.lens == 'wide' else ('wide', None)
-        self.lens.set_selected([c[1:] for c in CHOICES].index(other))
+        _, lens, mode = CHOICES[self.lens.get_selected()]
+        self.lens.set_selected([c[1:] for c in CHOICES].index(self.beside(lens, mode)))
+
+    @staticmethod
+    def beside(lens, mode):
+        """The same mode of the other lens on the back, if it has that"""
+        other = ('main', mode or 'photo') if lens == 'wide' else ('wide', None if mode == 'photo' else mode)
+        return other if other in [c[1:] for c in CHOICES] else None
 
     def swipe(self, gesture, fast_x, fast_y):
         """Up or down changes between the back and Front, with stock's limits: 40 units, and closer to straight than 50 degrees."""
@@ -990,7 +1005,7 @@ class Photo(Gtk.Application):
         After a long press, or a touch of the padlock, they and the white balance stay as they are, until the next touch.
         """
         blurs = (self.camera, self.capture_mode) == ('main', 'portrait')
-        if self.mode != 'preview' or self.closing or not self.session or not (blurs or self.session.direct):
+        if self.mode != 'preview' or self.closing or self.moved or not self.session or not (blurs or self.session.direct):
             return
         if self.finder.circle:
             place = self.place(x, y)
@@ -1100,6 +1115,8 @@ class Photo(Gtk.Application):
         self.level.set_value(0)
 
     def reset_pro(self, *_):
+        if self.spot and self.session:
+            self.forget()
         self.reset_tone()
         self.bias.set_selected(pro.EV.index(0))
         for picker, default in self.pickers:
@@ -1144,7 +1161,7 @@ class Photo(Gtk.Application):
         # Front has its two angles in place of the other lens
         angles = lens == 'front' and mode in ('photo', 'night', 'hdr')
         self.zoom_bar.steps = (1, photo_session.NARROW, 2, 4, 10) if angles else finder.ZOOMS
-        self.zoom_bar.keys[0].set_visible(angles or (lens, mode) in (('main', 'photo'), ('wide', None)))
+        self.zoom_bar.keys[0].set_visible(angles or lens == 'wide' or lens == 'main' and self.beside(lens, mode) is not None)
         wide = self.options['wide'] and 'angle' in self.options['kept']
         zoom, self.next_zoom = (1 if wide else photo_session.NARROW) if angles else self.next_zoom, 1
         self.zoom_bar.set(zoom)
@@ -1165,10 +1182,15 @@ class Photo(Gtk.Application):
             return
         if moving:
             self.session.details, self.session.note = {}, None
-            self.gif = gif.Gif(path.with_suffix('.gif'), self.finder.size, *self.upright())
+            try:
+                self.gif = gif.Gif(path.with_suffix('.gif'), self.finder.size, *self.upright())
+            except OSError:
+                self.spent, self.notice = True, NO_ROOM
+                return
         if moving or self.session.hold(lambda n: path.with_stem(f'{path.stem}-{n:02}'), look):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # no click on release
             self.pulled = self.spent = True
+            self.shot += 1
             self.mode = 'processing'
             self.controls(False, held=True)
             self.review.set_sensitive(False)
@@ -1186,8 +1208,13 @@ class Photo(Gtk.Application):
         name = datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
         self.session.details, self.session.note = {}, None
         at = self.where.now()
-        self.gif = clip.Clip(videos() / name, self.finder.size, *self.upright(),
-                             ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [])
+        try:
+            self.gif = clip.Clip(videos() / name, self.finder.size, *self.upright(),
+                                 ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [])
+        except OSError:
+            self.notice = NO_ROOM
+            return
+        self.shot += 1
         self.pulled, self.locked, self.mode = True, False, 'processing'
         self.controls(False, held=True)
         self.review.set_sensitive(False)
@@ -1209,7 +1236,7 @@ class Photo(Gtk.Application):
         if pulled:
             if self.gif:
                 moving, self.gif = self.gif, None
-                threading.Thread(target=lambda: GLib.idle_add(self.saved, moving.finish())).start()
+                threading.Thread(target=lambda shot=self.shot: GLib.idle_add(self.saved, moving.finish(), shot)).start()
             else:
                 self.session.release()
             if self.mode == 'processing':
@@ -1296,6 +1323,7 @@ class Photo(Gtk.Application):
                 self.controls(True)
                 return
             self.mode = 'processing'
+            self.shot += 1
             self.controls(False)
             self.review.set_sensitive(False)
             self.shutter.set_label('Saving…')
@@ -1308,7 +1336,12 @@ class Photo(Gtk.Application):
             self.shoot()
         return False
 
-    def saved(self, output):
+    def saved(self, output, shot=None):
+        if shot not in (None, self.shot):       # a clip was finished in the background, and by now the camera does something else
+            if output:
+                self.review.saved(output)
+            self.notice = 'Saved in ' + output.parent.name if output else 'Could not save the clip. Check the free space.'
+            return
         self.light(False)
         self.release(True)
         self.review.set_sensitive(True)
@@ -1346,6 +1379,8 @@ class Photo(Gtk.Application):
         if self.capture_mode == 'portrait':
             kind = portrait.Front if self.camera == 'front' else portrait.Portrait
             self.session = kind(lambda output: GLib.idle_add(self.saved, output))
+            if self.palm and self.camera == 'front':
+                self.session.watch = self.palm.look_rgb
             self.strength()
             self.shape()
         elif SESSION and self.capture_mode != 'panorama':
@@ -1406,7 +1441,7 @@ class Photo(Gtk.Application):
                         try:
                             self.session.run(view, self.update, self.stop)
                         except Exception:
-                            if self.camera == 'main' or self.session.ready or self.stop.is_set():
+                            if self.camera == 'main' or self.capture_mode == 'portrait' or self.session.ready or self.stop.is_set():
                                 raise
                             # The auxiliary RAW route can also fail before PIX starts.
                             print(f'{self.camera}: retrying preview without RAW', flush=True)
@@ -1583,7 +1618,11 @@ class Photo(Gtk.Application):
             self.palm.wanted = (live and self.options['palm'] and self.mode == 'preview' and not self.timer and self.camera == 'front'
                                 and self.capture_mode in ('photo', 'hdr', 'portrait', None))
         if self.voice:
-            self.voice.want(bool(live and self.options['voice'] and self.mode in ('preview', 'processing') and not self.closing))
+            try:
+                self.voice.want(bool(live and self.options['voice'] and self.mode in ('preview', 'processing') and not self.closing))
+            except OSError as error:
+                print('voice:', error, file=sys.stderr, flush=True)
+                self.voice, self.notice = None, 'No voice control, a program for it is missing'
         if self.codes:
             self.codes.wanted = self.options['codes'] and searching
             if self.code_bar.get_visible() and (not self.codes.wanted or time.monotonic() > self.code_until):
@@ -1648,6 +1687,8 @@ class Photo(Gtk.Application):
         return True
 
     def finished(self, text, output=None):
+        self.cancel()
+        self.end_hold()
         self.light(False)
         again = output or not text and self.mode in ('stop', 'stitch')
         if self.mode == 'tone-error':
@@ -1657,11 +1698,11 @@ class Photo(Gtk.Application):
         if self.finder:
             self.finder.texture = None
             self.finder.level.run(False)
-        if not text and not self.closing and self.seen():
-            if self.mode == 'switch':
+        if not text:
+            if self.mode == 'switch' and not self.closing and self.seen():
                 self.open_preview()
                 return
-            if self.mode == 'stitch':
+            if self.mode == 'stitch':       # this and the next were ordered, also if the window is gone by now
                 if self.sweep.problem:
                     text = self.sweep.problem
                 else:
@@ -1689,6 +1730,8 @@ class Photo(Gtk.Application):
             self.review.set_visible(self.review.path is not None)
         self.status.set_text(text or 'Camera off')
         if self.closing:
+            if self.pages:
+                self.editor.leave()
             self.window.close()
         elif again and self.seen():
             self.open_preview()

@@ -48,7 +48,7 @@ def image_level(path, mode, bias):
     tags = jpeg_tags.tags(path)
     us, denominator = tags[33434]
     assert us > 0 and denominator == 1_000_000
-    assert tags[274] == 6 and tags[37380] == (bias * 2, 2)
+    assert tags[274] == 6 and tags[37380] == (round(bias * 10), 10)
     dims = sp.check_output(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,width,height',
                             '-of', 'csv=p=0', path], timeout=10).strip()
     assert dims == b'mjpeg,4624,3468'

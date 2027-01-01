@@ -13,6 +13,7 @@ import threading
 import time
 
 import beauty
+import pro
 
 ROOT = Path.home() / '.local/lib/a52-scene/root'
 TEXT, FLOWER = 2, 4     # the detector's numbers for them
@@ -128,13 +129,24 @@ class Palm:
 
     def look(self, pixels, width, height, planes):
         if self.due:
-            self.busy, self.next = True, time.monotonic() + OFTEN
-            threading.Thread(target=self.read, args=(pixels, width, height, planes), daemon=True).start()
+            self.ask((SELFIE - self.turn) % 360, pixels, width, height, planes)
 
-    def read(self, pixels, width, height, planes):
+    def look_rgb(self, pixels):
+        """The same with the small viewfinder of Portrait, which is upright and a mirror"""
+        if self.due:
+            try:
+                self.ask(self.turn, pro.nv12(pixels, 360, 480), 360, 480, (0, 360, 360 * 480, 360))
+            except OSError:         # no libyuv
+                self.off = True
+
+    def ask(self, *picture):
+        self.busy, self.next = True, time.monotonic() + OFTEN
+        threading.Thread(target=self.read, args=picture, daemon=True).start()
+
+    def read(self, turn, pixels, width, height, planes):
         try:
             with self.box.lock:
-                answer = self.box.ask(struct.pack('<3i', width, height, (SELFIE - self.turn) % 360), beauty.tight(pixels, width, height, planes))
+                answer = self.box.ask(struct.pack('<3i', width, height, turn), beauty.tight(pixels, width, height, planes))
                 palms, *_ = struct.unpack('<5i', answer(20))
             if palms:
                 self.then()

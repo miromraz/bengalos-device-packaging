@@ -103,7 +103,7 @@ def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoo
     # The rest as in the stock app's JpegUtils and in photos of its driver: normal program, sRGB
     light = 2 * math.log2(number)
     shot += [(34850, 3, 2), (36864, 7, b'0220'), (37121, 7, b'\1\2\3\0'), (37378, 5, (round(light * 100), 100)),
-             (37380, 10, (round((ev or 0) * 2), 2)), (37381, 5, (round(light * 100), 100)), (37383, 3, metering), (40960, 7, b'0100'),
+             (37380, 10, (round((ev or 0) * 10), 10)), (37381, 5, (round(light * 100), 100)), (37383, 3, metering), (40960, 7, b'0100'),
              (40961, 3, 1), (41986, 3, 0), (41988, 5, (round(zoom * 100), 100)), (41990, 3, 0)]
     shot += [(41989, 3, 26)] * (camera in ('main', 'front'))
     if iso is not None:

@@ -396,6 +396,7 @@ class Front(photo_session.Session):
     direct = False
     tone, iso = None, 200       # publish() of a52-photo tells the photo's ISO
     restart = False
+    watch = None                # gets every picture of the viewfinder before the blur
 
     def __init__(self, complete):
         super().__init__('front', 'photo', None, complete)
@@ -414,6 +415,8 @@ class Front(photo_session.Session):
                 self.live.close()
 
     def show(self, pixels):
+        if self.watch:
+            self.watch(pixels)
         if self.live and self.began != self.turn:
             self.live.close()
             self.live = None

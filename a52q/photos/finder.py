@@ -97,7 +97,7 @@ class ZoomBar(Gtk.Box):
     def __init__(self, change, swap):
         super().__init__(halign=Gtk.Align.CENTER, visible=False)
         self.add_css_class('linked')
-        self.zoom, self.lens = 1, None
+        self.zoom, self.lens, self.wanted = 1, None, None
         self.fixed = False      # a recording keeps its lens
         self.steps = ZOOMS
         self.change, self.swap = change, swap
@@ -130,9 +130,19 @@ class ZoomBar(Gtk.Box):
         fingers = Gtk.GestureZoom()
         fingers.connect('begin', lambda *_: (setattr(self, 'start', self.zoom),
                                              [touch.set_state(Gtk.EventSequenceState.DENIED) for touch in touches]))
-        fingers.connect('scale-changed', lambda _, scale: self.get_visible() and self.get_sensitive()
-                        and self.set(self.start * scale))
+        fingers.connect('scale-changed', self.follow)
         picture.add_controller(fingers)
+
+    def follow(self, _fingers, scale):
+        """Fingers move faster than the camera answers: only the newest place counts, once all that is waiting was read."""
+        if not self.wanted:
+            GLib.idle_add(self.reach)
+        self.wanted = self.start * scale
+
+    def reach(self):
+        wanted, self.wanted = self.wanted, None
+        if self.get_visible() and self.get_sensitive():
+            self.set(wanted)
 
 
 def held(widget, change):

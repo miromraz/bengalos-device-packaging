@@ -142,7 +142,7 @@ class Editor(Gtk.Box):
     def __init__(self, scanner, done):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
         self.add_css_class('background')
-        self.scanner, self.done, self.sheet = scanner, done, None
+        self.scanner, self.done, self.sheet, self.photo, self.saving = scanner, done, None, None, False
         self.view = Gtk.Picture(vexpand=True, margin_top=20, margin_start=20, margin_end=20)
         drag = Gtk.GestureDrag()
         drag.connect('drag-begin', self.grab)
@@ -188,7 +188,7 @@ class Editor(Gtk.Box):
 
     def open(self, photo, corners):
         """photo: a hidden file only for this, deleted at the end. corners: from the viewfinder, for a page that is not found again."""
-        self.photo, self.sheet = photo, None
+        self.photo, self.sheet, self.saving = photo, None, False
         self.view.set_paintable(None)
         self.show_words(None)
         self.set_visible(True)
@@ -267,7 +267,8 @@ class Editor(Gtk.Box):
 
     def save(self, *_):
         self.busy('Saving…')
-        threading.Thread(target=self.write, args=(self.photo, list(self.sheet.corners)), daemon=True).start()
+        self.saving = True
+        threading.Thread(target=self.write, args=(self.photo, list(self.sheet.corners))).start()      # not a daemon: the app waits for it
 
     def write(self, photo, corners):
         output = photo.with_name(photo.name.removeprefix('.'))
@@ -276,14 +277,27 @@ class Editor(Gtk.Box):
         except (OSError, ValueError, struct.error, GLib.Error) as error:
             print('scan:', error, file=sys.stderr, flush=True)
             self.scanner.close()
-            output = None
+            GLib.idle_add(self.failed)
+            return
+        photo.unlink(missing_ok=True)
         GLib.idle_add(self.finish, output)
+
+    def failed(self):
+        """The photo and the corners stay for another try."""
+        self.saving = False
+        self.ready('Could not save. Check the corners and the free space.')
+
+    def leave(self):
+        """The app closes: without a decision there is no scan."""
+        if self.photo and not self.saving:
+            self.photo.unlink(missing_ok=True)
 
     def finish(self, output):
         self.set_visible(False)
         self.view.set_paintable(None)
         self.sheet = None
         self.photo.unlink(missing_ok=True)
+        self.photo = None
         self.done(output)
 
 

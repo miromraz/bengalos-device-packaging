@@ -30,7 +30,7 @@ class Buttons(unittest.TestCase):
     def test_press_switch_close(self):
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, pages=None, scenes=None, scanning=None, options=dict(timer=2, flash=0, heif=False))
+        app = Mock(camera='main', capture_mode='photo', closing=False, mode='preview', timer=0, shot=0, pages=None, scenes=None, scanning=None, options=dict(timer=2, flash=0, heif=False))
         app.shoot.side_effect = lambda: ui.Photo.shoot(app)
         app.cancel.side_effect = lambda: ui.Photo.cancel(app)
         app.count.side_effect = lambda seconds: ui.Photo.count(app, seconds)
@@ -80,7 +80,7 @@ class Buttons(unittest.TestCase):
         """The shutter held down records until the finger leaves. Pushed up, it records until the next touch."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False, locked=False, gif=None, options=dict(filter=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, options=dict(filter=None))
         app.session.full = app.session.fallback = False
         app.end_hold, app.upright, app.where.now.return_value = lambda: ui.Photo.end_hold(app), lambda: (6, False), (48.8584, 2.2945, None, 0)
         with patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: setattr(self, 'args', args), finish=lambda self: None))), \
@@ -112,7 +112,7 @@ class Buttons(unittest.TestCase):
         """Down on the shutter starts one burst, letting go ends it. Other modes, a timer and a short pull do not."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, pulled=False, locked=False, gif=None, options=dict(pull='burst', filter=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, options=dict(pull='burst', filter=None))
         app.end_hold = lambda: ui.Photo.end_hold(app)
         app.upright = lambda: ui.Photo.upright(app)
         with patch.object(ui, 'pictures', return_value=Path('folder')):
@@ -141,9 +141,10 @@ class Buttons(unittest.TestCase):
                 patch.object(ui.GLib, 'idle_add') as later:
             for full, look in (True, None), (False, 'Warm'):
                 app.session.full, app.options['filter'] = full, look
+                app.spent = False
                 ui.Photo.pull(app, finger, 0, 90)
                 self.assertTrue(app.notice.startswith('No GIF') and not app.pulled)
-            app.options['filter'] = None
+            app.options['filter'], app.spent = None, False
             ui.Photo.pull(app, finger, 0, 90)
             self.assertTrue(app.pulled and app.gif and app.mode == 'processing' and 'hflip,vflip' in app.gif.looks)
             ui.Photo.let_go(app)
@@ -152,9 +153,79 @@ class Buttons(unittest.TestCase):
                     break
                 time.sleep(.01)
         self.assertIsNone(app.gif)
-        self.assertEqual(later.call_args[0], (app.saved, None))         # no picture came
+        self.assertEqual(later.call_args[0], (app.saved, None, app.shot))         # no picture came
         app.session.hold.assert_called_once()
         app.session.release.assert_called_once()
+
+    def test_interrupted(self):
+        """What was ordered is finished when the window goes or the camera fails, and nothing else stays behind."""
+        import a52_photo as ui
+
+        app = Mock(mode='processing', shot=2, closing=False, scanning=None)
+        ui.Photo.saved(app, Path('folder/old.mp4'), 1)      # a clip from before this photo
+        app.review.saved.assert_called_once()
+        self.assertEqual(app.mode, 'processing')
+        app.controls.assert_not_called()
+        ui.Photo.saved(app, Path('folder/new.jpg'), 2)
+        self.assertEqual(app.mode, 'preview')
+        for mode in 'stitch', 'shutter':
+            app = Mock(mode=mode, closing=True)
+            app.seen.return_value, app.sweep.problem = False, None
+            with patch.object(ui.threading, 'Thread') as thread:
+                ui.Photo.finished(app, None)
+            thread.return_value.start.assert_called_once()
+            self.assertEqual(app.mode, 'saving')
+            app.window.close.assert_not_called()
+        app = Mock(mode='preview', closing=False, sweep=None)
+        app.seen.return_value = False
+        ui.Photo.finished(app, 'the camera failed')
+        app.cancel.assert_called_once()
+        app.end_hold.assert_called_once()
+        self.assertEqual(app.mode, 'idle')
+
+    def test_other_lens(self):
+        import a52_photo as ui
+
+        with patch.object(ui, 'CHOICES', [('', *c) for c in (('main', 'photo'), ('main', 'night'), ('main', 'pro'), ('wide', None), ('wide', 'night'))]):
+            for one, other in ((('main', 'photo'), ('wide', None)), (('wide', None), ('main', 'photo')), (('wide', 'night'), ('main', 'night')),
+                               (('main', 'night'), ('wide', 'night')), (('main', 'pro'), None)):
+                self.assertEqual(ui.Photo.beside(*one), other)
+
+    def test_shapes_can_be_cut(self):
+        """H.264 is cut in steps of two."""
+        import a52_photo as ui
+
+        for camera in 'main', 'front', 'wide', 'macro':
+            for shape in ui.photo_session.SHAPES:
+                app = Mock(camera=camera, capture_mode='photo', options=dict(shape=shape, grid=False))
+                ui.Photo.shape(app)
+                w, h = ui.photo_session.picture_size(camera, 'photo', shape)
+                self.assertTrue(all(side % 2 == 0 for side in app.finder.size), (camera, shape, app.finder.size))
+                self.assertAlmostEqual(app.finder.size[0] / app.finder.size[1], w / h, delta=.01)
+
+    def test_scan_survives_a_full_disk(self):
+        import scan
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(scan.GLib, 'idle_add') as later:
+            photo, editor = Path(folder, '.scan.jpg'), Mock()
+            photo.write_bytes(b'x')
+            with patch.object(scan, 'straighten', side_effect=OSError('full')):
+                scan.Editor.write(editor, photo, [])
+            later.assert_called_once_with(editor.failed)
+            self.assertTrue(photo.exists())
+            with patch.object(scan, 'straighten'):
+                scan.Editor.write(editor, photo, [])
+            self.assertEqual(later.call_args[0], (editor.finish, Path(folder, 'scan.jpg')))
+            self.assertFalse(photo.exists())
+
+    def test_voice_without_its_programs(self):
+        import voice
+
+        first, listener = Mock(), voice.Voice(None)
+        with patch.object(voice.subprocess, 'Popen', side_effect=[first, FileNotFoundError]):
+            self.assertRaises(OSError, listener.want, True)
+        first.kill.assert_called_once()
+        self.assertFalse(listener.parts)
 
     def test_auxiliary_tap_restarts_only_before_press(self):
         import a52_photo as ui
@@ -173,7 +244,7 @@ class Buttons(unittest.TestCase):
 
         for flash, advice, lit, mode in ((0, 'Flash', 0, 'photo'), (1, 'Flash', 1, 'photo'), (1, 'nothing', 0, 'photo'), (1, None, 0, 'photo'),
                                          (2, 'nothing', 1, 'photo'), (0, 'Flash', 1, 'night'), (2, 'nothing', 0, 'night')):
-            app = Mock(camera='front', capture_mode=mode, closing=False, mode='preview', scenes=None, scanning=None,
+            app = Mock(camera='front', capture_mode=mode, closing=False, mode='preview', shot=0, scenes=None, scanning=None,
                        options=dict(flash=flash, heif=True))
             app.flash.side_effect = lambda: ui.Photo.flash(app)
             app.lights_up.side_effect = lambda mode: ui.Photo.lights_up(app, mode)

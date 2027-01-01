@@ -33,8 +33,14 @@ class Voice:
         if not (LOUD / 'h/sound').is_file():
             chain = [[*SOUND, '--rate=16000', '--channels=1']]
         parts = []
-        for command in *chain, beauty.sandbox(ROOT, '/h/voice'):
-            parts.append(subprocess.Popen(command, stdin=parts[-1].stdout if parts else None, stdout=subprocess.PIPE))
+        try:
+            for command in *chain, beauty.sandbox(ROOT, '/h/voice'):
+                parts.append(subprocess.Popen(command, stdin=parts[-1].stdout if parts else None, stdout=subprocess.PIPE))
+        except OSError:
+            for part in parts:
+                part.kill()
+                part.wait()
+            raise
         for part in parts[:-1]:
             part.stdout.close()     # they end with the detector
         ear = parts[-1]

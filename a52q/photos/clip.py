@@ -6,6 +6,7 @@ Size (1440 x 1080 for a 4:3 photo) and bit rate are stock's. Run as a program, t
 """
 import ctypes as c
 import os
+from pathlib import Path
 import queue
 import subprocess
 import sys
@@ -115,8 +116,9 @@ class Clip:
 
     @property
     def over(self):
-        disk = os.statvfs(self.output.parent)
-        return self.failed or time.monotonic() - self.start > LIMIT or disk.f_bavail * disk.f_frsize < 500 << 20
+        disk, capture = os.statvfs(self.output.parent), Path(self.folder.name, 'capture.mkv')
+        need = (500 << 20) + (capture.stat().st_size if capture.exists() else 0)       # the finished clip is a second copy
+        return self.failed or time.monotonic() - self.start > LIMIT or disk.f_bavail * disk.f_frsize < need
 
     def look(self, *picture):
         """Gets every picture of the viewfinder."""

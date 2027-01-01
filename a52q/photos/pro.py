@@ -33,6 +33,17 @@ def _converters():
     return converters
 
 
+def nv12(rgb, width, height):
+    """A packed RGB picture as full-range NV12. OSError without libyuv"""
+    luma, half = width * height, width // 2
+    out, parts = bytearray(luma * 3 // 2), ctypes.create_string_buffer(luma * 3 // 2)
+    at = [ctypes.addressof(parts) + n for n in (0, luma, luma * 5 // 4)]
+    _converters()[0](rgb, 3 * width, at[0], width, at[1], half, at[2], half, width, height)
+    planes = parts.raw
+    out[:luma], out[luma::2], out[luma + 1::2] = planes[:luma], planes[luma:luma * 5 // 4], planes[luma * 5 // 4:]
+    return bytes(out)
+
+
 @dataclass(frozen=True)
 class Tone:
     contrast: int = 0
