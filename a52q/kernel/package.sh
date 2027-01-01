@@ -10,7 +10,7 @@ trap 'rm -rf "$stage"' EXIT
 cd "$art"
 sha256sum --quiet -c SHA256SUMS
 sha256sum -c - <<'HASH'
-f7303555a51e4bab755f478812f898725c284aa880b89ab47ec3a878f563259a  vmlinuz.efi
+343258815d952db829c780e114dc2d05b2ce0d82caa2fa4b80ac63412d8cac07  vmlinuz.efi
 242aba45eb067b9ed219baa459832229376aefe55ba9bf39cd18798cf1e77aaf  sm7125-samsung-a52q.dtb
 b43165a1aadec0ab8274367cabbb0c2a705bbc46c461c6345e8bc527415a1744  modules-7.4.0-sm7125-a52q-review34.tar
 897073f5dfea004796f14500ef726f079deb7a5c76bff7e2fd965fe2aa0b013a  modules.sha256

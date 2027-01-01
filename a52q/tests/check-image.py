@@ -20,7 +20,7 @@ import pefile
 KERNEL = "7.4.0-sm7125-a52q-review34"
 # Same input hashes as kernel/package.sh
 PAYLOADS = {
-    b".linux": "f7303555a51e4bab755f478812f898725c284aa880b89ab47ec3a878f563259a",
+    b".linux": "343258815d952db829c780e114dc2d05b2ce0d82caa2fa4b80ac63412d8cac07",
     b".dtb": "242aba45eb067b9ed219baa459832229376aefe55ba9bf39cd18798cf1e77aaf",
 }
 
