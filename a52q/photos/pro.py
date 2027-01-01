@@ -4,6 +4,7 @@ import ctypes
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property, lru_cache
+from itertools import pairwise
 import json
 from pathlib import Path
 import re
@@ -129,13 +130,33 @@ def profile():
     try:
         data = json.loads(PROFILE.read_text())
         gain, far, near = (data[key] for key in ('gain100', 'far', 'near'))
+        distances, codes = zip(*data['lens']) if 'lens' in data else ((10, 11), (near, far))
         if (data['sensor'] != 's5kgw1p' or type(gain) not in (int, float)
                 or not 2 <= gain <= 4 or type(far) != int or type(near) != int
-                or not 0 <= far < near < 1024):
+                or not 0 <= far < near < 1024 or distances[0] != 10
+                or any(a >= b for a, b in pairwise(distances)) or any(a <= b for a, b in pairwise((1024, *codes, -1)))):
             raise ValueError
         return gain, far, near
     except (OSError, KeyError, TypeError, ValueError):
         raise ValueError('Missing or invalid Main Pro profile') from None
+
+
+def lens(focus):
+    """The lens code for a distance in dioptres, from the profile's table of distances in cm as in Samsung's focus library.
+    Infinity is its last row, the hyperfocal distance. Without a table even steps between the near and the far code."""
+    _, far, near = profile()
+    rows = json.loads(PROFILE.read_text()).get('lens')
+    if not rows:
+        return int(far + focus * (near - far) / 10 + .5)
+    cm = min(100 / focus, rows[-1][0]) if focus else rows[-1][0]
+    (a, x), (b, y) = next(pair for pair in pairwise(rows) if cm <= pair[1][0])
+    return round(x + (cm - a) * (y - x) / (b - a))
+
+
+def dial(focus):
+    """The same place as a lens-position: even steps, 0 at the far code and 10 at the near one. Infinity can lie below 0, where libcamera stops at 0."""
+    _, far, near = profile()
+    return (lens(focus) - far) * 10 / (near - far)
 
 
 def presets():
@@ -185,7 +206,7 @@ class Shot:
     def __post_init__(self):
         if self.focus not in FOCUS:
             raise ValueError('Unsupported Pro focus')
-        gain, far, near = profile()
+        gain, far, _ = profile()
         if self.shutter not in (None, *SPEEDS) or self.iso not in (None, *ISO):
             raise ValueError('Unsupported Pro shutter or ISO')
         if self.shutter is self.iso is self.ev is None:
@@ -197,7 +218,7 @@ class Shot:
         object.__setattr__(self, 'auto', auto)
         object.__setattr__(self, 'us', self.shutter and round(1_000_000 * Fraction(self.shutter)))
         object.__setattr__(self, 'gain', self.iso and gain * self.iso / 100)
-        code = None if self.focus is None else int(far + self.focus * (near - far) / 10 + .5)
+        code = None if self.focus is None else lens(self.focus)
         object.__setattr__(self, 'code', code)
         point = None
         if self.kelvin is not None:
@@ -225,7 +246,7 @@ class Shot:
         if self.gain:
             props += f'analogue-gain-mode=manual analogue-gain={self.gain:.6f} '
         if self.focus is not None:
-            props += f'af-mode=manual lens-position={self.focus:g} '
+            props += f'af-mode=manual lens-position={dial(self.focus):g} '
         return props + white_balance.camera_controls(self.point)
 
     def script(self):
@@ -235,7 +256,7 @@ class Shot:
         if self.gain:
             values.extend(['AnalogueGainMode: 1', f'AnalogueGain: {self.gain:.6f}'])
         if self.focus is not None:
-            values.extend(['AfMode: 0', f'LensPosition: {self.focus:g}'])
+            values.extend(['AfMode: 0', f'LensPosition: {dial(self.focus):g}'])
         if self.point:
             _, r, b = self.point
             values.extend(['AwbEnable: false', f'ColourGains: [ {r:.8f}, {b:.8f} ]'])
@@ -280,5 +301,5 @@ class Shot:
         # RAW holds the last successful PIX lens write. It has no LensPosition metadata.
         if self.code is not None:
             moves = re.findall(r'Lens to (\d+) in frame \d+', log)
-            if not moves or int(moves[-1]) != self.code:
+            if not moves or int(moves[-1]) != max(self.code, profile()[1]):
                 raise ValueError('Pro focus position not reached')

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic calibration, negative evidence checks and a JPEG round trip."""
 from fractions import Fraction
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -53,6 +54,22 @@ class Manual(unittest.TestCase):
                     self.assertNotIn('ColourGains', s.script())
         self.assertIn('AwbEnable: false', self.shot.script())
         self.assertIn('awb-enable=false', self.shot.preview())
+
+    def test_distances(self):
+        kept = self.profile.read_text()
+        rows = [[10, 190], [20, 170], [100, 130], [900, 95]]
+        self.profile.write_text(json.dumps(json.loads(kept) | {'lens': rows}))
+        self.assertEqual([pro.lens(d) for d in (10, 5, 2, 1, .2, .1, 0)], [190, 170, 155, 130, 112, 95, 95])
+        _, far, near = pro.profile()
+        for d in pro.FOCUS[1:]:
+            self.assertEqual(round(far + float(f'{pro.dial(d):g}') * (near - far) / 10), pro.Shot('1/125', 400, d).code)
+        for bad in ([], [[11, 190], [20, 170]], [[10, 190], [20, 190]], [[10, 190], [10, 170]], [[10, 1024], [20, 170]], [[10]], 5):
+            self.profile.write_text(json.dumps(json.loads(kept) | {'lens': bad}))
+            with self.assertRaises(ValueError):
+                pro.profile()
+        self.profile.write_text(kept)
+        self.assertEqual((pro.lens(0), pro.lens(10)), (far, near))
+        self.assertEqual((pro.dial(0), pro.dial(10)), (0, 10))
 
     def test_invalid(self):
         for args in [('1/32', 100), ('1/125', 900), ('1/125', 100, -1), ('1/125', 100, None, 5000)]:

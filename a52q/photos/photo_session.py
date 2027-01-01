@@ -230,7 +230,7 @@ class Session:
             self.command('set af-mode continuous')
         elif settings.focus != before.focus:
             self.command('set af-mode manual')
-            self.command(f'set lens-position {settings.focus:g}')
+            self.command(f'set lens-position {pro.dial(settings.focus):g}')
         return True
 
     def press(self, output, tone=None):
