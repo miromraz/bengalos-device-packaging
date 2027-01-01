@@ -27,9 +27,9 @@ APART = r'setts=ts=if(eq(N\,0)\,TS\,max(TS\,PREV_OUTDTS+1))'
 
 
 def pipeline(w, h, target):
-    return f'''appsrc name=pictures is-live=true format=time max-buffers=4 leaky-type=upstream
+    return f'''appsrc name=pictures is-live=true format=time max-buffers=30 leaky-type=upstream
         caps="video/x-raw,format=NV12,width={w},height={h},framerate=30/1,colorimetry=(string)1:4:7:1" !
-        queue max-size-buffers=4 ! {ENCODER} ! video/x-h264,level=(string)4 ! h264parse ! queue ! mux.
+        queue max-size-buffers=4 ! {ENCODER} ! video/x-h264,level=(string)4 ! h264parse ! queue max-size-time=5000000000 ! mux.
         {SOUND}
         matroskamux name=mux ! filesink location="{target}"'''
 
@@ -53,6 +53,10 @@ class Pictures:
     def __init__(self, size, stop):
         self.size, self.stop, self.source, self.sound = size, stop, None, None
 
+    def take(self):
+        moment, picture = int.from_bytes(sys.stdin.buffer.read(8), 'little'), sys.stdin.buffer.read(self.size)
+        return (moment, picture) if len(picture) == self.size else None
+
     def attach(self, pipe):
         self.g, app = c.CDLL('libgstreamer-1.0.so.0'), c.CDLL('libgstapp-1.0.so.0')
         for f, result, *args in ((self.g.gst_bin_get_by_name, c.c_void_p, c.c_void_p, c.c_char_p),
@@ -61,12 +65,13 @@ class Pictures:
                                  (self.g.gst_object_unref, None, c.c_void_p),
                                  (self.g.gst_system_clock_obtain, c.c_void_p),
                                  (self.g.gst_pipeline_use_clock, None, c.c_void_p, c.c_void_p),
-                                 (self.g.gst_element_get_base_time, c.c_uint64, c.c_void_p),
+                                 (self.g.gst_element_set_start_time, None, c.c_void_p, c.c_uint64),
+                                 (self.g.gst_element_set_base_time, None, c.c_void_p, c.c_uint64),
                                  (self.g.gst_buffer_new_memdup, c.c_void_p, c.c_char_p, c.c_size_t),
                                  (app.gst_app_src_push_buffer, c.c_int, c.c_void_p, c.c_void_p)):
             f.restype, f.argtypes = result, args
         # The clock of the moments, CLOCK_MONOTONIC. The microphone's would be used else.
-        clock, self.pipe = self.g.gst_system_clock_obtain(), pipe
+        clock = self.g.gst_system_clock_obtain()
         self.g.gst_pipeline_use_clock(pipe, clock)
         self.g.gst_object_unref(clock)
         self.push = app.gst_app_src_push_buffer
@@ -74,20 +79,25 @@ class Pictures:
         sound = self.g.gst_bin_get_by_name(pipe, b'sound')
         self.sound = self.g.gst_element_get_static_pad(sound, b'src')
         self.g.gst_object_unref(sound)
+        # The file begins with the first picture, which is older than this recorder. Without a start time the pipeline keeps the base time.
+        self.first = self.take()
+        self.begin = self.first[0] if self.first else time.monotonic_ns()
+        self.g.gst_element_set_start_time(pipe, 2**64 - 1)
+        self.g.gst_element_set_base_time(pipe, self.begin)
 
     def refresh(self):
-        moment, picture = int.from_bytes(sys.stdin.buffer.read(8), 'little'), sys.stdin.buffer.read(self.size)
-        if len(picture) < self.size:
+        new, self.first = self.first or self.take(), None
+        if not new:
             # matroskamux never ends if one of its inputs ends before it began. The microphone needs up to half a second.
             # Its sound comes 0.15 s later than the pictures. What is too much goes at the end.
             time.sleep(.2)
             if self.g.gst_pad_has_current_caps(self.sound):
                 self.stop.set()
             return
-        start = self.g.gst_element_get_base_time(self.pipe)     # 0 before it runs
-        if start and moment >= start:
+        moment, picture = new
+        if moment >= self.begin:
             buffer = self.g.gst_buffer_new_memdup(picture, self.size)
-            camera_view.Buffer.from_address(buffer).pts = moment - start
+            camera_view.Buffer.from_address(buffer).pts = moment - self.begin
             if self.push(self.source, buffer):
                 raise RuntimeError('the recorder takes no more pictures')
 
@@ -104,7 +114,7 @@ class Clip:
         output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.folder = tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-')
         self.start, self.process, self.failed = time.monotonic(), None, False
-        self.waiting = queue.Queue(6)
+        self.waiting = queue.Queue(30)          # the recorder needs up to a second to start
         self.writer = threading.Thread(target=self.write, daemon=True)
         self.writer.start()
 

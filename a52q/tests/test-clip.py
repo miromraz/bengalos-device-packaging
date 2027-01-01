@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as folder:
         video, sound = about['streams']
         print(word, video['width'], video['height'], video['nb_read_packets'], video['duration'], sound['duration'], video.get('color_range'), video['start_time'])
         assert (video['width'], video['height'], video['color_range'], video['color_space']) == (*part, 'pc', 'smpte170m')
-        assert 45 <= int(video['nb_read_packets']) <= 75 and abs(float(video['duration']) - float(sound['duration'])) < .15
+        assert int(video['nb_read_packets']) == 75 and abs(float(video['duration']) - float(sound['start_time']) - float(sound['duration'])) < .15      # the sound begins a little later
         assert abs(float(video['start_time'])) < .03 and '+48.8584+002.2945/' in about['format']['tags'].values()
         times = list(map(float, subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', output], text=True).split()))
         assert all(.031 < b - a < .036 for a, b in zip(times, times[1:])), times
@@ -56,6 +56,14 @@ with tempfile.TemporaryDirectory() as folder:
         assert abs(red - 135) < 12 and abs(blue - 58) < 12, (red, blue)
         if corner:
             assert [(x, y) for x in (0, 1) for y in (0, 1) if min(spot(x * wide + 20, y * high + 20)) > 180] == [corner]
+    # Shorter than the recorder needs to start. Nothing of it gets lost.
+    brief, start = clip.Clip(Path(folder) / 'brief.mp4', (1440, 1080), 1, False), time.monotonic()
+    for n in range(8):
+        time.sleep(max(0, start + n / 30 - time.monotonic()))
+        clip.camera_view.moment = round((start + n / 30 - .08) * 1e9)
+        brief.look(picture, W, H, (0, ROW, ROW * H, ROW))
+    times = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', brief.finish()], text=True).split()
+    assert len(times) == 8 and float(times[0]) < .03, times
     # Three pictures in each time of a file, as after a wait
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=d=1:r=30', '-c:v', 'libx264', '-bf', '0', '-bsf:v', 'setts=ts=floor(N/3)*100:time_base=1/1000',
                     f'{folder}/same.mkv'], check=True)
