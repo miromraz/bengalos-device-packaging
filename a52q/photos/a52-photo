@@ -83,7 +83,10 @@ def gps(place):
     return entries
 
 
-def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1, flash=False, place=None):
+EXIF_METERING = dict(centre=2, matrix=5, spot=3)
+
+
+def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoom=1, flash=False, place=None, metering=2):
     """APP1 with what the stock camera records of a photo and we know."""
     if orientation not in (1, 3, 6, 8) or exposure is not None and not 1 <= exposure <= 10_000_100:       # 10 s in the sensor's steps
         raise ValueError('invalid orientation or shutter time')
@@ -97,10 +100,10 @@ def exif(orientation, exposure, iso=None, ev=None, camera='main', when=None, zoo
             (36867, 2, date), (36868, 2, date), (37385, 3, int(flash)),
             (37386, 5, (round(focal * 100), 100)), (37521, 2, when.strftime('%f')[:3]),
             (37522, 2, when.strftime('%f')[:3])]
-    # The rest as in the stock app's JpegUtils and in photos of its driver: normal program, middle of the picture counts most, sRGB
+    # The rest as in the stock app's JpegUtils and in photos of its driver: normal program, sRGB
     light = 2 * math.log2(number)
     shot += [(34850, 3, 2), (36864, 7, b'0220'), (37121, 7, b'\1\2\3\0'), (37378, 5, (round(light * 100), 100)),
-             (37380, 10, (round((ev or 0) * 2), 2)), (37381, 5, (round(light * 100), 100)), (37383, 3, 2), (40960, 7, b'0100'),
+             (37380, 10, (round((ev or 0) * 2), 2)), (37381, 5, (round(light * 100), 100)), (37383, 3, metering), (40960, 7, b'0100'),
              (40961, 3, 1), (41986, 3, 0), (41988, 5, (round(zoom * 100), 100)), (41990, 3, 0)]
     shot += [(41989, 3, 26)] * (camera in ('main', 'front'))
     if iso is not None:
@@ -394,7 +397,7 @@ def publish(folder, stage, output, camera, w, h, orientation, exposure, iso, ev,
     if timings is not None:
         timings['toned'] = time.monotonic_ns()
     extra = {} if timings is None else dict(timings=timings, image_fd=image_fd)
-    header = exif(orientation, exposure, iso, ev, camera, when, zoom, flash, place)
+    header = exif(orientation, exposure, iso, ev, camera, when, zoom, flash, place, EXIF_METERING[(timings or {}).get('metering') or 'centre'])
     if output.suffix == '.heic':
         try:
             develop(folder, w, h, Path(stage) / 'new.heic', header, **extra, zoom=zoom, to=to, orientation=orientation)

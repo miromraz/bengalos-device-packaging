@@ -131,6 +131,10 @@ class Burst:
         return [save.result() for save in self.saves if not save.exception()]
 
 
+# In the order of Samsung's menu, and libcamera's words for them
+METERING = dict(centre='centre-weighted', matrix='matrix', spot='spot')
+
+
 class Session:
     restart = True      # without a RAW stream, a tap may restart the camera for a plain photo
     note = None         # what to say about a photo whose merge failed
@@ -145,6 +149,7 @@ class Session:
     mirror = False      # save what Front sees as the viewfinder shows it
     place = None        # a Place that tells where the phone is
     mark = None         # with a watermark: its text or None, whether the date, and mark.apply()'s side, high and serif
+    way = None          # see metering
     hdr = False         # HDR where stock would choose it: in much contrast, with Ultra-wide always
 
     def __init__(self, camera, mode, settings, complete):
@@ -180,6 +185,17 @@ class Session:
         """Samsung's focus and exposure follow this point of the sensor's picture, None: they choose."""
         self.command('focus' + ''.join(f' {v:.4f}' for v in spot or ()))
 
+    @property
+    def metering(self):
+        """In Pro: which of METERING the automatic exposure uses. None: the camera chooses."""
+        return self.way
+
+    @metering.setter
+    def metering(self, way):
+        if way != self.way:
+            self.way = way
+            self.command('set ae-metering-mode ' + METERING[way or 'centre'])
+
     def adjust(self, settings):
         """Takes Pro's focus while the camera runs. False: something else has changed, that needs a restart."""
         if not all(isinstance(s, pro.Shot) for s in (settings, self.settings)) or replace(self.settings, focus=settings.focus) != settings:
@@ -201,7 +217,7 @@ class Session:
             wish = flash | 4 * (self.hdr and not self.full and self.mode in ('photo', 'native'))
             self.channel.sendall(struct.pack('=2Q', stamp, wish) if wish else struct.pack('=Q', stamp))
             self.details = dict(press=stamp, zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror,
-                                place=self.place and self.place.now(), mark=self.mark)
+                                place=self.place and self.place.now(), mark=self.mark, metering=self.metering)
             self.request = stamp, datetime.now(), output, tone
             self.busy = True
             return True
@@ -214,7 +230,7 @@ class Session:
             self.request = time.monotonic_ns(), tone
             self.note, self.count, self.burst = None, 0, Burst(name)
             self.details = dict(zoom=self.zoom, shape=self.shape, turn=self.turn, mirror=self.mirror,
-                                place=self.place and self.place.now(), mark=self.mark)
+                                place=self.place and self.place.now(), mark=self.mark, metering=self.metering)
             self.busy = True
             return True
 

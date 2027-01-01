@@ -490,6 +490,22 @@ with socket.socket(fileno=int(os.environ['LIBCAMERA_CAMSS_SNAPSHOT_IPE_FD'])) as
                     # The light rows are the first ones, in a mirror the last ones.
                     self.assertEqual(image.convert('L').getpixel((160, 20)) > 150, not (mirror and camera == 'front'))
 
+    def test_metering(self):
+        """The camera takes it while it runs, and the photo knows it."""
+        told = self.session.command = Mock()
+        shot = SimpleNamespace(stdout='ExposureTime = 40000\nAnalogueGain = 2.0\nFlash = 1\n', stderr=fixtures['METER'])
+        for way, word in (None, 2), ('spot', 3), ('spot', 3), ('matrix', 5), ('centre', 2):
+            output = self.folder / f'{told.call_count}-{way}.jpg'
+            self.session.metering = way
+            self.session.details = dict(zoom=1, metering=self.session.metering)
+            raw = tempfile.TemporaryFile(dir=self.folder)
+            raw.write(bytes([128]) * (320 * 240 * 3 // 2))
+            raw.flush()
+            self.session.publish(raw, shot, (time.monotonic_ns(), datetime.now(), output, None))
+            with Image.open(output) as image:
+                self.assertEqual(image.getexif().get_ifd(34665)[37383], word)
+        self.assertEqual([call.args[0].split()[-1] for call in told.call_args_list], ['spot', 'matrix', 'centre-weighted'])
+
     def test_flash(self):
         """Another message for the driver, and one picture without a merge comes back."""
         self.session.ready, self.session.channel = True, Mock()

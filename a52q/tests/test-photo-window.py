@@ -35,6 +35,7 @@ hands: Pro with nothing, the shutter, ISO and both by hand. What is by hand has 
 expose like the first, as far as the camera can.
 near: Pro with the focus at 50 cm, at 12 cm and automatic again, each while the camera runs on. With a finger on the slider the edges are
 green, at full speed.
+meter: Pro with spot, matrix and centre-weighted metering, chosen while the camera runs on. The photo has to know it.
 dish: Main Food, A52_PORTRAIT is then a picture of a dish: a touch beside its middle has to move the circle around it.
 auto: Ultra-wide with Auto HDR, which has to take HDR as on stock, and without it, then Main with it, where the light decides.
 The phone is said to be turned by another 90 degrees each time, which the photo has to know.
@@ -69,8 +70,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|dish|auto|palm|ev|place|gif|take|extra|voice')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|dish|auto|palm|ev|place|gif|take|extra|voice')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -148,6 +149,9 @@ if hands:
     plan = [('main', 'pro')] * len(hands)
 near = [2, 8, None] if sys.argv[1] == 'near' else []
 if near:
+    plan = [('main', 'pro')] * 3
+meters = [('spot', 3), ('matrix', 5), ('centre', 2)] if sys.argv[1] == 'meter' else []
+if meters:
     plan = [('main', 'pro')] * 3
 heif = sys.argv[1] == 'heif'
 if heif:
@@ -444,7 +448,7 @@ if scenes:
     photo.beauty.change, photo.scene.Tone.choice = finish, lit
 
 
-if lights or flower or hands:
+if lights or flower or hands or meters:
     told, led = [], []
 
     def publish(self, raw, taken, request, real=photo.photo_session.Session.publish):
@@ -651,6 +655,16 @@ def finish(new):
         if took:
             size += f', {sorted(took)[len(took) // 2] * 1e3:.0f} ms each picture'
         took.clear()
+    if meters and good:
+        way, word = meters[len(results)]
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        with open(output, 'rb') as file:
+            known = struct.pack('<HHII', 37383, 3, 1, word) in file.read(4000)
+        us, gain, digital = (float(re.search(name + ' = (\\S+)', told[-1][0])[1]) for name in ('ExposureTime', 'AnalogueGain', 'DigitalGain'))
+        shown[0] = math.log2(us * gain * digital)
+        base.setdefault('meter', shown[0])
+        good = rate >= min(14, dark_rate()) and known and app.session.metering == way
+        size += f' {way}, {"" if known else "not "}in the photo, {rate} per s, {shown[0] - base["meter"]:+.2f} EV against the first'
     if hands and good:
         us, gain, digital = (float(re.search(name + ' = (\\S+)', told[-1][0])[1]) for name in ('ExposureTime', 'AnalogueGain', 'DigitalGain'))
         shown[0] = math.log2(us * gain * digital)
@@ -944,6 +958,14 @@ def drive():
             assert app.ev_bar.get_visible() == (None in hands[len(results)])
             hold[0] = time.monotonic()
             return True
+        if meters and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
+            settled[0], stream = len(results), app.stop
+            app.show_options()
+            assert app.option_keys['metering', 'spot'].get_sensitive()
+            app.option_keys['metering', meters[len(results)][0]].set_active(True)
+            assert app.mode == 'preview' and app.stop is stream, 'the camera starts again'
+            hold[0] = time.monotonic()
+            return True
         if near and app.mode == 'preview' and app.fresh() and settled[0] != len(results) and app.lens.get_selected() == index[lens, mode]:
             settled[0], stream, value = len(results), app.stop, near[len(results)]
             if value:
@@ -1028,7 +1050,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or meters or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':

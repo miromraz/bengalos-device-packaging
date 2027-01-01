@@ -124,8 +124,10 @@ def viewfinder(lens, manual=None):
         max-buffers=1 wait-on-eos=false'''
 
 
-def direct_view(lens, manual=None):
+def direct_view(lens, manual=None, metering=None):
     settings = manual.preview() if manual else ''
+    if metering:
+        settings += f'ae-metering-mode={photo_session.METERING[metering]} '
     return f'''libcamerasrc name=camera {settings}camera-name="/base/soc@0/{LENSES[lens]}" !
         video/x-raw,format=NV12,width=1440,height=1080,framerate=30/1 !
         appsink name=view sync=false drop=true max-buffers=1 wait-on-eos=false'''
@@ -215,7 +217,7 @@ class Photo(Gtk.Application):
         self.where = place.Place(lambda text: setattr(self, 'notice', text)) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, high=False, serif=False, words='', pull='burst', flash=0, heif=False, filter=None, strength=10,
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, high=False, serif=False, words='', pull='burst', flash=0, metering='centre', heif=False, filter=None, strength=10,
                             nights=0, floating=False, at=[.86, .63], keep=False, last=None, voice=False, kept=[], wide=False)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
@@ -243,7 +245,7 @@ class Photo(Gtk.Application):
                                     mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
                                     high=stored.get('high') is True, serif=stored.get('serif') is True,
                                     words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst', heif=stored.get('heif') is True,
-                                    flash=max(0, min(2, int(stored.get('flash', 0)))), nights=max(0, int(stored.get('nights', 0))),
+                                    flash=max(0, min(2, int(stored.get('flash', 0)))), metering=stored['metering'] if stored.get('metering') in photo_session.METERING else 'centre', nights=max(0, int(stored.get('nights', 0))),
                                     floating=stored.get('floating') is True, voice=stored.get('voice') is True, keep=stored.get('keep') is True, last=stored.get('last'),
                                     at=[max(0, min(1, float(v))) for v, _ in zip(stored.get('at', self.options['at']), 'xy', strict=True)],
                                     kept=[name for name in KEPT if name in stored.get('kept', ())], wide=stored.get('wide') is True,
@@ -451,7 +453,7 @@ class Photo(Gtk.Application):
         GLib.timeout_add(60, self.display)
 
     def option_menu(self):
-        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty. The choice is kept."""
+        """Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty. The choice is kept."""
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         rows = itertools.count()
 
@@ -479,6 +481,7 @@ class Photo(Gtk.Application):
                 ('high', 'Its height', (False, True), ['Below', 'Above']),
                 ('serif', 'Its font', (False, True), ['Plain', 'Serif']),
                 ('flash', 'Flash', (0, 1, 2), ['Off', 'Auto', 'On']),
+                ('metering', 'Metering in Pro', tuple(photo_session.METERING), ['Centre', 'Matrix', 'Spot']),
                 ('pull', 'Pull the shutter', ('burst', 'gif'), ['Burst', 'GIF']),
                 ('heif', 'Format', (False, True), ['JPEG', 'HEIF']),
                 ('floating', 'Floating shutter', (False, True), ['Off', 'On']),
@@ -545,7 +548,7 @@ class Photo(Gtk.Application):
             add(title, scale)
         self.menu = Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         menu = Gtk.MenuButton(icon_name='open-menu-symbolic', popover=Gtk.Popover(child=self.menu))
-        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty'])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], ['Shape, timer, grid lines, QR codes, documents, scene optimizer, group selfie, palm, voice control, mirrored selfies, location tags, watermark, HDR, flash, metering, burst or GIF, format, extra shutter button, first mode, what is kept, filter and beauty'])
         menu.get_popover().connect('show', self.show_options)
         return menu
 
@@ -564,6 +567,8 @@ class Photo(Gtk.Application):
         for (name, _), key in self.option_keys.items():
             if name in ('corner', 'high', 'serif'):
                 key.set_sensitive(self.options['mark'])
+            if name == 'metering':
+                key.set_sensitive(mode == 'pro' and None in self.by_hand())
         self.words.set_sensitive(self.options['mark'] & 1)
 
     def lights_up(self, mode):
@@ -620,6 +625,7 @@ class Photo(Gtk.Application):
             kind = self.options['mark']
             self.session.mark = (kind & 1 and (self.options['words'] or mark.NAME), kind & 2, *(self.options[name] for name in ('corner', 'high', 'serif'))) if kind else None
             self.session.hdr = self.options['hdr'] and self.capture_mode != 'food'      # as on stock
+            self.session.metering = self.options['metering'] if self.capture_mode == 'pro' else None
         for helper in filter(None, (self.beauty, self.scenes, self.palm)):
             helper.turn = self.hold.turn
 
@@ -1253,7 +1259,7 @@ class Photo(Gtk.Application):
                 else:
                     stream = viewfinder(self.camera, self.manual) if self.manual else viewfinder(self.camera)
                     if self.session:
-                        view = direct_view(self.camera, self.manual) if self.session.direct else stream
+                        view = direct_view(self.camera, self.manual, self.session.metering) if self.session.direct else stream
                         try:
                             self.session.run(view, self.update, self.stop)
                         except Exception:
