@@ -29,6 +29,8 @@ then a picture of a sheet with its corners at PAGE. It also takes the place of t
 scene: Main Photo with the scene optimizer, without it, then Main HDR. A52_PORTRAIT is then a picture of a cup and takes the place of
 the photo, too. The first has to be finished for a drink, the second only as HDR, the third as HDR.
 heif: HEIF chosen: Main, Front and Ultra-wide save such files of the full size, Main HDR still a JPEG, as on stock.
+tips: Main with shot suggestions, then without them. A52_PORTRAIT is then an upright picture of a landscape, larger than the view, and
+  the view moves towards the disc until it is reached.
 flower: Main with the scene optimizer and without it in steady room light. A52_PORTRAIT is then a picture of a flower: the first photo
 has to get 0.4 EV less.
 hands: Pro with nothing, the shutter, ISO and both by hand. What is by hand has to be in the photo, and in steady light the other two
@@ -79,8 +81,8 @@ import time
 import threading
 from types import SimpleNamespace
 
-if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['lock'], ['apart'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice'], ['live']):
-    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|hint|heif|group|flower|hands|near|meter|touch|lock|apart|dish|auto|palm|ev|place|gif|take|extra|voice|live')
+if sys.argv[1:] not in (['main'], ['other'], ['other-hdr'], ['portrait'], ['front'], ['zoom'], ['full'], ['shapes'], ['burst'], ['filter'], ['food'], ['beauty'], ['codes'], ['flash'], ['selfie'], ['mine'], ['page'], ['scene'], ['tips'], ['hint'], ['heif'], ['group'], ['flower'], ['hands'], ['near'], ['meter'], ['touch'], ['lock'], ['apart'], ['dish'], ['auto'], ['palm'], ['ev'], ['place'], ['gif'], ['take'], ['extra'], ['voice'], ['live']):
+    raise SystemExit('usage: test-photo-window.py main|other|other-hdr|portrait|front|zoom|full|shapes|burst|filter|food|beauty|codes|flash|selfie|mine|page|scene|tips|hint|heif|group|flower|hands|near|meter|touch|lock|apart|dish|auto|palm|ev|place|gif|take|extra|voice|live')
 assert Path('/proc/device-tree/model').read_bytes() == b'Samsung Galaxy A52\0'
 assert os.environ['WLR_BACKENDS'] == 'headless' and os.environ['GDK_BACKEND'] == 'wayland'
 tmp = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
@@ -150,6 +152,9 @@ if pages:
 scenes = sys.argv[1] == 'scene'
 if scenes:
     plan = [('main', 'photo')] * 2 + [('main', 'hdr')]
+tips = sys.argv[1] == 'tips'
+if tips:
+    plan = [('main', 'photo')] * 2
 flower = sys.argv[1] == 'flower'
 if flower:
     plan = [('main', 'photo')] * 2
@@ -434,6 +439,22 @@ if smooth:
 if codes or pages or scenes or flower or dish:
     code, search = sitter(1440, 1080, False), photo.finder.scan
     photo.finder.scan = lambda _pixels, width, height, _planes: search(code, width, height, (0, 1440, 1440 * 1080, 1440))
+if tips:
+    whole, corner, path = sitter(2160, 1620, False), [360, 270], []
+
+    def turned(_pixels, width, height, _planes, real=photo.finder.scan):
+        """The part that the camera sees after it has followed the disc for one more picture"""
+        guide = app.tips
+        for k, (move, size, room) in enumerate(zip(guide.move, (1440, 1080), (720, 540))):
+            if guide.state in (photo.suggest.FOUND, photo.suggest.ON_THE_WAY, photo.suggest.STRAIGHT):
+                corner[k] = max(0, min(room, corner[k] + max(-8, min(8, round(move / 2000 * size / 2) * 2))))
+        left, top = corner
+        path.append((time.monotonic(), guide.state, *guide.move, guide.angle))
+        view = b''.join(whole[first + 2160 * row + left:first + 2160 * row + left + 1440] for first, start, rows in ((0, top, 1080), (2160 * 1620, top // 2, 540))
+                        for row in range(start, start + rows))
+        real(view, width, height, (0, 1440, 1440 * 1080, 1440))
+
+    photo.finder.scan = turned
 if palm:
     hand = sitter(1440, 1080, True)
     photo.finder.scan = lambda _pixels, width, height, _planes: app.palm.look(hand, width, height, (0, 1440, 1440 * 1080, 1440))
@@ -670,6 +691,17 @@ def finish(new):
         for numbers, step, change in toned:
             size += f', finished in {step:.2f} s for {" ".join(f"{n:.4g}" for n in numbers)}, mean change {change:.1f}'
         toned.clear()
+    if tips and good:
+        rate = sum(shot[0] - 1 < t <= shot[0] for t in frames)
+        if not results:
+            seen = [row for row in path if base['chosen'] < row[0] < shot[0]]
+            steps = [row for before, row in zip([(0, 0)] + seen, seen) if row[1] != before[1]]
+            good = [row[1] for row in steps][:2] == [photo.suggest.LOOKING, photo.suggest.FOUND] and steps[-1][1] == photo.suggest.REACHED
+            size += ', ' + ', '.join(f'state {state} after {at - base["chosen"]:.1f} s ({x:.0f} {y:.0f}, {angle:.0f} degrees)' for at, state, x, y, angle in steps)
+        else:
+            good = app.tips.state == 0 and not app.tips.wanted
+        good = good and rate >= min(14, dark_rate())
+        size += f', {rate} per s'
     if flower and good:
         shown[0] = sum(math.log2(float(x)) for x in re.findall('(?:ExposureTime|AnalogueGain|DigitalGain) = (\\S+)', told[-1][0]))
         base.setdefault('flower', shown[0])
@@ -1065,6 +1097,14 @@ def drive():
             hold[0] = base['chosen'] = time.monotonic()
             base['seen'] = 0
             return True
+        if tips and app.mode == 'preview' and app.fresh() and settled[0] != len(results):
+            settled[0] = len(results)
+            app.option_keys['tips', not results].set_active(True)
+            hold[0] = base['chosen'] = time.monotonic()
+            return True
+        if tips and not results and app.mode == 'preview' and app.tips.state != photo.suggest.REACHED:
+            hold[0] = time.monotonic()
+            return True
         if flower and app.mode == 'preview' and app.fresh() and settled[0] != len(results):
             settled[0] = len(results)
             app.option_keys['scenes', not results].set_active(True)
@@ -1258,7 +1298,7 @@ def drive():
                 return True             # must not last
             assert app.zoom_bar.zoom == (1 if len(results) == 1 else narrow)
         # 1.5 s of unbroken preview since the button
-        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or meters or locks or apart or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
+        if (zooms or full or auto or moving or taking or palm or biased or group or flower or hands or near or meters or locks or apart or shapes or bursts or looks or food or dish or smooth or codes or pages or scenes or tips or lights or says) and time.monotonic() - max([hold[0]] + frames[:1] + [b for a, b in zip(frames, frames[1:]) if b - a > .5]) < (4 if palm else 3 if full or biased else .3 if pages and len(results) == 1 else 1.5):
             return True
         if app.mode in ('idle', 'preview') and app.lens.get_selected() != index[lens, mode]:
             if lights and mode == 'pro':
@@ -1381,6 +1421,7 @@ with tempfile.TemporaryDirectory(dir=tmp) as work:
     photo.pictures = photo.videos = lambda: folder
     photo.GLib.timeout_add(50, drive)
     app.run([])
+    assert not app.awake, 'released after the end, this crashes'
     if shot:
         finish(files() - shot[1])
         print('closed right after the shutter')

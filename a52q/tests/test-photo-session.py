@@ -278,7 +278,7 @@ class Buttons(unittest.TestCase):
 
         for camera in 'main', 'front', 'wide', 'macro':
             for shape in ui.photo_session.SHAPES:
-                app = Mock(camera=camera, capture_mode='photo', options=dict(shape=shape, grid=False))
+                app = Mock(camera=camera, capture_mode='photo', options=dict(shape=shape, grid=False, tips=False))
                 ui.Photo.shape(app)
                 w, h = ui.photo_session.picture_size(camera, 'photo', shape)
                 self.assertTrue(all(side % 2 == 0 for side in app.finder.size), (camera, shape, app.finder.size))

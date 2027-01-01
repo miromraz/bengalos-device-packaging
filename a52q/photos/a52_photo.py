@@ -40,6 +40,7 @@ if SESSION:
     import qr
     import scan
     import scene
+    import suggest
     import voice
 
 COMMAND = Path.home() / '.local/bin/a52-photo'
@@ -261,7 +262,7 @@ class Photo(Gtk.Application):
         self.where = place.Place(lambda text: setattr(self, 'notice', text)) if SESSION else None
         self.next_zoom = 1
         self.timer = 0
-        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, mark=0, corner=0, high=False, serif=False, words='', pull='burst', volume='shutter', flash=0, metering='centre', heif=False, filter=None, strength=10,
+        self.options = dict(shape='3:4', timer=0, grid=False, codes=True, pages=True, scenes=True, group=True, mirror=False, hdr=True, place=False, palm=True, tips=False, mark=0, corner=0, high=False, serif=False, words='', pull='burst', volume='shutter', flash=0, metering='centre', heif=False, filter=None, strength=10,
                             nights=0, floating=False, at=[.86, .63], keep=False, last=None, voice=False, kept=[], wide=False)
         self.codes = qr.Reader(lambda text: GLib.idle_add(self.show_code, text)) if SESSION else None
         if self.codes:
@@ -276,8 +277,10 @@ class Photo(Gtk.Application):
         self.scenes = scene.Detector() if SESSION and (scene.ROOT / 'h/scene').is_file() else None
         self.held, self.moved = None, False      # by the finger that is on the viewfinder
         self.dishes = scene.Dish(lambda *found: GLib.idle_add(self.show_dish, *found)) if SESSION and (scene.ROOT / 'h/food').is_file() else None
+        self.tips = suggest.Guide(self.finder.level) if SESSION and (scene.ROOT / 'h/compose').is_file() else None
         if SESSION:
-            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm, self.gif) if reader]
+            self.finder.tips = self.tips
+            finder.scan = lambda *picture: [reader.look(*picture) for reader in (self.codes, self.pages, self.scenes, self.dishes, self.palm, self.tips, self.gif) if reader]
         self.beauty = beauty.Beauty() if SESSION and (beauty.ROOT / 'h/beauty').is_file() else None
         if self.beauty:
             self.options.update(beauty.STOCK)
@@ -287,7 +290,7 @@ class Photo(Gtk.Application):
                 self.options.update(shape=stored['shape'], timer=stored['timer'], grid=stored['grid'] is True, codes=stored.get('codes') is not False,
                                     pages='auto' if stored.get('pages') == 'auto' else stored.get('pages') is not False, scenes=stored.get('scenes') is not False,
                                     group=stored.get('group') is not False, hdr=stored.get('hdr') is not False,
-                                    mirror=stored.get('mirror') is True, place=stored.get('place') is True, palm=stored.get('palm') is not False,
+                                    mirror=stored.get('mirror') is True, place=stored.get('place') is True, palm=stored.get('palm') is not False, tips=stored.get('tips') is True,
                                     mark=max(0, min(3, int(stored.get('mark', 0)))), corner=max(0, min(1, float(stored.get('corner', 0)))),
                                     high=stored.get('high') is True, serif=stored.get('serif') is True,
                                     words=str(stored.get('words', ''))[:mark.LONGEST], pull='gif' if stored.get('pull') == 'gif' else 'burst',
@@ -533,6 +536,7 @@ class Photo(Gtk.Application):
                 ('codes', 'QR codes', (False, True), ['Off', 'On']),
                 *([('pages', 'Documents', (False, True, 'auto'), ['Off', 'On', 'Auto'])] if self.pages else []),
                 *([('scenes', 'Scene optimizer', (False, True), ['Off', 'On'])] if self.scenes else []),
+                *([('tips', 'Shot suggestions', (False, True), ['Off', 'On'])] if self.tips else []),
                 ('group', 'Wide group selfie', (False, True), ['Off', 'On']),
                 *([('palm', 'Show palm', (False, True), ['Off', 'On'])] if self.palm else []),
                 *([('voice', 'Voice control', (False, True), ['Off', 'On'])] if self.voice else []),
@@ -690,7 +694,7 @@ class Photo(Gtk.Application):
             self.session.mark = (kind & 1 and (self.options['words'] or mark.NAME), kind & 2, *(self.options[name] for name in ('corner', 'high', 'serif'))) if kind else None
             self.session.hdr = self.options['hdr'] and self.capture_mode != 'food'      # as on stock
             self.session.metering = self.options['metering'] if self.capture_mode == 'pro' else None
-        for helper in filter(None, (self.beauty, self.scenes, self.palm)):
+        for helper in filter(None, (self.beauty, self.scenes, self.palm, self.tips)):
             helper.turn = self.hold.turn
 
     def keep_options(self, changed):
@@ -788,7 +792,9 @@ class Photo(Gtk.Application):
         self.finder.size = tuple(round(side * scale / 2) * 2 for side in (w, h))     # a clip can only be cut at even places
         self.finder.top = (1080 - self.finder.size[1]) // 2
         self.finder.grid = self.options['grid']
-        self.finder.level.run(self.finder.grid)
+        self.finder.level.run(self.finder.grid or bool(self.tips) and self.options['tips'])
+        if self.tips:
+            self.tips.size = self.finder.size
         self.finder.invalidate_size()
         self.show_food()
 
@@ -936,6 +942,8 @@ class Photo(Gtk.Application):
         self.zoom_bar.set_sensitive(enabled)
 
     def set_zoom(self, zoom):
+        if self.tips:
+            self.tips.again(.1)
         if self.session:
             self.session.magnify(zoom)
             if self.spot and self.session.direct:
@@ -1472,7 +1480,7 @@ class Photo(Gtk.Application):
                                 self.beauty.close()
                             if self.pages:
                                 self.pages.scanner.close()
-                            for reader in (self.scenes, self.dishes, self.palm):
+                            for reader in (self.scenes, self.dishes, self.palm, self.tips):
                                 if reader:
                                     reader.box.close()
                     if self.session is None:
@@ -1648,6 +1656,9 @@ class Photo(Gtk.Application):
             self.session.group = 'done'
             if self.camera == 'front' and self.zoom_bar.zoom == photo_session.NARROW:
                 self.zoom_bar.set(1)
+        if self.tips:
+            self.tips.want(bool(searching and live and self.options['tips'] and self.camera != 'macro' and not self.finder.page and not self.scanning
+                                and not (self.pages and self.editor.get_visible()) and not self.code_bar.get_visible()))
         if self.palm:
             self.palm.wanted = (live and self.options['palm'] and self.mode == 'preview' and not self.timer and self.camera == 'front'
                                 and self.capture_mode in ('photo', 'hdr', 'portrait', None))
@@ -1770,6 +1781,7 @@ class Photo(Gtk.Application):
         if self.closing:
             if self.pages:
                 self.editor.leave()
+            self.stay()         # display() may run once more when the application is gone
             self.window.close()
         elif again and self.seen():
             self.open_preview()

@@ -200,9 +200,9 @@ class Finder(GObject.Object, Gdk.Paintable):
     level: draws the level that comes with them.
     circle: the sharp part of Food, middle and diameter in units of the width. page: the corners of a document.
     guide: draws where the panorama goes. lock: a padlock above the touched point, True: closed, None: none.
-    light: a circle with a sun, where the exposure is measured.
+    light: a circle with a sun, where the exposure is measured. tips: shot suggestions, which take the level's place.
     """
-    top, grid, level, circle, page, guide, lock = 0, False, None, None, None, None, None
+    top, grid, level, circle, page, guide, lock, tips = 0, False, None, None, None, None, None, None
 
     def __init__(self, mirror=False, size=(1440, 1080)):
         super().__init__()
@@ -269,8 +269,10 @@ class Finder(GObject.Object, Gdk.Paintable):
             for third in (1, 2):
                 snapshot.append_color(colour, Graphene.Rect().init(third * width / 3, 0, 1, height))
                 snapshot.append_color(colour, Graphene.Rect().init(0, third * height / 3, width, 1))
-            if self.level:
+            if self.level and not (self.tips and self.tips.wanted):
                 self.level.draw(snapshot, width, height, self.mirror)
+        if self.tips:
+            self.tips.draw(snapshot, width, height)
         if self.circle:
             x, y, side = (v * width for v in self.circle)
             mark = Gsk.RoundedRect()
