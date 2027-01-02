@@ -349,6 +349,8 @@ def one_side(stored, filtered=False):
 
 
 class Photo(Gtk.Application):
+    view = 1440, 1080       # size of the pictures for the viewfinder
+
     def __init__(self):
         super().__init__(application_id='org.a52q.Photo', flags=Gio.ApplicationFlags.NON_UNIQUE if LOCKED else Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.window = self.first = None
@@ -2297,6 +2299,11 @@ class Photo(Gtk.Application):
 
     def show_page(self, corners):
         """A page is in view, or no longer."""
+        if corners:     # in the part that the photo will have
+            part = [shown / whole for shown, whole in zip(self.finder.size[::-1], self.view[::-1])]
+            corners = [tuple((v - .5) / of + .5 for v, of in zip(corner, part)) for corner in corners]
+            if not all(0 <= v <= 1 for corner in corners for v in corner):
+                corners = None
         self.finder.page = corners if self.pages.wanted else None
         self.finder.invalidate_contents()
         self.scan_key.set_visible(self.finder.page is not None)

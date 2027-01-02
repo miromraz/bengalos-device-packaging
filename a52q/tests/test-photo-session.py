@@ -395,6 +395,18 @@ class Buttons(unittest.TestCase):
                 self.assertTrue(all(side % 2 == 0 for side in app.finder.size), (camera, shape, app.finder.size))
                 self.assertAlmostEqual(app.finder.size[0] / app.finder.size[1], w / h, delta=.01)
 
+    def test_page_in_the_shown_part(self):
+        """Its corners are those of the saved photo, which is square here. One that is cut off cannot be scanned."""
+        import a52_photo as ui
+
+        app = Mock(view=(1440, 1080), options=dict(pages=True))
+        app.finder.size, app.finder.get_intrinsic_aspect_ratio.return_value = (1080, 1080), 1
+        app.preview.get_width.return_value = app.preview.get_height.return_value = 360
+        ui.Photo.show_page(app, [(.25, .5), (.75, .5), (.75, .875), (.25, .875)])
+        self.assertEqual(app.finder.page, [(.25, .5), (.75, .5), (.75, 1), (.25, 1)])
+        ui.Photo.show_page(app, [(.25, .1), (.75, .5), (.75, .875), (.25, .875)])
+        self.assertIsNone(app.finder.page)
+
     def test_scan_survives_a_full_disk(self):
         import scan
 
