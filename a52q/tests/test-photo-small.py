@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory() as work:
 
     # The floating shutter goes away on the fixed one, and only there. A push up on that one brings it back.
     kept = dict(floating=True, at=[.1, .1])
-    app = SimpleNamespace(shutter=Gtk.Button(valign=Gtk.Align.END, halign=Gtk.Align.CENTER), keep_options=kept.update, options=kept, mode='preview', pulled=False, locked=False)
+    app = SimpleNamespace(shutter=Gtk.Button(valign=Gtk.Align.END, halign=Gtk.Align.CENTER), keep_options=kept.update, options=kept, mode='preview', pulled=False, locked=False, recorder=None)
     app.shutter.set_size_request(192, 56)
     app.floating = photo.Floating([.1, .1], None)
     app.floating.set_visible(True)

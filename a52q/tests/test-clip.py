@@ -27,7 +27,9 @@ picture = b''.join(rows) + (bytes([110, 160]) * (W // 2) + bytes(ROW - W)) * (H 
 with tempfile.TemporaryDirectory() as folder:
     for word, mirrored, corner, part in ((6, False, (1, 0), (1440, 1080)), (8, True, (1, 1), (1440, 1080)), (1, False, None, (1440, 810))):
         output = Path(folder) / 'new' / f'{word}.mp4'
-        taking = clip.Clip(output, part, word, mirrored, ['-metadata', 'location=+48.8584+002.2945/'])
+        recorder = clip.ready()      # the finger goes down, a clip begins half a second later
+        time.sleep(.5)
+        taking = clip.Clip(output, part, word, mirrored, ['-metadata', 'location=+48.8584+002.2945/'], recorder)
         start = time.monotonic()
         for n in range(75):
             time.sleep(max(0, start + n / 30 - time.monotonic()))
@@ -40,10 +42,10 @@ with tempfile.TemporaryDirectory() as folder:
         assert [f.name for f in output.parent.iterdir() if f.name.startswith('.')] == []
         about = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-count_packets', '-show_streams', '-show_format', '-of', 'json', output]))
         video, sound = about['streams']
-        print(word, video['width'], video['height'], video['nb_read_packets'], video['duration'], sound['duration'], video.get('color_range'), video['start_time'])
+        print(word, video['width'], video['height'], video['nb_read_packets'], video['duration'], sound['duration'], video.get('color_range'), video['start_time'], sound['start_time'])
         assert (video['width'], video['height'], video['color_range'], video['color_space']) == (*part, 'pc', 'smpte170m')
         assert int(video['nb_read_packets']) == 75 and abs(float(video['duration']) - float(sound['start_time']) - float(sound['duration'])) < .15      # the sound begins a little later
-        assert abs(float(video['start_time'])) < .03 and '+48.8584+002.2945/' in about['format']['tags'].values()
+        assert abs(float(video['start_time'])) < .03 and float(sound['start_time']) < .25 and '+48.8584+002.2945/' in about['format']['tags'].values()
         times = list(map(float, subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', output], text=True).split()))
         assert all(.031 < b - a < .036 for a, b in zip(times, times[1:])), times
         data = subprocess.check_output(['ffmpeg', '-v', 'error', '-ss', '1', '-i', output, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'])

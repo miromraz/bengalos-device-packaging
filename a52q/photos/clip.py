@@ -48,6 +48,11 @@ def cut(picture, part, size, mirrored):
     return b''.join(rows)
 
 
+def ready():
+    """A recorder that loads everything while the finger waits for the clip to begin, which takes it 0.4 s"""
+    return subprocess.Popen([sys.executable, PROGRAM, 'record'], stdin=subprocess.PIPE)
+
+
 class Pictures:
     """For gst_run.run(): what comes in through the pipe, each picture after its moment"""
     def __init__(self, size, stop):
@@ -81,7 +86,9 @@ class Pictures:
         self.g.gst_object_unref(sound)
         # The file begins with the first picture, which is older than this recorder. Without a start time the pipeline keeps the base time.
         self.first = self.take()
-        self.begin = self.first[0] if self.first else time.monotonic_ns()
+        if not self.first:
+            raise RuntimeError('no picture came')
+        self.begin = self.first[0]
         self.g.gst_element_set_start_time(pipe, 2**64 - 1)
         self.g.gst_element_set_base_time(pipe, self.begin)
 
@@ -107,14 +114,14 @@ class Pictures:
 
 
 class Clip:
-    def __init__(self, output, part, orientation, mirrored, tags=()):
-        """part: how much of the viewfinder's picture the photo would have, width and height"""
+    def __init__(self, output, part, orientation, mirrored, tags=(), process=None):
+        """part: how much of the viewfinder's picture the photo would have, width and height. process: from ready()"""
         self.output, self.part, self.orientation, self.mirrored, self.tags = output, part, orientation, mirrored, tags
         self.size = [-(-v // step) * step for v, step in zip(part, STEPS)]
         output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.folder = tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-')
-        self.start, self.process, self.failed = time.monotonic(), None, False
-        self.waiting = queue.Queue(30)          # the recorder needs up to a second to start
+        self.start, self.process, self.failed = time.monotonic(), process or ready(), False
+        self.waiting = queue.Queue(30)          # until the recorder is there
         self.writer = threading.Thread(target=self.write, daemon=True)
         self.writer.start()
 
@@ -139,12 +146,9 @@ class Clip:
 
     def write(self):
         try:
+            self.process.stdin.write('{} {} {}/capture.mkv\n'.format(*self.size, self.folder.name).encode())
             while pair := self.waiting.get():
                 moment, picture = pair
-                if not self.process:
-                    self.process = subprocess.Popen(
-                        [sys.executable, PROGRAM, *map(str, self.size), self.folder.name + '/capture.mkv'],
-                        stdin=subprocess.PIPE)
                 self.process.stdin.write(moment.to_bytes(8, 'little'))
                 self.process.stdin.write(cut(picture, self.part, self.size, self.mirrored))
         except OSError:
@@ -158,8 +162,6 @@ class Clip:
         self.writer.join()
         with self.folder as folder:
             try:
-                if not self.process:
-                    raise OSError('no picture came')
                 self.process.communicate(timeout=20)
                 if self.process.returncode:
                     raise OSError('the recorder failed')
@@ -178,18 +180,21 @@ class Clip:
                 os.link(clip, self.output)
                 return self.output
             except (OSError, subprocess.SubprocessError) as error:
-                if self.process:
-                    self.process.kill()
-                    self.process.wait()
+                self.process.kill()
+                self.process.wait()
                 print(f'Quick take: {error}', file=sys.stderr, flush=True)
                 return None
 
 
 def main():
     import gst_run
-    w, h = map(int, sys.argv[1:3])
+    g = c.CDLL('libgstreamer-1.0.so.0')
+    g.gst_init(None, None)
+    g.gst_parse_launch(pipeline(*STEPS, '/dev/null').encode(), None)     # only for the plugins, they take the longest
+    w, h, target = sys.stdin.buffer.readline().decode().rstrip('\n').split(' ', 2)
+    w, h = int(w), int(h)
     stop = threading.Event()
-    gst_run.run(pipeline(w, h, sys.argv[3]), LIMIT + 60, on_frame=Pictures(w * h * 3 // 2, stop), stop=stop)
+    gst_run.run(pipeline(w, h, target), LIMIT + 60, on_frame=Pictures(w * h * 3 // 2, stop), stop=stop)
 
 
 if __name__ == '__main__':

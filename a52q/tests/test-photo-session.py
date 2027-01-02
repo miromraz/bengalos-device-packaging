@@ -82,7 +82,7 @@ class Buttons(unittest.TestCase):
         """The shutter held down records until the finger leaves. Pushed up, it records until the next touch."""
         import a52_photo as ui
 
-        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, crammed=lambda: False, options=dict(filter=None, at=None), floating=Mock(at=None))
+        app = Mock(camera='main', capture_mode='photo', mode='preview', timer=0, shot=0, pulled=False, spent=False, locked=False, gif=None, recorder=None, crammed=lambda: False, options=dict(filter=None, at=None), floating=Mock(at=None))
         app.session.full = app.session.fallback = False
         app.end_hold, app.upright, app.where.now.return_value = lambda: ui.Photo.end_hold(app), lambda: (6, False), (48.8584, 2.2945, None, 0)
         with patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: setattr(self, 'args', args), finish=lambda self: None))), \
@@ -91,12 +91,19 @@ class Buttons(unittest.TestCase):
                 with patch.multiple(app, **change):
                     ui.Photo.film(app, Mock())
                     self.assertFalse(app.pulled)
-            finger = Mock()
+            finger, app.let_go = Mock(), lambda: ui.Photo.let_go(app)
+            with patch.object(ui.clip, 'ready') as ready:       # loads while the finger waits
+                ui.Photo.touched(app)
+                ui.Photo.let_go(app)
+                ready.return_value.kill.assert_called_once()
+                self.assertIsNone(app.recorder)
+                ui.Photo.touched(app)
             ui.Photo.film(app, finger)
             finger.set_state.assert_called_once()
             path, part, *rest = app.gif.args
             self.assertRegex(path.name, r'^A52-\d+-\d+\.mp4$')
-            self.assertEqual((part, rest), (app.finder.size, [6, False, ['-metadata', 'location=+48.8584+002.2945/']]))
+            self.assertEqual((part, rest), (app.finder.size, [6, False, ['-metadata', 'location=+48.8584+002.2945/'], ready.return_value]))
+            self.assertIsNone(app.recorder)
             ui.Photo.pull(app, finger, 0, 40)
             self.assertFalse(app.locked)
             ui.Photo.let_go(app)

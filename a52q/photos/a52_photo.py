@@ -492,9 +492,10 @@ class Photo(Gtk.Application):
         self.shutter.add_css_class('pill')
         self.shutter.add_css_class('suggested-action')
         self.shutter.connect('clicked', self.tap)
+        self.recorder = None
         self.pulled = self.spent = False     # spent: one burst for each pull, also when it ends by itself
         pull = Gtk.GestureDrag()
-        pull.connect('drag-begin', self.let_go)
+        pull.connect('drag-begin', self.touched)
         pull.connect('drag-update', self.pull)
         pull.connect('drag-end', self.let_go)
         self.shutter.add_controller(pull)
@@ -1874,7 +1875,8 @@ class Photo(Gtk.Application):
         at = self.where.now()
         try:
             self.gif = clip.Clip(videos() / name, self.finder.size, *self.upright(),
-                                 ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [])
+                                 ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [], self.recorder)
+            self.recorder = None
         except OSError:
             self.notice = NO_ROOM
             return
@@ -1892,8 +1894,17 @@ class Photo(Gtk.Application):
         return photo_session.upright(self.session.core['CAMERAS'][self.camera][5], self.camera,
                                      dict(turn=self.session.turn, mirror=self.session.mirror))
 
+    def touched(self, *_):
+        self.let_go()
+        if self.mode == 'preview' and self.capture_mode in ('photo', None):
+            self.recorder = clip.ready()
+
     def let_go(self, *_):
         self.spent = False
+        if self.recorder:       # it was no clip
+            self.recorder.kill()
+            self.recorder.wait()
+            self.recorder = None
         if self.floating.at != self.options['at']:
             self.dropped(self.floating.at)
         if self.locked:         # the next touch ends the clip
