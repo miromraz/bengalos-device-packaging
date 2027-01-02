@@ -84,6 +84,15 @@ def offline():
     assert clear < 2 and all(a == b for a, (_, b) in zip(kept, dark))
 
 
+def turned():
+    """The moment lies as the phone was held at the press, also if it is turned in the second after it."""
+    moment = super_slow.Moment.__new__(super_slow.Moment)
+    moment.pressed = super_slow.threading.Event()
+    moment.press(90)
+    assert moment.turn == 90 and moment.pressed.is_set()
+
+
+turned()
 offline()
 if len(sys.argv) < 3:
     raise SystemExit('PASS')

@@ -237,7 +237,9 @@ class Moment(camera_view.Direct):
         self.before, self.slow, self.after = deque(), [], []        # each: time in ns, picture
         self.count = self.next = 0
 
-    def press(self):
+    def press(self, turn=0):
+        """turn: of the phone now, not when the second after the moment is over"""
+        self.turn = turn
         self.pressed.set()
 
     def attach(self, pipe):

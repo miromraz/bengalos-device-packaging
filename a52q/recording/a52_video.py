@@ -754,7 +754,7 @@ class Video(Gtk.Application):
         elif self.mode == 'idle':
             self.start(False)
         elif self.mode == 'preview' and self.super_slow:
-            self.direct.press()
+            self.direct.press(self.hold.turn)
             self.mode = 'recording'
             self.choices(False)
             self.button.set_sensitive(False)
@@ -907,7 +907,7 @@ class Video(Gtk.Application):
                     output = self.destination()
                     super_slow.save(direct, output, lambda part: GLib.idle_add(
                         self.status.set_text, f'Making the slow motion… {part:.0%}'),
-                                    recorder.rotation(camera, self.hold.turn))
+                                    recorder.rotation(camera, direct.turn))
             elif recording:
                 output = self.destination()
                 saved = recorder.record(output, height, 10 if take else None, on_frame=direct or frame, stop=self.stop,

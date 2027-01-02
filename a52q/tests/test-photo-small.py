@@ -424,6 +424,8 @@ with tempfile.TemporaryDirectory() as work:
     ends = [threading.Thread(target=lambda app, name: [kept_by(app, **{name: n}) for n in range(200)], args=(app, name)) for app, name in ((one, 'a'), (two, 'b'))]
     [end.start() for end in ends], [end.join() for end in ends]
     assert photo.kept_before() == dict(shape='3:4', grid=True, timer=2, a=199, b=199), photo.kept_before()
+    photo.OPTIONS.write_text('{"shape": "3:4", "timer": 0, "grid": true, "other": null}')      # damaged, but it has to start
+    photo.Photo()
     photo.OPTIONS.write_text('{"shape": "round", "grid')
     one.sound = False       # as after a start with that
     assert kept_by(one, grid=True) == one.options

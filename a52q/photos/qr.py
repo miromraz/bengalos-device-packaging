@@ -21,15 +21,16 @@ def library():
     return zbar
 
 
-def decode(zbar, pixels, width, height, start, row):
-    """The text of a code in the brightness plane, or None"""
+def decode(zbar, pixels, width, height, start, row, size=None):
+    """The text of a code in the brightness plane, or None. size: only look at so much in the middle"""
+    w, h = size or (width, height)
     scanner, image = ctypes.c_void_p(zbar.zbar_image_scanner_create()), ctypes.c_void_p(zbar.zbar_image_create())
     try:
         zbar.zbar_image_scanner_set_config(scanner, 0, 0, 0)        # no other kind of code
         zbar.zbar_image_scanner_set_config(scanner, 64, 0, 1)       # QR
         zbar.zbar_image_set_format(image, ctypes.c_ulong(Y800))
         zbar.zbar_image_set_size(image, row, height)
-        zbar.zbar_image_set_crop(image, 0, 0, width, height)
+        zbar.zbar_image_set_crop(image, (width - w) // 2, (height - h) // 2, w, h)
         plane = pixels[start:start + row * height]
         zbar.zbar_image_set_data(image, plane, ctypes.c_ulong(len(plane)), None)
         if zbar.zbar_scan_image(scanner, image) < 1:
@@ -148,6 +149,7 @@ class Reader:
     """look() gets every viewfinder picture. found(text) is called from another thread while 'wanted' is set."""
     wanted = busy = False
     last = 0
+    size = None         # of what the viewfinder shows of each picture
 
     def __init__(self, found):
         self.zbar, self.found = library(), found
@@ -159,7 +161,7 @@ class Reader:
 
     def read(self, *picture):
         try:
-            text = decode(self.zbar, *picture)
+            text = decode(self.zbar, *picture, self.size)
             if text and self.wanted:
                 self.found(text)
         finally:

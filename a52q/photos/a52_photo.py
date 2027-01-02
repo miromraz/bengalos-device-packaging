@@ -429,7 +429,7 @@ class Photo(Gtk.Application):
                     self.options.update({side: [max(0, min(beauty.STRONGEST, int(level))) for level, _ in zip(stored[side], beauty.LEVELS, strict=True)]
                                          for side in beauty.STOCK if side in stored})
                 self.sound = True
-        except (OSError, ValueError, KeyError, TypeError, NameError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, NameError):
             pass
 
     def start(self, what):
@@ -1250,8 +1250,9 @@ class Photo(Gtk.Application):
         self.finder.top = (1080 - self.finder.size[1]) // 2
         self.finder.grid = self.options['grid']
         self.finder.level.run(self.finder.grid or bool(self.tips) and self.options['tips'])
-        if self.tips:
-            self.tips.size = self.finder.size
+        for reader in self.tips, self.codes:
+            if reader:
+                reader.size = self.finder.size
         self.finder.invalidate_size()
         self.show_food()
 

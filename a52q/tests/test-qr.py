@@ -40,6 +40,9 @@ for size, turn in ((12, 0), (12, 1), (6, 2), (4, 3)):
     start = time.monotonic()
     assert qr.decode(zbar, *plane(size, turn)) == 'https://example.org/a52', (size, turn)
     print(f'{size} pixels per module, turned {turn}x: {(time.monotonic() - start) * 1e3:.0f} ms with the drawing')
+edge = plane(4, at=(20, 300))
+assert qr.decode(zbar, *edge) and not qr.decode(zbar, *edge, (1080, 1080)), 'a square viewfinder does not show this one'
+assert qr.decode(zbar, *plane(4), (1080, 1080))
 empty = bytes(120 + i % 7 for i in range(1472 * 1080))
 start = time.monotonic()
 assert qr.decode(zbar, empty, 1440, 1080, 0, 1472) is None
