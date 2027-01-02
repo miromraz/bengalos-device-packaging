@@ -169,6 +169,7 @@ class Session:
         self.history = ''
         self.advice = None      # the mode that stock would suggest
         self.group = False      # two faces or more for a while
+        self.faces = ()
         self.core = runpy.run_path(str(HERE / 'a52-photo'))
         self.pending = None
 

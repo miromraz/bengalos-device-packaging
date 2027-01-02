@@ -40,6 +40,7 @@ class Guide:
     wanted = busy = off = False
     turn = next = state = run = told = 0
     size, move, angle = (1440, 1080), (0, 0), 0
+    faces = ()          # left, top, width and height of each as parts of the viewfinder picture
     since = found = 0
     before = seen = b''
 
@@ -80,18 +81,20 @@ class Guide:
             if not calm:
                 return
         self.busy = True
-        threading.Thread(target=self.read, args=(self.run, points, pixels, width, height, planes), daemon=True).start()
+        threading.Thread(target=self.read, args=(self.run, points, pixels, width, height, planes, self.faces), daemon=True).start()
 
-    def read(self, run, points, pixels, width, height, planes):
+    def read(self, run, points, pixels, width, height, planes, faces):
         try:
             w, h = self.size
             left, top = (max(0, whole - part) // 4 * 2 for whole, part in ((width, w), (height, h)))
             part = planes[0] + top * planes[1] + left, planes[1], planes[2] + top // 2 * planes[3] + left, planes[3]
             fresh, self.told = run != self.told, run
-            # ponytail: no faces. They need a detector beside the viewfinder of the back cameras.
-            head = struct.pack('<4ifi', w, h, (scene.UPRIGHT + self.turn) % 360, fresh, tilt(self.level.place, self.angle == DOWN), 0)
+            boxes = [(max(0, round(x * width) - left), max(0, round(y * height) - top), min(w, round((x + wide) * width) - left), min(h, round((y + high) * height) - top))
+                     for x, y, wide, high in faces[:10]]
+            boxes = [box for box in boxes if box[0] < box[2] and box[1] < box[3]]       # the others are not in sight
+            head = struct.pack('<4ifi', w, h, (scene.UPRIGHT + self.turn) % 360, fresh, tilt(self.level.place, self.angle == DOWN), len(boxes))
             with self.box.lock:
-                answer = self.box.ask(head, beauty.tight(pixels, w, h, part))
+                answer = self.box.ask(head, *(struct.pack('<4i', *box) for box in boxes), beauty.tight(pixels, w, h, part))
                 state, x, y, angle, _ = struct.unpack('<i3fi', answer(20))
             if run == self.run:
                 if state == GONE and (points or self.state == REACHED):     # nothing found, or reached and held for long

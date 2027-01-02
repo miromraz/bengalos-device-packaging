@@ -24,7 +24,9 @@ import struct, sys
 into, out = sys.stdin.buffer, sys.stdout.buffer
 while head := into.read(24):
     w, h, angle, flags, tilt, faces = struct.unpack('<4ifi', head)
+    boxes = [struct.unpack('<4i', into.read(16)) for _ in range(faces)]
     data = into.read(w * h * 3 // 2)
+    if boxes: tilt, faces = boxes[-1][0] * 1000 + boxes[-1][1], faces * 10000 + boxes[-1][2] * 100 + boxes[-1][3]
     if data[0] == 99 or len(set(data[:w * h])) > 1 or set(data[w * h:]) != {7}: break
     out.write(struct.pack('<i3fi', data[0], w * 1000 + h, angle * 10 + flags, tilt, faces)); out.flush()
 '''
@@ -77,6 +79,12 @@ assert guide.state == 0 and show(1, times=2) == 0, 'does not wait for the zoom'
 time.sleep(.11)
 assert show(5, times=2) == suggest.GONE and guide.move[1] == 1801
 assert show(5, times=3) == suggest.GONE and show(50) == suggest.LOOKING
+guide.faces = [(0, 0, .1, .05), (.5, .5, .25, .25), (0, .5, .25, .5)]      # the first is beside the part that counts, the last reaches over its edge
+told, guide.box.ask = [], lambda *parts, real=guide.box.ask: told.append(parts) or real(*parts)
+assert show(1, times=2) == suggest.FOUND and guide.angle == 20 and struct.unpack('<i', told[-1][0][-4:]) == (2,), (guide.angle, told[-1][0])
+assert [struct.unpack('<4i', box) for box in told[-1][1:-1]] == [(24, 20, 40, 32), (0, 20, 8, 40)], told[-1][1:-1]
+guide.faces = ()
+assert show(7) == suggest.ON_THE_WAY and len(told[-1]) == 2
 guide.want(False)
 assert guide.state == 0 and show(1, times=2) == 0
 guide.want(True)

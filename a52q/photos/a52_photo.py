@@ -2405,6 +2405,7 @@ class Photo(Gtk.Application):
             if self.camera == 'front' and self.zoom_bar.zoom == photo_session.NARROW:
                 self.zoom_bar.set(1)
         if self.tips:
+            self.tips.faces = self.session.faces if live else ()
             self.tips.want(bool(searching and live and self.options['tips'] and self.camera != 'macro' and not self.finder.page and not self.scanning
                                 and not (self.pages and self.editor.get_visible()) and not self.code_bar.get_visible()))
         if self.palm:
