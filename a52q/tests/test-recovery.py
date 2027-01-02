@@ -78,6 +78,19 @@ with tempfile.TemporaryDirectory(prefix="A52 'test' ") as tmp:
     recorder.recover(original, out)
     check(original, -90)
     print('PASS recovery after timing refusal')
+    # Sound that starts late, ends early or stops a little before the pictures: the clip is saved with all it has.
+    for start, end, want in (1.1, 4, 2), (0, 1.6, 2), (0, 2.9, 1.9):
+        late = folder / 'late.mkv'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', fixture, '-itsoffset', str(start), '-f', 'lavfi',
+                        '-i', f'anullsrc=r=48000:cl=stereo:d={end - start}', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', late], check=True)
+        with patch.object(recorder.gst_run, 'run', lambda desc, *args, **kwargs: shutil.copyfile(late, re.search('location=(.*)', desc)[1])):
+            recorder.record(out, 1080, None, on_frame=lambda _: None, stop=threading.Event())
+        _, video, audio = recorder.probe(str(out))
+        assert abs(video[0]) < .001 and abs(video[1] - want) < .05 and not recorder.pending(folder), (start, end, video, audio)
+        assert abs(audio[0] - max(start - 1, 0)) < .025 and abs(audio[1] - min(end - 1, want)) < .05, (start, end, audio)
+        out.unlink()
+        late.unlink()
+    print('PASS clips with late or lost sound')
     for failure in ('mux', 'collision', 'device', 'exit'):
         capture = {'mux': write, 'collision': collision, 'device': fail_after, 'exit': abort}[failure]
         with patch.object(recorder.gst_run, 'run', capture), patch.object(

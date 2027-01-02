@@ -212,6 +212,19 @@ class HighSpeed(unittest.TestCase):
         self.assertLessEqual(abs(audio[0]), .025)
         self.assertLessEqual(abs(video[1]-audio[1]), .05)
 
+    def test_missing_sound(self):
+        """Sound that is lost 0.4 s before the end: silence there, and the clip is kept."""
+        with patch.object(hfr, 'pipeline', lambda *a: synthetic(*a).replace('audiotestsrc', 'audiotestsrc num-buffers=30')):
+            recorder.record(self.clip, 1080, 1, fps=60)
+        _, video, audio = recorder.probe(str(self.clip), fps=60)
+        self.assertEqual(video[2], 60)
+        self.assertLessEqual(abs(audio[0]), .025)
+        self.assertLessEqual(abs(video[1]-audio[1]), .05)
+        sound = memoryview(sp.run(['ffmpeg', '-v', 'error', '-i', self.clip, '-ac', '1', '-ar', '1000', '-f', 's16le', '-'],
+                                  check=True, capture_output=True).stdout).cast('h')
+        self.assertGreater(max(map(abs, sound[100:400])), 1000)
+        self.assertLess(max(map(abs, sound[800:])), 50)
+
     @unittest.skipUnless(os.getenv('A52_LONG_TEST'), 'set A52_LONG_TEST=1 for full-minute fixtures')
     def test_minute(self):
         def untimed(*args):

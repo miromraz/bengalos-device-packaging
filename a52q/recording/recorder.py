@@ -359,10 +359,11 @@ def finish_hfr(src, dest, fps, live, camera='main', turn=0, mirror=False):
     mux = ['-c', 'copy']
     if sound:
         audio, = sound
-        if audio[0] > video[0] + .025 or audio[1] < video[1] - .050 or audio[3] > .025:
-            raise ValueError('Microphone did not cover the recording')
         span = video[1] - video[0]
-        if abs(span - duration) < .010:
+        whole = audio[0] <= video[0] + .025 and audio[1] >= video[1] - .050 and audio[3] <= .025
+        # Silence where sound is missing: the clip cannot be taken again.
+        fill = '' if whole else f'aresample=async=1:min_hard_comp=.02:first_pts=0,apad=whole_dur={span},'
+        if whole and abs(span - duration) < .010:
             mux += ['-ss', str(video[0]), '-t', str(duration)]
         else:
             # At 60.06 fps the microphone would drift by 60 ms in a minute.
@@ -370,7 +371,7 @@ def finish_hfr(src, dest, fps, live, camera='main', turn=0, mirror=False):
             # -t here would discard the last pictures from a slower sensor.
             rate = round(48000 * span / duration)
             mux = ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-af',
-                   f'atrim=start={video[0]}:end={video[1]},asetpts=PTS-STARTPTS,'
+                   f'atrim=start={video[0]}:end={video[1]},asetpts=PTS-{f"{video[0]}/TB" if fill else "STARTPTS"},{fill}'
                    f'asetrate={rate},aresample=48000']
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-copyts', *rotate,
                     *input_options(src), '-i', src, *mux, *options,
@@ -407,16 +408,17 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None,
     if height not in sizes(camera) or (original['width'], original['height']) != MODES[height][2:4]:
         raise ValueError('Unexpected camera dimensions')
     rotate = []
-    overlap = min(v[1], a[1]) - v[0]
-    if round(a[0] * 1e6) - round(v[0] * 1e6) > 25_000 or round(overlap * 1e6) < 300_000:
-        raise ValueError('Insufficient overlapping camera and microphone data')
+    # Stop ends both tracks within a few packets: cut to the shorter one. Sound that was lost earlier must not cost pictures.
+    overlap = (a[1] if v[1] - .5 < a[1] < v[1] else v[1]) - v[0]
+    if round(overlap * 1e6) < 300_000:
+        raise ValueError('Insufficient camera data')
     if seconds is None:
         # Keep the measured interval. Adding the start back to this float can
         # put a valid capture just beyond its own end (1.009 to 5.015 s).
         seconds = overlap
         rotate = ['-display_rotation:v:0', str(rotation(camera, turn, mirror))]
-    elif overlap + 0.000001 < seconds:
-        raise ValueError('Insufficient overlapping camera and microphone data')
+    elif v[1] - v[0] + 0.000001 < seconds:
+        raise ValueError('Insufficient camera data')
     # probe() reports absolute packet PTS. Keep that time base through the
     # output seek, even if the microphone's first packet arrived after zero.
     # Rebasing the input first would seek past the initial video keyframe.
@@ -436,10 +438,10 @@ def finish(height, seconds, directory=Path('.'), *, camera='main', capture=None,
 def check_track_times(video, audio, seconds):
     # ffprobe reports six decimals. A 50 ms difference such as 2.00 - 1.95
     # rounds above the limit in binary floating point.
+    # Late or missing sound is printed above, not refused: the clip cannot be taken again.
     end = round(seconds * 1_000_000)
     v, a = [[round(t * 1_000_000) for t in track[:2]] for track in (video, audio)]
-    if (abs(v[0] - a[0]) > 25_000 or abs(v[1] - a[1]) > 50_000 or
-            any(abs(start) > 25_000 or abs(stop - end) > 50_000 for start, stop in (v, a))):
+    if abs(v[0]) > 25_000 or abs(v[1] - end) > 50_000 or a[0] < -25_000 or a[1] - end > 50_000:
         raise ValueError(f'Track timing outside limits, video {v}, audio {a}, target {end} us')
 
 
