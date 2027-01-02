@@ -58,6 +58,20 @@ with tempfile.TemporaryDirectory() as folder:
         assert abs(red - 135) < 12 and abs(blue - 58) < 12, (red, blue)
         if corner:
             assert [(x, y) for x in (0, 1) for y in (0, 1) if min(spot(x * wide + 20, y * high + 20)) > 180] == [corner]
+    class Dark:
+        """In place of a filter, which needs a graphics chip"""
+        def apply_nv12(self, path, width, height):
+            with open(path, 'r+b') as photo:
+                assert photo.seek(0, 2) == width * height * 3 // 2 == 1536 * 1088 * 3 // 2
+                photo.seek(0)
+                photo.write(bytes([20]) * width * height)
+    shaded, start = clip.Clip(Path(folder) / 'dark.mp4', (1440, 1080), 1, False, look=Dark()), time.monotonic()
+    for n in range(20):
+        time.sleep(max(0, start + n / 30 - time.monotonic()))
+        clip.camera_view.moment = round((start + n / 30 - .08) * 1e9)
+        shaded.look(picture, W, H, (0, ROW, ROW * H, ROW))
+    light = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', shaded.finish(), '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+    assert len(light) == 20 * W * H and max(light[::997]) < 30, 'the filter is not in the clip'
     # Shorter than the recorder needs to start. Nothing of it gets lost.
     brief, start = clip.Clip(Path(folder) / 'brief.mp4', (1440, 1080), 1, False), time.monotonic()
     for n in range(8):

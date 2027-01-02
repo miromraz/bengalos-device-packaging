@@ -114,9 +114,10 @@ class Pictures:
 
 
 class Clip:
-    def __init__(self, output, part, orientation, mirrored, tags=(), process=None):
-        """part: how much of the viewfinder's picture the photo would have, width and height. process: from ready()"""
+    def __init__(self, output, part, orientation, mirrored, tags=(), process=None, look=None):
+        """part: how much of the viewfinder's picture the photo would have, width and height. process: from ready(). look: a filter"""
         self.output, self.part, self.orientation, self.mirrored, self.tags = output, part, orientation, mirrored, tags
+        self.filter = look
         self.size = [-(-v // step) * step for v, step in zip(part, STEPS)]
         output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.folder = tempfile.TemporaryDirectory(dir=output.parent, prefix='.a52-')
@@ -147,10 +148,16 @@ class Clip:
     def write(self):
         try:
             self.process.stdin.write('{} {} {}/capture.mkv\n'.format(*self.size, self.folder.name).encode())
-            while pair := self.waiting.get():
-                moment, picture = pair
-                self.process.stdin.write(moment.to_bytes(8, 'little'))
-                self.process.stdin.write(cut(picture, self.part, self.size, self.mirrored))
+            with open(os.memfd_create('picture'), 'r+b', buffering=0) as sheet:
+                while pair := self.waiting.get():
+                    moment, picture = pair
+                    picture = cut(picture, self.part, self.size, self.mirrored)
+                    if self.filter:
+                        os.pwrite(sheet.fileno(), picture, 0)
+                        self.filter.apply_nv12(f'/proc/self/fd/{sheet.fileno()}', *self.size)
+                        picture = os.pread(sheet.fileno(), len(picture), 0)
+                    self.process.stdin.write(moment.to_bytes(8, 'little'))
+                    self.process.stdin.write(picture)
         except OSError:
             self.failed = True
             while self.waiting.get():

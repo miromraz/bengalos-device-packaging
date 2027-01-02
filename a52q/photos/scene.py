@@ -4,6 +4,7 @@ The scene optimizer of the stock camera app. Its detector says what is in the vi
 photo for that. It also finishes every HDR photo of the back cameras. Other detectors find the dish in Food mode and an open palm
 in front of a selfie. Samsung's own libraries do all this in a closed box.
 """
+import json
 import math
 from pathlib import Path
 import struct
@@ -17,6 +18,7 @@ import pro
 
 ROOT = Path.home() / '.local/lib/a52-scene/root'
 TEXT, FLOWER = 2, 4     # the detector's numbers for them
+COLOURS = ROOT.parent / 'colours.json'      # {"the detector's number": [red, blue]}, private like the libraries beside it
 UPRIGHT, SELFIE = 90, 270       # the pictures of the back cameras and of Front lie on their side
 OFTEN = .1              # seconds between two looks for a palm. ponytail: stock looks at every picture it has time for.
 AGAIN, CALM = 1.5, .3   # seconds from one look to the next, as on stock, and how long the picture has to stay the same
@@ -42,6 +44,10 @@ class Detector:
 
     def __init__(self):
         self.box = beauty.Box(ROOT, '/h/scene')
+        try:
+            self.colours = {int(scene): tuple(gains) for scene, gains in json.loads(COLOURS.read_text()).items()}
+        except (OSError, ValueError):
+            self.colours = {}
 
     def want(self, wanted):
         self.wanted = wanted

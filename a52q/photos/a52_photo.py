@@ -1865,8 +1865,8 @@ class Photo(Gtk.Application):
         if self.pulled or self.mode != 'preview' or self.timer or not self.fresh() or not self.session or self.session.fallback or \
                 self.capture_mode not in ('photo', None) or self.crammed():
             return
-        if self.session.full or self.options['filter']:
-            self.notice = 'No video with ' + ('this many megapixels' if self.session.full else 'a filter')
+        if self.session.full:
+            self.notice = 'No video with this many megapixels'
             return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         name = datetime.now().strftime('A52-%Y%m%d-%H%M%S.mp4')
@@ -1874,7 +1874,8 @@ class Photo(Gtk.Application):
         at = self.where.now()
         try:
             self.gif = clip.Clip(videos() / name, self.finder.size, *self.upright(),
-                                 ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [], self.recorder)
+                                 ['-metadata', f'location={at[0]:+08.4f}{at[1]:+09.4f}/'] if at else [], self.recorder,
+                                 filters.Filter(self.options['filter'], self.options['strength']) if self.options['filter'] else None)
             self.recorder = None
         except OSError:
             self.notice = NO_ROOM
@@ -2387,7 +2388,9 @@ class Photo(Gtk.Application):
             self.lead(getattr(self.session, 'guide', None) if self.mode == 'preview' and self.capture_mode == 'portrait' and not self.timer else None)
         self.offer(self.session.advice if back and live and not self.timer else None)
         if back and live and self.scenes:
-            self.expose(self.optimizes() and self.scenes.scene == scene.FLOWER and self.session.advice != 'Night')
+            seen = self.optimizes() and self.scenes.scene
+            self.expose(seen == scene.FLOWER and self.session.advice != 'Night')
+            self.session.shift(self.scenes.colours.get(seen, (1, 1)))
         if live and self.options['group'] and self.session.group is True and self.mode == 'preview' and 'angle' not in self.options['kept']:
             # As on stock: a selfie of two or more gets wide, once. After that the angle is up to the user.
             self.session.group = 'done'

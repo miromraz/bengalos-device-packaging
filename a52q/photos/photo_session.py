@@ -184,6 +184,9 @@ class Session:
         self.zoom = zoom
         self.command(f'zoom {zoom:.3f}')
 
+    def shift(self, colours):
+        """Red and blue for the scene in view. Only parfocal can do that."""
+
     def focus(self, spot, keep=False, colour=False, light=None):
         """
         Samsung's focus and exposure follow this point of the sensor's picture, None: they choose.

@@ -87,7 +87,7 @@ class Buttons(unittest.TestCase):
         app.end_hold, app.upright, app.where.now.return_value = lambda: ui.Photo.end_hold(app), lambda: (6, False), (48.8584, 2.2945, None, 0)
         with patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: setattr(self, 'args', args), finish=lambda self: None))), \
                 patch.object(ui.GLib, 'idle_add'):
-            for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'), dict(options=dict(filter='Warm', at=None)):
+            for change in dict(capture_mode='night'), dict(timer=5), dict(mode='processing'):
                 with patch.multiple(app, **change):
                     ui.Photo.film(app, Mock())
                     self.assertFalse(app.pulled)
@@ -102,7 +102,7 @@ class Buttons(unittest.TestCase):
             finger.set_state.assert_called_once()
             path, part, *rest = app.gif.args
             self.assertRegex(path.name, r'^A52-\d+-\d+\.mp4$')
-            self.assertEqual((part, rest), (app.finder.size, [6, False, ['-metadata', 'location=+48.8584+002.2945/'], ready.return_value]))
+            self.assertEqual((part, rest), (app.finder.size, [6, False, ['-metadata', 'location=+48.8584+002.2945/'], ready.return_value, None]))
             self.assertIsNone(app.recorder)
             ui.Photo.pull(app, finger, 0, 40)
             self.assertFalse(app.locked)
@@ -115,6 +115,12 @@ class Buttons(unittest.TestCase):
             self.assertTrue(app.gif and app.pulled)
             ui.Photo.let_go(app)
             self.assertTrue(app.gif is None and not app.pulled)
+            app.mode, app.options['filter'], app.options['strength'] = 'preview', 'Warm', 4
+            with patch.object(ui.filters, 'Filter', lambda *args: args):
+                ui.Photo.film(app, finger)
+            self.assertEqual(app.gif.args[-1], ('Warm', 4))
+            ui.Photo.let_go(app)
+            app.options['filter'] = None
         # The lamp burns during the clip if the flash is on, and a key switches it once the finger is gone
         with tempfile.TemporaryDirectory() as folder, patch.object(ui, 'LAMP', Path(folder) / 'lamp'), patch.object(ui.GLib, 'idle_add'), \
                 patch.object(ui.clip, 'Clip', type('Clip', (), dict(__init__=lambda self, *args: None, finish=lambda self: None))):
@@ -456,6 +462,21 @@ class Buttons(unittest.TestCase):
                 ui.Photo.expose(app, flower)
             self.assertEqual([call.args[0] for call in app.session.command.call_args_list],
                              [f'set exposure-value {less:g}', f'set exposure-value {own or 0:g}'])
+
+    def test_scene_colours(self):
+        """The colours follow the scene only with the optimizer, and stay through a photo"""
+        import a52_photo as ui
+
+        app = Mock(mode='preview', options=dict(floating=False, group=False), camera='main', capture_mode='photo', scanning=None,
+                   pages=None, palm=None, voice=None, codes=None, frame=None, tips=None)
+        app.session.fallback = app.session.proceed.return_value = app.flash.return_value = False
+        app.room.return_value, app.session.details, app.scenes.colours = 999, {}, {4: (1.05, .95), 18: (1, .9)}
+        for seen, chosen, mode, colours in ((4, True, 'preview', (1.05, .95)), (4, True, 'processing', None), (2, True, 'preview', (1, 1)),
+                                            (18, True, 'preview', (1, .9)), (18, False, 'preview', (1, 1))):
+            app.scenes.scene, app.optimizes.return_value, app.mode = seen, chosen, mode
+            app.session.shift.reset_mock()
+            ui.Photo.display(app)
+            self.assertEqual([call.args[0] for call in app.session.shift.call_args_list], [colours] * bool(colours), (seen, mode))
 
     def test_hints(self):
         """Macro only from Main, Night from Main and Ultra-wide and only in three viewfinders until it is used"""
