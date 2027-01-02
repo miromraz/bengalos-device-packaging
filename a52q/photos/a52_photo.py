@@ -912,13 +912,12 @@ class Photo(Gtk.Application):
 
     def shine(self):
         """In Macro the lamp is on or off, as on stock, and as bright as in A52 Video. A clip from the shutter button begins with the flash setting."""
-        # ponytail: if the app is killed, the lamp stays on until the Torch tile switches it off
         on = not self.weak and (self.camera == 'macro' and self.options['flash'] == 2 and self.mode in ('preview', 'processing')
                                 or self.lamp and isinstance(self.gif, clip.Clip))
         if on != self.shines:
             self.shines = on
             try:
-                LAMP.write_text('8' if on else '0')
+                finder.torch(LAMP, on)
             except OSError as error:
                 print(f'The lamp does not obey: {error}', flush=True)
 

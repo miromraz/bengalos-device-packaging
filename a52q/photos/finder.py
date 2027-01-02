@@ -4,6 +4,7 @@ import fcntl
 import mmap
 import os
 import struct
+import subprocess
 import time
 
 import gi
@@ -19,6 +20,19 @@ SYNC = 0x40086200       # DMA_BUF_IOCTL_SYNC
 NV12 = 0x3231564e       # DRM format
 ZOOMS = (.5, 1, 2, 4, 10)
 scan = None             # gets each picture before it goes on: qr.Reader.look
+
+
+def torch(lamp, on):
+    """Switches the lamp. While it is on, a helper waits for the app's end and then switches it off, also after a crash."""
+    if on:
+        torch.helper = subprocess.Popen(['sh', '-c', 'read -r _ || echo 0 > "$0"', lamp], stdin=subprocess.PIPE)
+    lamp.write_text('8' if on else '0')
+    if not on and torch.helper:
+        torch.helper.communicate(b'\n')
+        torch.helper = None
+
+
+torch.helper = None
 
 
 def camera_colours():

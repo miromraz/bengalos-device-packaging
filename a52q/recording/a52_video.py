@@ -460,13 +460,12 @@ class Video(Gtk.Application):
         The lamp is on while recording, as on the stock camera, and as bright as before a flash photo. Super slow is over too soon
         for that and has it in the viewfinder.
         """
-        # ponytail: if the app is killed, the lamp stays on until the Torch tile switches it off
         on = (source is not False and (self.mode == 'recording' or self.super_slow and self.mode == 'preview')
               and self.lamp.get_active() and self.lamp.get_sensitive())
         if on != self.lit:
             self.lit = on
             try:
-                LAMP.write_text('8' if on else '0')
+                finder.torch(LAMP, on)
             except OSError as error:
                 print(f'The lamp does not obey: {error}', flush=True)
 
