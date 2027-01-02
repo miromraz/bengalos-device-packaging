@@ -10,7 +10,8 @@ import subprocess
 
 from gi.repository import Gdk, Gio, GLib, Graphene, Gsk
 
-SENSOR = '/usr/bin/ssccli', '--sensor', 'accelerometer', '--timeout', '86400'
+# It does not notice when nobody reads any more, so it ends with the app.
+SENSOR = '/usr/bin/setpriv', '--pdeathsig', 'TERM', '/usr/bin/ssccli', '--sensor', 'accelerometer', '--timeout', '86400'
 VALUES = re.compile(rb'X=(\S+) Y=(\S+) Z=(\S+) ')
 SIDE, REACH = 27, 2.75      # of the disc's picture, and how far from straight down it shows, in m/s²
 
