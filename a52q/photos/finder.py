@@ -556,7 +556,7 @@ class Finder(GObject.Object, Gdk.Paintable):
         if self.page:
             outline(snapshot, self.page, width, height)
         if self.guide:
-            self.guide.draw(snapshot, width, height)
+            self.guide.draw(snapshot, width, height, self.texture, self.turn)
         if self.spot:
             side = width / 8
             mark = Gsk.RoundedRect()

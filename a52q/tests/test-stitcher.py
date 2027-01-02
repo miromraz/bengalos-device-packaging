@@ -12,6 +12,11 @@ from types import SimpleNamespace
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'photos')]
 import beauty
+import gi
+gi.require_version('Gtk', '4.0')
+gi.require_version('Gsk', '4.0')
+gi.require_version('Graphene', '1.0')
+from gi.repository import Gdk, Graphene, Gsk, Gtk
 import panorama
 
 FAKE = '''
@@ -87,21 +92,63 @@ with tempfile.TemporaryDirectory() as tmp:
     # The guide on a screen of 360 x 640: each direction starts at its own end, the frame is at the other end of the strip.
     for way, first, last in ((panorama.RIGHT, 0, 1), (panorama.LEFT, 1, 0), (panorama.DOWN, 0, 1), (panorama.UP, 1, 0)):
         s.way, s.angle, s.at, axis = way, 165, (0, 0), 0 if way > 2 else 1
-        box, strip, frame, off = s.places(360, 640)
+        box, strip, frame, beside, behind = s.places(360, 640)
         ends = [(r[axis], r[axis] + r[axis + 2]) for r in (box, strip, frame)]
-        assert abs(ends[0][first] - ends[1][first]) < 3 and abs(ends[1][last] - ends[2][last]) < 3 and off == 0, (way, ends)
+        assert abs(ends[0][first] - ends[1][first]) < 3 and abs(ends[1][last] - ends[2][last]) < 3 and beside == behind == 0, (way, ends)
         assert abs(ends[1][last] - sum(ends[0]) / 2) < 3, 'half of the way'
         assert abs(box[3 - axis] - frame[3 - axis]) < .01, 'as wide as the box'
     s.way, s.at = panorama.RIGHT, (0, -2160)
-    assert s.places(360, 640)[3] == .5
+    assert s.places(360, 640)[3:] == (0, .5)
     s.at = 3840 * .3, 2160
-    box, _, frame, off = s.places(360, 640)
-    assert abs(off - .3) < .001 and frame[1] > box[1]       # too low
+    box, _, frame, beside, _ = s.places(360, 640)
+    assert abs(beside - .3) < .001 and frame[1] > box[1]       # too low
 
     wide = panorama.Stitcher(None, 'wide')
     wide.way, wide.angle = panorama.RIGHT, 320
-    box, strip, frame, _ = wide.places(360, 640)
-    assert abs(frame[2] - 340 * 72.8 / 320) < .01 and abs(strip[2] - box[2]) < 5     # as far as it goes
+    box, strip, frame, *_ = wide.places(360, 640)
+    assert abs(frame[2] - 272 * 72.8 / 320) < .01 and abs(strip[2] - box[2]) < 5     # as far as it goes
+
+    def drawn(s, turn=0):
+        """The guide over a grey viewfinder of 360 x 640: a function that says if there is this colour in a part of it"""
+        snapshot = Gtk.Snapshot()
+        snapshot.append_color(panorama.colour('#606060'), Graphene.Rect().init(0, 0, 360, 640))
+        s.draw(snapshot, 360, 640, picture, turn)
+        renderer = Gsk.CairoRenderer()
+        renderer.realize(None)
+        texture = renderer.render_texture(snapshot.to_node(), None)
+        renderer.unrealize()
+        if folder := os.environ.get('SHOTS'):
+            drawn.number = getattr(drawn, 'number', 0) + 1
+            texture.save_to_png(f'{folder}/{drawn.number:02}.png')
+        pixels, stride = Gdk.TextureDownloader.new(texture).download_bytes()
+        pixels = pixels.get_data()
+        return lambda colour, x, y, w, h: any(
+            max(abs(a - b) for a, b in zip(pixels[at:at + 3], colour)) < 12
+            for row in range(int(y), int(y + h)) for at in range(row * stride + 4 * int(x), row * stride + 4 * int(x + w), 4))
+
+    white, yellow = (255, 255, 255), (13, 217, 255)
+    picture = Gdk.Texture.new_from_filename(f'{fake}.jpg')
+    for lens in panorama.Stitcher.ANGLES:
+        idle = panorama.Stitcher(None, lens)
+        for turn, beside, above in (0, True, False), (90, False, True), (270, False, True):
+            there = drawn(idle, turn)
+            _, step, thick = idle.spans(360, 640, not turn)
+            w, h = (step, thick) if beside else (thick, step)
+            # An arrow between the frame and the end of the box, on both sides of it
+            assert there(white, 180 + w / 2 + 6, 300, 22, 40) == there(white, 180 - w / 2 - 28, 300, 22, 40) == beside, (lens, turn)
+            assert there(white, 160, 320 + h / 2 + 6, 40, 22) == there(white, 160, 320 - h / 2 - 28, 40, 22) == above, (lens, turn)
+    s.angle = 120
+    for way in panorama.RIGHT, panorama.LEFT, panorama.DOWN, panorama.UP:
+        side = way > panorama.UP
+        for off in -.55, -.31, -.2, .2, .31, .55:
+            s.way, s.at = way, (off * 3840, 0) if side else (0, off * 2160)
+            there = drawn(s)
+            _, _, (x, y, w, h), *_ = s.places(360, 640)
+            before = (x + w / 2 - 10, y - 30, 20, 29) if side else (x - 30, y + h / 2 - 10, 29, 20)
+            after = (x + w / 2 - 10, y + h + 1, 20, 29) if side else (x + w + 1, y + h / 2 - 10, 29, 20)
+            # Too low or too far to the right: back up or to the left
+            assert (there(yellow, *before), there(yellow, *after)) == (off > .3, off < -.3), (way, off)
+            assert there(yellow, x, y, w, h) == (abs(off) > .3)
 
     def rules(*told, since=0):
         s = panorama.Stitcher(None)

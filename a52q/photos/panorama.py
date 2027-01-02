@@ -3,6 +3,7 @@
 import ctypes as c
 from datetime import datetime
 import fcntl
+import math
 import mmap
 import os
 from pathlib import Path
@@ -52,6 +53,13 @@ def publish(folder, jpeg, name):
 
 def titled():
     return datetime.now().strftime('A52-panorama-%Y%m%d-%H%M%S-%f.jpg')
+
+
+def colour(text):
+    from gi.repository import Gdk
+    value = Gdk.RGBA()
+    value.parse(text)
+    return value
 
 
 class Stitcher:
@@ -175,12 +183,20 @@ class Stitcher:
             return 'Move slowly'
         return f'{self.angle}° of {self.widest}°' if self.strip else self.LOST
 
+    def spans(self, width, height, side):
+        """The length of the whole sweep, and of one picture along it and across"""
+        unit, wide = width / 360, self.lens == 'wide'
+        length = (272 if wide else 340) * unit if side else height - (146 if wide else 110) * unit
+        step = length * (self.along if side else self.across) / self.widest
+        return length, step, step * (self.W / self.H if side else self.H / self.W)
+
     def places(self, width, height):
-        """Box, grown picture and the frame for the next one, each x, y, width and height, and how far off the way the phone is"""
+        """
+        Box, grown picture and the frame for the next one, each x, y, width and height, and how far off the phone is:
+        beside the way, more than 0 is below it or right of it, and back on it.
+        """
         unit, side = width / 360, self.way > UP
-        length = 340 * unit if side else height - 110 * unit
-        step = length * (self.along if side else self.across) / self.widest       # one picture
-        thick = step * (self.W / self.H if side else self.H / self.W)
+        length, step, thick = self.spans(width, height, side)
         done, edge = length * self.angle / self.widest, 2 * unit
         start = ((width if side else height) - length) / 2
         across = ((height if side else width) - thick) / 2
@@ -189,35 +205,71 @@ class Stitcher:
         back = self.way in (UP, LEFT)
         strip = start + length - done if back else start
         frame = (strip if back else strip + done - step) + step * ahead
-        off = max(abs(beside), max(0, ahead if back else -ahead) / 2)
         rows = (start, across, length, thick), (strip + edge, across + edge, max(done - 2 * edge, 1), thick - 2 * edge), \
             (frame, across + thick * beside, step, thick)
-        return *(rows if side else [(b, a, d, c) for a, b, c, d in rows]), off
+        return *(rows if side else [(b, a, d, c) for a, b, c, d in rows]), beside, max(0, ahead if back else -ahead) / 2
 
-    def draw(self, snapshot, width, height):
-        """Over the viewfinder, in the middle"""
-        from gi.repository import Gdk, Graphene, Gsk
-
-        def colour(text):
-            value = Gdk.RGBA()
-            value.parse(text)
-            return value
+    def draw(self, snapshot, width, height, picture, turn):
+        """Over the viewfinder, in the middle. picture: the texture in it. turn: of the phone to the right, in degrees."""
+        from gi.repository import Graphene, Gsk
+        unit, now = width / 360, time.monotonic()
 
         def rect(x, y, w, h):
             return Graphene.Rect().init(x, y, w, h)
 
-        if not self.strip:
-            return
-        box, strip, frame, off = self.places(width, height)
+        def border(place, size, colour):
+            mark = Gsk.RoundedRect()
+            mark.init_from_rect(rect(*place), 0)
+            snapshot.append_border(mark, [size * unit] * 4, [colour] * 4)
+
+        def lying(texture, x, y, w, h):
+            """The camera's pictures lie on their side."""
+            snapshot.save()
+            snapshot.translate(Graphene.Point().init(x + w, y))
+            snapshot.rotate(90)
+            snapshot.append_texture(texture, rect(0, 0, h, w))
+            snapshot.restore()
+
+        def arrow(place, way, far, colour):
+            """far: from the place to the middle of the arrow, in units"""
+            x, y, w, h = place
+            across, down = {UP: (0, -1), DOWN: (0, 1), LEFT: (-1, 0), RIGHT: (1, 0)}[way]
+            x, y = x + w / 2 + across * (w / 2 + far * unit), y + h / 2 + down * (h / 2 + far * unit)
+            path = Gsk.PathBuilder()
+            for go, tip, wing in (path.move_to, -3.75, 7.5), (path.line_to, 3.75, 0), (path.line_to, -3.75, -7.5):
+                go(x + unit * (across * tip + down * wing), y + unit * (down * tip + across * wing))
+            stroke = Gsk.Stroke.new(3 * unit)
+            stroke.set_line_cap(Gsk.LineCap.ROUND)
+            stroke.set_line_join(Gsk.LineJoin.ROUND)
+            snapshot.append_stroke(path.to_path(), stroke, colour)
+
+        white, yellow = colour('white'), colour('#ffd90d')
+        sway = 13.5 + 4.5 * (1 - math.cos(2 * math.pi * now)) / 2       # there and back in a second
+        if self.strip:
+            box, strip, frame, beside, behind = self.places(width, height)
+        else:       # before the way is known: one picture, and where the phone can go from there
+            side = not turn
+            _, step, thick = self.spans(width, height, side)
+            w, h = (step, thick) if side else (thick, step)
+            frame = (width - w) / 2, (height - h) / 2, w, h
+            wide, tall = (192 * unit, h) if side else (w, 248 * unit)
+            box, beside, behind = ((width - wide) / 2, (height - tall) / 2, wide, tall), 0, 0
         snapshot.append_color(colour('rgba(34,34,34,.24)'), rect(*box))
-        snapshot.save()
-        snapshot.translate(Graphene.Point().init(strip[0] + strip[2], strip[1]))
-        snapshot.rotate(90)
-        snapshot.append_texture(self.strip, rect(0, 0, strip[3], strip[2]))
-        snapshot.restore()
-        mark = Gsk.RoundedRect()
-        mark.init_from_rect(rect(*frame), 0)
-        snapshot.append_border(mark, [4 * width / 360] * 4, [colour('#ffd90d' if off >= .3 else 'white')] * 4)
+        border(box, .5, white)
+        if self.strip:
+            lying(self.strip, *strip)
+            arrow(strip, self.way, sway, white)
+        else:
+            x, y, w, h = frame
+            lying(picture, x + 2 * unit, y + 2 * unit, w - 4 * unit, h - 4 * unit)
+            for way in (LEFT, RIGHT) if side else (UP, DOWN):
+                arrow(frame, way, sway, white)
+        off = max(abs(beside), behind)
+        border(frame, 4, yellow if off >= .3 else white)
+        if off >= .3 and abs(beside) >= behind:     # the way back, quicker from half a picture on
+            beat = now / (.15 if off >= .5 else .3) % 2
+            ways = (UP, DOWN) if self.way > UP else (LEFT, RIGHT)
+            arrow(frame, ways[beside < 0], 14 + 10 * min(beat, 2 - beat) ** 2, yellow)
 
     def read(self, size):
         data = self.process.stdout.read(size)
